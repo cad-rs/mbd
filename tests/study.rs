@@ -374,6 +374,8 @@ fn friction_and_contact_loads_reach_the_tables() {
     close(column("e11.normal", last), M * G, 1e-6, "ball on the plane");
     close(column("e11.fy", last), M * G, 1e-6, "contact force up");
     close(column("e11.fx", last), 0.0, 1e-6, "no sideways force");
+    // Through the ball's centre (its marker): no torque about it.
+    close(column("e11.tz", last).hypot(column("e11.tx", last)), 0.0, 1e-9, "no torque");
     close(column("e11.depth", last), M * G / BALL_K, 1e-6, "resting penetration");
 }
 

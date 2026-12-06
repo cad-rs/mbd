@@ -114,8 +114,9 @@ kinematic study's are those of the driven motion's inverse dynamics, so a
 motor's effort and its joints' friction come from the same solve. In the
 CSV a friction element `e{id}` gives `.load .slip .mu .torque .force`,
 and a contact element `e{id}` its totals `.fx .fy .fz` (the force on its
-first geometry), `.normal` (the summed normal force) and `.depth` (the
-deepest penetration).
+first geometry), `.tx .ty .tz` (its torque about that geometry's marker
+origin, the reaction convention), `.normal` (the summed normal force) and
+`.depth` (the deepest penetration).
 
 Reaction convention (Adams / OndselSolver): the **force on marker I's
 body** and the **torque on it about marker I's origin**, world frame;

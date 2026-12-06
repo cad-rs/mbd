@@ -396,6 +396,13 @@ fn a_sliding_box_slows_at_the_coulomb_rate() {
     let normal: f64 = loads.iter().map(|l| l.normal_force).sum();
     close(normal, M * G, 5.0e-3, "normal load");
     close(friction.x, -mu * M * G, 5.0e-3, "friction force");
+    // Sliding without turning, the contact puts no net torque on the box
+    // about its centre (its marker): the front corners carry more of the
+    // weight, which balances the friction's moment.
+    let torque: DVec3 = loads.iter().map(|l| l.torque).sum();
+    close_v(torque, DVec3::ZERO, 5.0e-3, "torque about the centre");
+    let front: f64 = loads.iter().filter(|l| l.point.x > 0.0).map(|l| l.normal_force).sum();
+    assert!(front > 0.5 * normal, "the front corners carry more: {front}");
 }
 
 /// A ball launched along the ground without spin slides until friction has

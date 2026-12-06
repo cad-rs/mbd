@@ -12,6 +12,17 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Contact torque
+
+- `ContactLoad::torque`: the torque each point's load puts on the first
+  geometry about its marker's origin — the moment of the normal and
+  friction force plus the rolling and spin couples — so an element's sum
+  is its torque in the reaction convention. The study CSV gains
+  `e{id}.tx .ty .tz` for contact elements.
+- Tier A: a box sliding at the Coulomb rate takes no net contact torque
+  about its centre (its front corners carry more of the weight); the
+  study's resting ball takes none about its centre (135 tests).
+
 ### Contact: spin friction
 
 - `ContactFriction::spin: Option<FrictionCouple>`: a couple `lever·N`

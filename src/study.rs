@@ -549,8 +549,9 @@ impl StudyResult {
     /// per reaction `j{id}` / `d{index}` `.{fx,fy,fz,tx,ty,tz}` (+ `.effort`
     /// for drivers), per joint friction element `e{id}.{load,slip,mu,torque,force}`
     /// ([`FrictionLoad`]), per contact element
-    /// `e{id}.{fx,fy,fz,normal,depth}` (the total force on its first
-    /// geometry, the summed normal force and the deepest penetration), per
+    /// `e{id}.{fx,fy,fz,tx,ty,tz,normal,depth}` (the total force on its
+    /// first geometry and its torque about that geometry's marker origin,
+    /// the summed normal force and the deepest penetration), per
     /// measure its name with its components, then the
     /// energy (`kinetic`, `gravity`, `elastic`) and momentum
     /// (`px..pz`, `hx..hz`). World frame, SI; values in Rust's shortest
@@ -597,12 +598,13 @@ impl StudyResult {
                 let force = points.iter().fold(DVec3::ZERO, |sum, p| {
                     sum + p.normal_force * p.normal + p.friction_force
                 });
+                let torque = points.iter().fold(DVec3::ZERO, |sum, p| sum + p.torque);
                 let normal = points.iter().map(|p| p.normal_force).sum::<f64>();
                 let depth = points.iter().map(|p| p.depth).fold(f64::NEG_INFINITY, f64::max);
                 push(
                     &format!("e{}", points[0].force_element.0),
-                    &[force.x, force.y, force.z, normal, depth],
-                    &["fx", "fy", "fz", "normal", "depth"],
+                    &[force.x, force.y, force.z, torque.x, torque.y, torque.z, normal, depth],
+                    &["fx", "fy", "fz", "tx", "ty", "tz", "normal", "depth"],
                 );
             }
             for m in &frame.measures {

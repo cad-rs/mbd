@@ -326,6 +326,12 @@ pub struct ContactLoad {
     /// normal); the second takes the opposite.
     #[serde(default)]
     pub spin_torque: DVec3,
+    /// The torque this point's load puts on the first geometry about its
+    /// marker's origin (N·m, world): the moment of the normal and friction
+    /// force plus the two couples — summed over an element, the contact's
+    /// torque in the reaction convention (about marker I's origin).
+    #[serde(default)]
+    pub torque: DVec3,
 }
 
 /// A geometry placed in the world: the solver's two shapes.
@@ -616,6 +622,7 @@ fn evaluate(
     };
     let spin = |m: MarkerId| vel[problem.slot_of[&problem.sys.markers[&m].body]].angular;
     let relative_spin = spin(first.marker()) - spin(second.marker());
+    let origin = problem.marker_point(params, first.marker());
     let mut out = Vec::new();
     for (index, candidate) in candidates.into_iter().enumerate() {
         let relative = point_velocity(problem, params, vel, first.marker(), candidate.point)
@@ -639,6 +646,8 @@ fn evaluate(
         };
         let rolling_torque = couple(friction.and_then(|f| f.rolling), relative_spin - about_normal);
         let spin_torque = couple(friction.and_then(|f| f.spin), about_normal);
+        let force = normal_force * n + friction_force;
+        let torque = (candidate.point - origin).cross(force) + rolling_torque + spin_torque;
         out.push(ContactLoad {
             force_element: *id,
             index,
@@ -651,6 +660,7 @@ fn evaluate(
             friction_force,
             rolling_torque,
             spin_torque,
+            torque,
         });
     }
     Ok(out)
