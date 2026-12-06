@@ -45,9 +45,11 @@
 //! a sphere or point against anything gives one, a capsule against a
 //! plane gives two (its end spheres — a capsule lying flat rests on both,
 //! a tilted one loads the lower end only), a box against a plane gives its
-//! eight corners, two swept shapes give the closest pair, and a sphere or
+//! eight corners, two swept shapes give the closest pair, a sphere or
 //! point against a box the box's closest point — on a face, an edge or a
-//! corner (from inside, through the nearest face). A candidate with no
+//! corner (from inside, through the nearest face) — and a capsule against
+//! a box three: its end spheres and its axis's deepest point, which
+//! carries only the penetration beyond the ends. A candidate with no
 //! penetration carries no force.
 
 use glam::DVec3;
@@ -62,6 +64,14 @@ use crate::kinematics::{read_pose, Problem, Twist};
 
 /// Below this distance two swept shapes have no line of action.
 const CENTER_EPS: f64 = 1.0e-12;
+
+/// Iterations of the one-dimensional searches (golden section, bisection):
+/// enough to resolve a segment's parameter to rounding.
+const SEARCH_ITER: usize = 64;
+
+/// What counts as the same signed distance along a segment (relative to
+/// its length): the flat bottom of a segment parallel to a face.
+const FLAT_TOL: f64 = 1.0e-12;
 
 /// A contact primitive, placed by a marker.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -79,8 +89,8 @@ pub enum ContactGeometry {
         half_length: f64,
     },
     /// A box centred at the marker's origin, with half-extents along the
-    /// marker's axes. Against a plane its corners touch; against a point or
-    /// a sphere, its faces, edges and corners.
+    /// marker's axes. Against a plane its corners touch; against a point, a
+    /// sphere or a capsule, its faces, edges and corners.
     Box {
         marker: MarkerId,
         half_extents: DVec3,
@@ -449,6 +459,80 @@ fn sphere_box(center: DVec3, radius: f64, box_center: DVec3, axes: &[DVec3; 3], 
     }
 }
 
+/// The signed distance from `x` to a box: the distance outside, minus the
+/// distance to the nearest face inside (convex in `x`).
+fn box_distance(x: DVec3, center: DVec3, axes: &[DVec3; 3], half: DVec3) -> f64 {
+    let d = x - center;
+    let q = DVec3::new(d.dot(axes[0]), d.dot(axes[1]), d.dot(axes[2])).abs() - half;
+    q.max(DVec3::ZERO).length() + q.max_element().min(0.0)
+}
+
+/// The parameter in `[0, 1]` of the point of segment `a`..`b` deepest in a
+/// box (smallest signed distance, a convex function of the parameter): a
+/// golden-section search, then the middle of the interval where the
+/// minimum is flat (a segment parallel to a face), so the answer is
+/// deterministic.
+fn deepest_on_segment(a: DVec3, b: DVec3, center: DVec3, axes: &[DVec3; 3], half: DVec3) -> f64 {
+    let f = |t: f64| box_distance(a + t * (b - a), center, axes, half);
+    let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let (mut lo, mut hi) = (0.0, 1.0);
+    let (mut x1, mut x2) = (hi - g * (hi - lo), lo + g * (hi - lo));
+    let (mut f1, mut f2) = (f(x1), f(x2));
+    for _ in 0..SEARCH_ITER {
+        if f1 <= f2 {
+            (hi, x2, f2) = (x2, x1, f1);
+            x1 = hi - g * (hi - lo);
+            f1 = f(x1);
+        } else {
+            (lo, x1, f1) = (x1, x2, f2);
+            x2 = lo + g * (hi - lo);
+            f2 = f(x2);
+        }
+    }
+    let mut t = 0.5 * (lo + hi);
+    for end in [0.0, 1.0] {
+        if f(end) < f(t) {
+            t = end;
+        }
+    }
+    // The flat bottom: where f stays within rounding of its minimum.
+    let floor = f(t) + FLAT_TOL * (1.0 + (b - a).length());
+    let flat = |x: f64| f(x) <= floor;
+    let edge = |mut inside: f64, mut outside: f64| {
+        if flat(outside) {
+            return outside;
+        }
+        for _ in 0..SEARCH_ITER {
+            let mid = 0.5 * (inside + outside);
+            if flat(mid) {
+                inside = mid;
+            } else {
+                outside = mid;
+            }
+        }
+        inside
+    };
+    0.5 * (edge(t, 0.0) + edge(t, 1.0))
+}
+
+/// A capsule (`a`..`b` swept by `radius`) against a box: its two end
+/// spheres, and the segment's point deepest in the box carrying the
+/// penetration beyond both ends. A capsule lying on a face rests on its
+/// ends (the deepest point is no deeper); one lying across an edge or a
+/// ridge rests on the point that crosses it; the load passes continuously
+/// between them.
+fn capsule_box(a: DVec3, b: DVec3, radius: f64, center: DVec3, axes: &[DVec3; 3], half: DVec3) -> Vec<Candidate> {
+    let ends = [
+        sphere_box(a, radius, center, axes, half),
+        sphere_box(b, radius, center, axes, half),
+    ];
+    let t = deepest_on_segment(a, b, center, axes, half);
+    let mut middle = sphere_box(a + t * (b - a), radius, center, axes, half);
+    middle.depth -= ends[0].depth.max(ends[1].depth).max(0.0);
+    let [first, second] = ends;
+    vec![first, second, middle]
+}
+
 /// The closest points of two segments, as parameters in `[0, 1]`: Ericson's
 /// algorithm, with parallel segments clamped to the middle of their
 /// overlap so the answer is deterministic.
@@ -543,7 +627,11 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
                 .map(|c| sphere_plane(*c, 0.0, *p, *n))
                 .collect(),
         ),
-        (Placed::Swept { a, b, radius }, Placed::Box { center, axes, half }) if a == b => Some(vec![sphere_box(*a, *radius, *center, axes, *half)]),
+        (Placed::Swept { a, b, radius }, Placed::Box { center, axes, half }) => Some(if a == b {
+            vec![sphere_box(*a, *radius, *center, axes, *half)]
+        } else {
+            capsule_box(*a, *b, *radius, *center, axes, *half)
+        }),
         (Placed::Plane { .. }, Placed::Swept { .. } | Placed::Box { .. })
         | (Placed::Box { .. }, Placed::Swept { .. }) => candidates(second, first).map(flip),
         (
@@ -570,14 +658,9 @@ pub(crate) fn supported(
     second: &ContactGeometry,
 ) -> Result<(), &'static str> {
     use Class::*;
-    let ball = |g: &ContactGeometry| {
-        matches!(g, ContactGeometry::Point { .. } | ContactGeometry::Sphere { .. })
-    };
     match (first.class(), second.class()) {
-        (Swept, Swept) | (Swept | Box, Plane) | (Plane, Swept | Box) => Ok(()),
-        (Swept, Box) if ball(first) => Ok(()),
-        (Box, Swept) if ball(second) => Ok(()),
-        _ => Err("the modelled pairs are point/sphere/capsule against each other, point/sphere/capsule/box against a plane, and point/sphere against a box"),
+        (Swept, Swept) | (Swept | Box, Plane) | (Plane, Swept | Box) | (Swept, Box) | (Box, Swept) => Ok(()),
+        _ => Err("the modelled pairs are point/sphere/capsule against each other and against a box, and point/sphere/capsule/box against a plane"),
     }
 }
 

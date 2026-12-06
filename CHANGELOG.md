@@ -12,6 +12,26 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Contact: a capsule against a box
+
+- New modelled pair: capsule against a box (either order), three fixed
+  contact points — the two end spheres, and the segment's point deepest
+  in the box (a convex one-dimensional search, the middle of a flat
+  minimum) carrying the penetration beyond both ends. A capsule lying on a
+  face rests on its ends, one lying across an edge or a ridge on the point
+  that crosses it, and the load passes continuously between the two.
+- Tier A: on a box's top face the ends carry half the weight each and the
+  middle nothing; across a narrow ridge the middle carries the whole
+  weight, in the middle of the ridge. Tier C `capsule_on_box` (sliding
+  along its axis on a box's top): distance and timing agree with MuJoCo to
+  ≤ 4.2e-4.
+- Tier C mapping: the friction dimensions now share the normal's
+  soft-constraint parameters (no separate `solreffriction`). MuJoCo's
+  chatter while friction is saturated drops from 1–6 mm hops to
+  0.1–0.6 mm; the five friction references are regenerated (frictionless
+  ones byte-identical), and every quantity still agrees to ≤ 1e-3
+  (136 tests).
+
 ### Contact torque
 
 - `ContactLoad::torque`: the torque each point's load puts on the first
@@ -34,7 +54,7 @@
   unreleased) since it now serves both.
 - Tier A: a ball spinning about the vertical on the ground slows at
   `lever·m·g/I`, to 1e-6. Tier C `spinning_ball` (MuJoCo `condim 4`):
-  angle turned and final spin agree to ≤ 3.4e-4; Tier C tracks now carry
+  angle turned and final spin agree to ≤ 2.6e-5; Tier C tracks now carry
   the bodies' orientations too.
 
 ### Contact: a point or sphere against a box
@@ -66,7 +86,7 @@
 - Tier A: a rolling ball decelerates at `lever·g/(ρ·(1 + I/(m·ρ²)))`, to
   1e-5; a zero transition speed is `bad_force_element`.
 - Tier C `rolling_resistance` (MuJoCo `condim 6`): speed and distance
-  agree to ≤ 3.6e-4. MuJoCo shares one elliptic cone between sliding and
+  agree to ≤ 4.7e-4. MuJoCo shares one elliptic cone between sliding and
   rolling friction, so the case uses μ = 2; at μ = 0.5 MuJoCo's ball creeps
   and decelerates 1.2 % less (`tests/tier_c/README.md`). The README also
   records that MuJoCo's contact chatters under the mapping while friction

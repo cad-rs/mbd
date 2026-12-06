@@ -71,7 +71,9 @@ impedance of 0.9999 (`solimp`): MuJoCo then enforces the contact
 acceleration `−(k·d + c·ḋ)/m` — the same law, without this crate's damping
 ramp at first touch (here 1 µm) and without a load-dependent resting
 penetration. Friction is `condim = 3` with the dynamic coefficient,
-elliptic cones and a 0.5 ms friction time constant; rolling resistance
+elliptic cones, the friction dimensions sharing the normal's spring-damper
+(a separate fast `solreffriction` made the contact chatter far more, see
+below); rolling resistance
 makes it `condim = 6` with the lever as MuJoCo's rolling coefficient, spin
 friction `condim = 4` with its lever as the torsional one. Only
 linear contacts (`exponent = 1`) map; a Hertzian law has no MuJoCo
@@ -81,17 +83,18 @@ counterpart.
 |---|---|---|---|
 | `sphere_impact` — a ball meets a plane at 1 m/s, no gravity, ζ ≈ 0.03 | restitution; contact duration | 4.8e-4; 1.6e-5 | 2e-3 |
 | `sphere_collision` — 1 kg ball hits a resting 3 kg ball | the two velocities after | 9.8e-4; 2.9e-4 | 3e-3 |
-| `rolling_sphere` — launched at 1 m/s without spin, μ = 0.3 | rolling speed; distance at 0.3 s | 3.5e-4; 1.6e-4 | 1.5e-3 |
-| `sliding_box` — slides to rest from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 1.3e-4; 9.4e-4 | 3e-3 |
-| `rolling_resistance` — rolls at 1 m/s against a 2 mm lever, μ = 2 | speed after 0.5 s; distance | 3.9e-5; 3.6e-4 | 1.5e-3 |
+| `rolling_sphere` — launched at 1 m/s without spin, μ = 0.3 | rolling speed; distance at 0.3 s | 4.8e-4; 2.4e-4 | 1.5e-3 |
+| `sliding_box` — slides to rest from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 3.3e-4; 7.9e-4 | 3e-3 |
+| `rolling_resistance` — rolls at 1 m/s against a 2 mm lever, μ = 2 | speed after 0.5 s; distance | 4.7e-4; 3.8e-4 | 1.5e-3 |
 | `sphere_box_edge` — glances off a fixed box's edge at 1 m/s, no gravity | speed after; deflection | 2.0e-4; 1.5e-4 | 1e-3 |
-| `spinning_ball` — spins at 20 rad/s on the ground against a 2 mm spin lever | angle turned in 0.5 s; spin at the end | 2.6e-5; 3.4e-4 | 1.5e-3 |
+| `spinning_ball` — spins at 20 rad/s on the ground against a 2 mm spin lever | angle turned in 0.5 s; spin at the end | 2.6e-5; 3.2e-6 | 1.5e-3 |
+| `capsule_on_box` — slides along its axis on a box's top from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 1.0e-4; 4.2e-4 | 2e-3 |
 
 The closed forms hold in both: contact duration `π/ω_d`, slide distance
 `v₀²/(2μg)`, rolling at about `5/7` of the launch speed. The rolling speed
 shows the one convention that differs: this crate applies the contact
 force in the middle of the overlap, so a ball resting at penetration `δ`
-rolls on `r − δ/2` (0.713885 m/s here, against MuJoCo's 0.714137 on the
+rolls on `r − δ/2` (0.713885 m/s here, against MuJoCo's 0.714227 on the
 full radius); `tests/contact_benchmarks.rs` pins that closed form to 1e-6.
 
 Two MuJoCo behaviours to know when reading these cases:
@@ -103,13 +106,15 @@ Two MuJoCo behaviours to know when reading these cases:
   rolling resistance are two independent laws (as in RecurDyn and the
   textbooks), so `rolling_resistance` uses μ = 2, where MuJoCo's coupling
   is down to 0.1 %, and compares the rolling resistance itself.
-- Under this mapping MuJoCo's contact **chatters while friction is
-  saturated** — the sliding phase of `rolling_sphere`, all of
-  `rolling_resistance` — the ball hopping by up to about a millimetre
-  and touching a few percent of the time. The impulses average out, which
-  is why the macroscopic quantities still agree; softer MuJoCo settings
-  (a time-constant `solref`, a lower impedance) reduce the hops but leave
-  the deceleration unchanged.
+- MuJoCo's contact **chatters a little while friction is saturated**:
+  the body hops by 0.1–0.6 mm and touches 45–80 % of the time (the
+  sliding phase of `rolling_sphere`, `sliding_box`, `capsule_on_box`,
+  all of `rolling_resistance` and `spinning_ball`). The impulses average
+  out, which is why the macroscopic quantities agree. With a separate
+  fast friction time constant (`solreffriction = 0.5 ms`, the first
+  mapping) the hops reached 1–6 mm and the timing of the capsule's slide
+  was off by 6e-3; the mapping now lets the friction dimensions share the
+  normal's parameters.
 
 The regeneration commands above cover these cases too (`cases.txt` lists
 them; the runner is unchanged).

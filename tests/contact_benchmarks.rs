@@ -630,6 +630,46 @@ fn a_ball_glances_off_a_box_edge() {
     assert!(last.velocity[&BodyId(2)].angular.length() < 1.0e-12, "no spin");
 }
 
+/// A capsule lying on a box's top face rests on its two end spheres, half
+/// the weight each (the segment's middle is no deeper than its ends);
+/// lying across a narrow ridge with its ends hanging over, it rests on the
+/// point that crosses the ridge — the middle of the ridge — with the
+/// whole weight.
+#[test]
+fn a_capsule_on_a_box_rests_on_its_ends_or_across_a_ridge() {
+    let (r, k, top) = (0.03, 1.0e6, 0.2);
+    let impact = Impact {
+        stiffness: k,
+        exponent: 1.0,
+        damping: 0.0,
+        damping_depth: 1.0e-5,
+    };
+    let rod = ContactGeometry::Capsule {
+        marker: MarkerId(2),
+        radius: r,
+        half_length: 0.1,
+    };
+    // The capsule's axis (marker Z) along world X.
+    let lying = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let resting = |half: DVec3, sag: f64| {
+        let at = DVec3::new(0.0, 0.0, top + r - sag);
+        let (mut sys, block) = by_a_box(true, at, DVec3::new(0.0, 0.0, top - half.z), half);
+        sys.bodies.get_mut(&BodyId(2)).unwrap().rotation = lying;
+        sys.add_force(contact(10, rod, block, impact, None)).unwrap();
+        dynamic_ic(&sys, 0.0).unwrap().contacts(&sys).unwrap()
+    };
+    let on_face = resting(DVec3::new(0.3, 0.3, 0.1), M * G / (2.0 * k));
+    assert_eq!(on_face.len(), 3, "two ends and the deepest point");
+    close(on_face[0].normal_force, 0.5 * M * G, 1.0e-9, "one end");
+    close(on_face[1].normal_force, 0.5 * M * G, 1.0e-9, "the other end");
+    assert_eq!(on_face[2].normal_force, 0.0, "nothing more in the middle");
+    let across = resting(DVec3::new(0.02, 0.3, 0.1), M * G / k);
+    assert_eq!(across[0].normal_force + across[1].normal_force, 0.0, "the ends hang over");
+    close(across[2].normal_force, M * G, 1.0e-9, "the whole weight on the ridge");
+    close(across[2].point.x, 0.0, 1.0e-12, "in the middle of the ridge");
+    close_v(across[2].normal, DVec3::Z, 1.0e-12, "up, off the ridge");
+}
+
 /// A point inside a box leaves through the nearest face, at the depth to
 /// it; a sphere whose centre is inside adds its radius.
 #[test]
@@ -843,14 +883,6 @@ fn contact_validation_names_its_codes() {
     };
     for (first, second) in [
         (plane(), ContactGeometry::Plane { marker: MarkerId(2) }),
-        (
-            boxed(2),
-            ContactGeometry::Capsule {
-                marker: MarkerId(1),
-                radius: 0.05,
-                half_length: 0.1,
-            },
-        ),
         (boxed(2), boxed(1)),
     ] {
         let mut sys = base.clone();

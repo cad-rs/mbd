@@ -475,6 +475,7 @@ pub fn contact_cases() -> Vec<ContactCase> {
         rolling_resistance(),
         sphere_box_edge(),
         spinning_ball(),
+        capsule_on_box(),
     ]
 }
 
@@ -646,7 +647,7 @@ fn rolling_sphere() -> ContactCase {
                 ("distance at 0.3 s (m)", p[n - 1].x - p[0].x),
             ]
         },
-        // MuJoCo 4.0.1: observed 3.5e-4 and 1.6e-4.
+        // MuJoCo 4.0.1: observed 4.8e-4 and 2.4e-4.
         tolerance: 1.5e-3,
     }
 }
@@ -689,8 +690,7 @@ fn sliding_box() -> ContactCase {
                 + (t.times[k] - t.times[k - 1]) * (0.9 * distance - x[k - 1]) / (x[k] - x[k - 1]);
             vec![("slide distance (m)", distance), ("time to 90 % of it (s)", t90)]
         },
-        // MuJoCo 4.0.1: observed 1.3e-4 (distance) and 9.4e-4 (its soft
-        // friction decelerates a little more slowly at first).
+        // MuJoCo 4.0.1: observed 3.3e-4 and 7.9e-4.
         tolerance: 3e-3,
     }
 }
@@ -741,7 +741,7 @@ fn rolling_resistance() -> ContactCase {
                 ("distance at 0.5 s (m)", p[n - 1].x - p[0].x),
             ]
         },
-        // MuJoCo 4.0.1: observed 3.9e-5 and 3.6e-4.
+        // MuJoCo 4.0.1: observed 4.7e-4 and 3.8e-4.
         tolerance: 1.5e-3,
     }
 }
@@ -830,8 +830,69 @@ fn spinning_ball() -> ContactCase {
             let rate = t.turn(2, n - 2, n - 1).z / (t.times[n - 1] - t.times[n - 2]);
             vec![("angle turned (rad)", turned), ("spin at the end (rad/s)", rate)]
         },
-        // MuJoCo 4.0.1: observed 2.6e-5 and 3.4e-4.
+        // MuJoCo 4.0.1: observed 2.6e-5 and 3.2e-6.
         tolerance: 1.5e-3,
+    }
+}
+
+/// The slide of a box's top face measured along X: the distance and the
+/// time to 90 % of it.
+fn slide(t: &Track, body: u64) -> Vec<(&'static str, f64)> {
+    let x: Vec<f64> = t.bodies[&body].iter().map(|p| p.x - t.bodies[&body][0].x).collect();
+    let distance = *x.last().unwrap();
+    let k = x.iter().position(|v| *v >= 0.9 * distance).unwrap();
+    let t90 = t.times[k - 1]
+        + (t.times[k] - t.times[k - 1]) * (0.9 * distance - x[k - 1]) / (x[k] - x[k - 1]);
+    vec![("slide distance (m)", distance), ("time to 90 % of it (s)", t90)]
+}
+
+/// A capsule lying on a fixed box's top face slides along its axis to rest
+/// from 1 m/s (μ = 0.3), on its two end spheres: `v₀²/(2·μ·g)`.
+fn capsule_on_box() -> ContactCase {
+    let mut sys = System::new("capsule on box");
+    gravity(&mut sys, -DVec3::Z);
+    ground(&mut sys);
+    let (r, hl, m) = (0.03, 0.1, 1.0);
+    let half = DVec3::new(0.5, 0.2, 0.1);
+    marker(&mut sys, 1, 1, DVec3::new(0.3, 0.0, -half.z), DQuat::IDENTITY);
+    // Two ends share the weight at rest; the axis (body Z) along world X.
+    let sag = m * STANDARD_GRAVITY / (2.0 * CONTACT_K);
+    let across = m * (3.0 * r * r + 4.0 * hl * hl) / 12.0;
+    link(
+        &mut sys,
+        2,
+        m,
+        DVec3::ZERO,
+        DVec3::new(across, across, 0.5 * m * r * r),
+        DVec3::new(0.0, 0.0, r - sag),
+        DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+    );
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(1.0, 0.0, 0.0);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    let critical = 2.0 * (CONTACT_K * m / 2.0).sqrt();
+    contact(
+        &mut sys,
+        ContactGeometry::Capsule {
+            marker: MarkerId(2),
+            radius: r,
+            half_length: hl,
+        },
+        ContactGeometry::Box {
+            marker: MarkerId(1),
+            half_extents: half,
+        },
+        0.5 * critical,
+        Some(0.3),
+        None,
+    );
+    ContactCase {
+        name: "capsule_on_box",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| slide(t, 2),
+        // MuJoCo 4.0.1: observed 1.0e-4 and 4.2e-4.
+        tolerance: 2e-3,
     }
 }
 
@@ -846,8 +907,10 @@ fn spinning_ball() -> ContactCase {
 ///   impedance 0.9999 (`solimp`): the contact acceleration `−(k·d + c·ḋ)/m`
 ///   in both engines, MuJoCo's without the damping ramp at first touch and
 ///   without a load-dependent resting penetration;
-/// - friction as `condim = 3` with the dynamic coefficient, elliptic cones
-///   and a fast friction time constant (`solreffriction`); with spin
+/// - friction as `condim = 3` with the dynamic coefficient on elliptic
+///   cones, its soft-constraint parameters the normal's (with a separate
+///   fast `solreffriction` MuJoCo's contact chatters while friction is
+///   saturated, the body hopping by millimetres); with spin
 ///   friction `condim = 4` and with rolling resistance `condim = 6`, their
 ///   levers as MuJoCo's torsional and rolling coefficients.
 pub fn mjcf(sys: &System) -> Result<String, String> {
@@ -940,7 +1003,7 @@ pub fn mjcf(sys: &System) -> Result<String, String> {
                     3
                 };
                 format!(
-                    " condim=\"{condim}\" friction=\"{0} {0} {spin} {roll} {roll}\" solreffriction=\"0.0005 1\"",
+                    " condim=\"{condim}\" friction=\"{0} {0} {spin} {roll} {roll}\"",
                     f.mu_dynamic
                 )
             }
