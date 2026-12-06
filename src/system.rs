@@ -166,7 +166,7 @@ impl System {
                             force.id().0,
                             force.name()
                         ),
-                        "pair point/sphere/capsule geometries with each other, or point/sphere/capsule/box with a plane",
+                        "pair point/sphere/capsule geometries with each other, point/sphere/capsule/box with a plane, or point/sphere with a box",
                     ));
                 }
             }

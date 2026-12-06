@@ -465,6 +465,7 @@ pub fn contact_cases() -> Vec<ContactCase> {
         rolling_sphere(),
         sliding_box(),
         rolling_resistance(),
+        sphere_box_edge(),
     ]
 }
 
@@ -732,6 +733,45 @@ fn rolling_resistance() -> ContactCase {
         },
         // MuJoCo 4.0.1: observed 3.9e-5 and 3.6e-4.
         tolerance: 1.5e-3,
+    }
+}
+
+/// A ball glances off a fixed box's vertical edge at 1 m/s, no gravity,
+/// its path passing the edge at `r/√2`: the contact normal turns through
+/// the impact, so the speed and the deflection after it check the edge
+/// geometry of both engines.
+fn sphere_box_edge() -> ContactCase {
+    let mut sys = System::new("sphere box edge");
+    ground(&mut sys);
+    let half = DVec3::new(0.1, 0.1, 0.5);
+    // The box (centred on the ball's plane z = 0) has its corner line
+    // x = y = 0 as the edge.
+    marker(&mut sys, 1, 1, DVec3::new(half.x, half.y, 0.0), DQuat::IDENTITY);
+    let b = RADIUS / 2.0_f64.sqrt();
+    ball(&mut sys, 2, 1.0, DVec3::new(-0.1, -b, 0.0), DVec3::new(1.0, 0.0, 0.0));
+    contact(
+        &mut sys,
+        sphere(2),
+        ContactGeometry::Box {
+            marker: MarkerId(1),
+            half_extents: half,
+        },
+        20.0,
+        None,
+        None,
+    );
+    ContactCase {
+        name: "sphere_box_edge",
+        system: sys,
+        end: 0.15,
+        hout: 5.0e-4,
+        measure: |t| {
+            let n = t.times.len();
+            let v = t.rate(2, n - 21, n - 1);
+            vec![("speed after (m/s)", v.length()), ("deflection (rad)", v.y.atan2(v.x))]
+        },
+        // MuJoCo 4.0.1: observed 2.0e-4 and 1.5e-4.
+        tolerance: 1e-3,
     }
 }
 

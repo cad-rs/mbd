@@ -12,6 +12,22 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Contact: a point or sphere against a box
+
+- New modelled pair: point / sphere against a box (either order), one
+  contact point — the box's closest point to the centre, on a face, an
+  edge or a corner; a centre inside the box leaves through the nearest
+  face. Box-plane contact is unchanged (bit-identical); capsule-box and
+  box-box remain `contact_unsupported`.
+- Tier A: a ball resting on a box's top face carries its weight at
+  `m·g/k` straight up (static equilibrium, read through
+  `StaticEquilibrium::contacts`); a ball glancing off a box's edge keeps
+  its speed and its impact parameter about the edge (a central force);
+  a point or a sphere centred inside a box leaves through the nearest
+  face at the closed-form depth and force point.
+- Tier C `sphere_box_edge`: speed and deflection after glancing off an
+  edge agree with MuJoCo to ≤ 2e-4 (134 tests).
+
 ### Rolling resistance
 
 - `ContactFriction::rolling: Option<RollingResistance>` (`lever`,

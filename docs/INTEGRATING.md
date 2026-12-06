@@ -165,7 +165,8 @@ for a rotation, N for a translation. What an adapter needs to know:
 `ForceElement::Contact` is penalty contact between two primitives placed by
 markers (`ContactGeometry`): a point, a sphere, a capsule, a box or a
 plane. The modelled pairs are point / sphere / capsule against each other,
-and point / sphere / capsule / box against a plane — mesh and B-rep
+point / sphere / capsule / box against a plane, and point / sphere against
+a box (its faces, edges and corners) — mesh and B-rep
 contact belong in your code, which can map its geometry onto these
 primitives (a ball to a sphere, a shaft to a capsule, a table to a plane).
 An unmodelled pair is `contact_unsupported`.

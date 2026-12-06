@@ -83,6 +83,7 @@ counterpart.
 | `rolling_sphere` — launched at 1 m/s without spin, μ = 0.3 | rolling speed; distance at 0.3 s | 3.5e-4; 1.6e-4 | 1.5e-3 |
 | `sliding_box` — slides to rest from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 1.3e-4; 9.4e-4 | 3e-3 |
 | `rolling_resistance` — rolls at 1 m/s against a 2 mm lever, μ = 2 | speed after 0.5 s; distance | 3.9e-5; 3.6e-4 | 1.5e-3 |
+| `sphere_box_edge` — glances off a fixed box's edge at 1 m/s, no gravity | speed after; deflection | 2.0e-4; 1.5e-4 | 1e-3 |
 
 The closed forms hold in both: contact duration `π/ω_d`, slide distance
 `v₀²/(2μg)`, rolling at about `5/7` of the launch speed. The rolling speed

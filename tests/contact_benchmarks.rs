@@ -501,6 +501,107 @@ fn rolling_resistance_brakes_a_rolling_ball() {
     close(couple.y, -lever * M * G, 1.0e-6, "rolling-resistance couple");
 }
 
+/// A fixed box on the ground (marker 3 at its centre, `half` its half
+/// extents) and the free body 2 of [`on_the_ground`].
+fn by_a_box(gravity: bool, at: DVec3, center: DVec3, half: DVec3) -> (System, ContactGeometry) {
+    let mut sys = on_the_ground(gravity, at, DQuat::IDENTITY, DVec3::splat(0.01));
+    marker(&mut sys, 3, 1, center, DQuat::IDENTITY);
+    let block = ContactGeometry::Box {
+        marker: MarkerId(3),
+        half_extents: half,
+    };
+    (sys, block)
+}
+
+/// A ball resting on a box's top face carries its weight there, at the
+/// penetration `m·g/k`, pushed straight up.
+#[test]
+fn a_ball_rests_on_a_box() {
+    let (r, k) = (0.05, 1.0e6);
+    let half = DVec3::new(0.2, 0.2, 0.1);
+    let top = 0.2;
+    let depth = M * G / k;
+    let (mut sys, block) = by_a_box(
+        true,
+        DVec3::new(0.03, -0.05, top + r - depth),
+        DVec3::new(0.0, 0.0, top - half.z),
+        half,
+    );
+    let impact = Impact {
+        stiffness: k,
+        exponent: 1.0,
+        damping: 100.0,
+        damping_depth: 1.0e-5,
+    };
+    sys.add_force(contact(10, sphere(2, r), block, impact, None))
+        .unwrap();
+    let rest = static_equilibrium(&sys, 0.0, None).unwrap();
+    let loads = rest.contacts(&sys).unwrap();
+    assert_eq!(loads.len(), 1, "a sphere touches a box at one point");
+    close(loads[0].normal_force, M * G, 1.0e-9, "the weight");
+    close(loads[0].depth, depth, 1.0e-9, "the penetration");
+    close_v(loads[0].normal, DVec3::Z, 1.0e-12, "up, off the top face");
+}
+
+/// A ball glancing off a box's vertical edge, frictionless and elastic:
+/// the contact force always points from the edge to the ball's centre — a
+/// central force about the edge line — so the ball leaves as fast as it
+/// came and with the same impact parameter about the edge, deflected
+/// sideways.
+#[test]
+fn a_ball_glances_off_a_box_edge() {
+    let (r, v0) = (0.05, 1.0);
+    // The edge is the box's corner line x = y = 0; the ball's path passes
+    // it at the impact parameter b.
+    let b = r / 2.0_f64.sqrt();
+    let half = DVec3::new(0.1, 0.1, 0.5);
+    let center = DVec3::new(half.x, half.y, 0.0);
+    let (mut sys, block) = by_a_box(false, DVec3::new(-0.1, -b, 0.0), center, half);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(v0, 0.0, 0.0);
+    sys.add_force(contact(10, sphere(2, r), block, hertz(1.0e7), None))
+        .unwrap();
+    let settings = HhtSettings {
+        error_tol: Some(1.0e-10),
+        ..HhtSettings::default()
+    };
+    let run = simulate(&sys, &grid(0.2, 0.01), &settings).unwrap();
+    let last = run.frames.last().unwrap();
+    let v = last.velocity[&BodyId(2)].linear;
+    let p = last.state.body_pose(BodyId(2)).unwrap().0;
+    close(v.length(), v0, 1.0e-6, "speed kept");
+    // Angular momentum about the edge line, per unit mass.
+    close(p.x * v.y - p.y * v.x, b * v0, 1.0e-6, "impact parameter kept");
+    assert!(v.y < -0.5 * v0, "deflected away from the box: {v:?}");
+    // The force passes through the centre: no spin (to rounding).
+    assert!(last.velocity[&BodyId(2)].angular.length() < 1.0e-12, "no spin");
+}
+
+/// A point inside a box leaves through the nearest face, at the depth to
+/// it; a sphere whose centre is inside adds its radius.
+#[test]
+fn a_point_inside_a_box_leaves_through_the_nearest_face() {
+    let half = DVec3::new(0.2, 0.1, 0.3);
+    // 0.02 inside the +Y face, farther from every other face.
+    let at = DVec3::new(0.05, 0.08, -0.1);
+    for (first, extra) in [
+        (ContactGeometry::Point { marker: MarkerId(2) }, 0.0),
+        (sphere(2, 0.03), 0.03),
+    ] {
+        let (mut sys, block) = by_a_box(false, at, DVec3::ZERO, half);
+        sys.add_force(contact(10, first, block, hertz(1.0e6), None))
+            .unwrap();
+        let loads = dynamic_ic(&sys, 0.0).unwrap().contacts(&sys).unwrap();
+        close(loads[0].depth, 0.02 + extra, 1.0e-12, "depth to the face");
+        close_v(loads[0].normal, DVec3::Y, 1.0e-12, "out through +Y");
+        close_v(
+            loads[0].point,
+            DVec3::new(0.05, 0.5 * (0.08 - extra + 0.1), -0.1),
+            1.0e-12,
+            "the middle of the overlap",
+        );
+    }
+}
+
 /// A capsule lying on a plane rests on both end spheres (half the weight
 /// each); tilted, only the lower end carries anything.
 #[test]
@@ -688,7 +789,14 @@ fn contact_validation_names_its_codes() {
     };
     for (first, second) in [
         (plane(), ContactGeometry::Plane { marker: MarkerId(2) }),
-        (boxed(2), sphere(1, 0.05)),
+        (
+            boxed(2),
+            ContactGeometry::Capsule {
+                marker: MarkerId(1),
+                radius: 0.05,
+                half_length: 0.1,
+            },
+        ),
         (boxed(2), boxed(1)),
     ] {
         let mut sys = base.clone();

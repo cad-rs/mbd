@@ -44,8 +44,10 @@
 //! a sphere or point against anything gives one, a capsule against a
 //! plane gives two (its end spheres — a capsule lying flat rests on both,
 //! a tilted one loads the lower end only), a box against a plane gives its
-//! eight corners, and two swept shapes give the closest pair. A candidate
-//! with no penetration carries no force.
+//! eight corners, two swept shapes give the closest pair, and a sphere or
+//! point against a box the box's closest point — on a face, an edge or a
+//! corner (from inside, through the nearest face). A candidate with no
+//! penetration carries no force.
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -76,7 +78,8 @@ pub enum ContactGeometry {
         half_length: f64,
     },
     /// A box centred at the marker's origin, with half-extents along the
-    /// marker's axes. Only its corners touch (M5-2 scope).
+    /// marker's axes. Against a plane its corners touch; against a point or
+    /// a sphere, its faces, edges and corners.
     Box {
         marker: MarkerId,
         half_extents: DVec3,
@@ -123,7 +126,7 @@ impl ContactGeometry {
             ContactGeometry::Point { .. }
             | ContactGeometry::Sphere { .. }
             | ContactGeometry::Capsule { .. } => Class::Swept,
-            ContactGeometry::Box { .. } => Class::Corners,
+            ContactGeometry::Box { .. } => Class::Box,
             ContactGeometry::Plane { .. } => Class::Plane,
         }
     }
@@ -135,7 +138,7 @@ impl ContactGeometry {
 enum Class {
     Swept,
     Plane,
-    Corners,
+    Box,
 }
 
 /// The normal force law of a contact (Adams `IMPACT`).
@@ -303,8 +306,24 @@ enum Placed {
     Swept { a: DVec3, b: DVec3, radius: f64 },
     /// A plane through `p` with outward unit normal `n`.
     Plane { p: DVec3, n: DVec3 },
-    /// A box's eight corners.
-    Corners([DVec3; 8]),
+    /// A box: its centre, axes and half-extents.
+    Box {
+        center: DVec3,
+        axes: [DVec3; 3],
+        half: DVec3,
+    },
+}
+
+/// A box's eight corners, in a fixed order (bit `k` of the index picks
+/// the side along axis `k`).
+fn corners(center: DVec3, axes: &[DVec3; 3], half: DVec3) -> [DVec3; 8] {
+    let (ex, ey, ez) = (half.x * axes[0], half.y * axes[1], half.z * axes[2]);
+    let mut corners = [DVec3::ZERO; 8];
+    for (k, corner) in corners.iter_mut().enumerate() {
+        let sign = |bit: usize| if k & (1 << bit) == 0 { -1.0 } else { 1.0 };
+        *corner = center + sign(0) * ex + sign(1) * ey + sign(2) * ez;
+    }
+    corners
 }
 
 /// One candidate contact point.
@@ -341,19 +360,11 @@ fn place(problem: &Problem, params: &[f64], vel: &[Twist], g: &ContactGeometry) 
             b: p + *half_length * z,
             radius: *radius,
         },
-        ContactGeometry::Box { half_extents, .. } => {
-            let (ex, ey, ez) = (
-                half_extents.x * x,
-                half_extents.y * y,
-                half_extents.z * z,
-            );
-            let mut corners = [DVec3::ZERO; 8];
-            for (k, corner) in corners.iter_mut().enumerate() {
-                let sign = |bit: usize| if k & (1 << bit) == 0 { -1.0 } else { 1.0 };
-                *corner = p + sign(0) * ex + sign(1) * ey + sign(2) * ez;
-            }
-            Placed::Corners(corners)
-        }
+        ContactGeometry::Box { half_extents, .. } => Placed::Box {
+            center: p,
+            axes: [x, y, z],
+            half: *half_extents,
+        },
         ContactGeometry::Plane { .. } => Placed::Plane { p, n: z },
     }
 }
@@ -366,6 +377,39 @@ fn sphere_plane(center: DVec3, radius: f64, p: DVec3, n: DVec3) -> Candidate {
     Candidate {
         point: center - n * (radius - 0.5 * depth.max(0.0)),
         normal: n,
+        depth,
+    }
+}
+
+/// A sphere of `radius` at `center` against a box: the box point closest
+/// to the centre (the centre clamped into the box, in its axes) and the
+/// normal from it to the centre; a centre inside the box leaves through
+/// the nearest face. The force point is the middle of the overlap.
+fn sphere_box(center: DVec3, radius: f64, box_center: DVec3, axes: &[DVec3; 3], half: DVec3) -> Candidate {
+    let d = center - box_center;
+    let local = DVec3::new(d.dot(axes[0]), d.dot(axes[1]), d.dot(axes[2]));
+    let clamped = local.clamp(-half, half);
+    let (surface, normal, depth) = if clamped != local {
+        let surface = box_center + clamped.x * axes[0] + clamped.y * axes[1] + clamped.z * axes[2];
+        let gap = center - surface;
+        let distance = gap.length();
+        (surface, gap / distance, radius - distance)
+    } else {
+        // Inside: out through the face nearest the centre.
+        let inside = half - local.abs();
+        let k = if inside.x <= inside.y && inside.x <= inside.z {
+            0
+        } else if inside.y <= inside.z {
+            1
+        } else {
+            2
+        };
+        let normal = axes[k] * if local[k] < 0.0 { -1.0 } else { 1.0 };
+        (center + normal * inside[k], normal, radius + inside[k])
+    };
+    Candidate {
+        point: 0.5 * ((center - normal * radius) + surface),
+        normal,
         depth,
     }
 }
@@ -458,15 +502,15 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
             }
             Some(out)
         }
-        (Placed::Corners(corners), Placed::Plane { p, n }) => Some(
-            corners
+        (Placed::Box { center, axes, half }, Placed::Plane { p, n }) => Some(
+            corners(*center, axes, *half)
                 .iter()
                 .map(|c| sphere_plane(*c, 0.0, *p, *n))
                 .collect(),
         ),
-        (Placed::Plane { .. }, Placed::Swept { .. } | Placed::Corners(_)) => {
-            candidates(second, first).map(flip)
-        }
+        (Placed::Swept { a, b, radius }, Placed::Box { center, axes, half }) if a == b => Some(vec![sphere_box(*a, *radius, *center, axes, *half)]),
+        (Placed::Plane { .. }, Placed::Swept { .. } | Placed::Box { .. })
+        | (Placed::Box { .. }, Placed::Swept { .. }) => candidates(second, first).map(flip),
         (
             Placed::Swept {
                 a: a1,
@@ -491,9 +535,14 @@ pub(crate) fn supported(
     second: &ContactGeometry,
 ) -> Result<(), &'static str> {
     use Class::*;
+    let ball = |g: &ContactGeometry| {
+        matches!(g, ContactGeometry::Point { .. } | ContactGeometry::Sphere { .. })
+    };
     match (first.class(), second.class()) {
-        (Swept, Swept) | (Swept | Corners, Plane) | (Plane, Swept | Corners) => Ok(()),
-        _ => Err("the modelled pairs are point/sphere/capsule against each other, and point/sphere/capsule/box against a plane"),
+        (Swept, Swept) | (Swept | Box, Plane) | (Plane, Swept | Box) => Ok(()),
+        (Swept, Box) if ball(first) => Ok(()),
+        (Box, Swept) if ball(second) => Ok(()),
+        _ => Err("the modelled pairs are point/sphere/capsule against each other, point/sphere/capsule/box against a plane, and point/sphere against a box"),
     }
 }
 
