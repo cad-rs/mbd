@@ -45,6 +45,7 @@ fn rubbing(mu: f64) -> Option<ContactFriction> {
         stiction_velocity: 1.0e-4,
         friction_velocity: 1.0e-4,
         rolling: None,
+        spin: None,
     })
 }
 
@@ -473,7 +474,7 @@ fn rolling_resistance_brakes_a_rolling_ball() {
         damping_depth: 1.0e-5,
     };
     let friction = ContactFriction {
-        rolling: Some(RollingResistance {
+        rolling: Some(FrictionCouple {
             lever,
             transition: 1.0e-2,
         }),
@@ -499,6 +500,52 @@ fn rolling_resistance_brakes_a_rolling_ball() {
     );
     let couple = last.contacts(&sys).unwrap()[0].rolling_torque;
     close(couple.y, -lever * M * G, 1.0e-6, "rolling-resistance couple");
+}
+
+/// Spin friction: a ball spinning about the vertical on the ground (its
+/// contact point on the axis, so nothing slides or rolls) feels the couple
+/// `e·N` against the spin, and its spin falls linearly at `e·m·g/I`.
+#[test]
+fn spin_friction_brakes_a_spinning_ball() {
+    let (r, k, lever, w0) = (0.05, 1.0e5, 2.0e-3, 20.0);
+    let inertia = 0.4 * M * r * r;
+    let delta = M * G / k;
+    let mut sys = on_the_ground(
+        true,
+        DVec3::new(0.0, 0.0, r - delta),
+        DQuat::IDENTITY,
+        DVec3::splat(inertia),
+    );
+    sys.bodies.get_mut(&BodyId(2)).unwrap().angular_velocity = DVec3::new(0.0, 0.0, w0);
+    let impact = Impact {
+        stiffness: k,
+        exponent: 1.0,
+        damping: (k * M).sqrt(),
+        damping_depth: 1.0e-5,
+    };
+    let friction = ContactFriction {
+        spin: Some(FrictionCouple {
+            lever,
+            transition: 1.0e-2,
+        }),
+        ..rubbing(0.5).unwrap()
+    };
+    sys.add_force(contact(10, sphere(2, r), plane(), impact, Some(friction)))
+        .unwrap();
+    let settings = HhtSettings {
+        error_tol: Some(1.0e-9),
+        ..HhtSettings::default()
+    };
+    let end = 0.5;
+    let run = simulate(&sys, &grid(end, 0.05), &settings).unwrap();
+    let last = run.frames.last().unwrap();
+    let rate = lever * M * G / inertia;
+    let w = last.velocity[&BodyId(2)].angular;
+    close(w.z, w0 - rate * end, 1.0e-6, "spin");
+    close(w.x.hypot(w.y), 0.0, 1.0e-9, "no rolling");
+    let load = last.contacts(&sys).unwrap()[0];
+    close_v(load.spin_torque, DVec3::new(0.0, 0.0, -lever * M * G), 1.0e-6, "spin couple");
+    assert_eq!(load.rolling_torque, DVec3::ZERO);
 }
 
 /// A fixed box on the ground (marker 3 at its centre, `half` its half
@@ -851,6 +898,7 @@ fn contact_validation_names_its_codes() {
                 stiction_velocity: 1.0e-3,
                 friction_velocity: 1.0e-2,
                 rolling: None,
+                spin: None,
             }),
         ),
         contact(
@@ -859,7 +907,7 @@ fn contact_validation_names_its_codes() {
             plane(),
             hertz(1.0e6),
             Some(ContactFriction {
-                rolling: Some(RollingResistance {
+                rolling: Some(FrictionCouple {
                     lever: 1.0e-3,
                     transition: 0.0,
                 }),
@@ -925,8 +973,12 @@ fn contact_serializes_with_defaults() {
         plane(),
         Impact::default(),
         Some(ContactFriction {
-            rolling: Some(RollingResistance {
+            rolling: Some(FrictionCouple {
                 lever: 1.0e-3,
+                transition: 1.0e-2,
+            }),
+            spin: Some(FrictionCouple {
+                lever: 5.0e-4,
                 transition: 1.0e-2,
             }),
             ..rubbing(0.3).unwrap()

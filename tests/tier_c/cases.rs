@@ -430,11 +430,12 @@ pub struct ContactCase {
     pub tolerance: f64,
 }
 
-/// Body-origin positions per output time (free bodies, by id), as either
-/// engine reports them.
+/// Body-origin positions and orientations per output time (free bodies,
+/// by id), as either engine reports them.
 pub struct Track {
     pub times: Vec<f64>,
     pub bodies: BTreeMap<u64, Vec<DVec3>>,
+    pub rotations: BTreeMap<u64, Vec<DQuat>>,
 }
 
 impl Track {
@@ -443,6 +444,13 @@ impl Track {
     fn rate(&self, body: u64, a: usize, b: usize) -> DVec3 {
         let p = &self.bodies[&body];
         (p[b] - p[a]) / (self.times[b] - self.times[a])
+    }
+
+/// The world rotation of `body` from sample `a` to sample `b`, as a
+    /// rotation vector.
+    fn turn(&self, body: u64, a: usize, b: usize) -> DVec3 {
+        let q = &self.rotations[&body];
+        (q[b] * q[a].inverse()).to_scaled_axis()
     }
 
     /// When `f` of `body`'s position first goes negative and when it last
@@ -466,6 +474,7 @@ pub fn contact_cases() -> Vec<ContactCase> {
         sliding_box(),
         rolling_resistance(),
         sphere_box_edge(),
+        spinning_ball(),
     ]
 }
 
@@ -485,7 +494,7 @@ fn contact(
     second: ContactGeometry,
     damping: f64,
     mu: Option<f64>,
-    rolling: Option<RollingResistance>,
+    rolling: Option<FrictionCouple>,
 ) {
     sys.add_force(ForceElement::Contact {
         id: ForceId(10),
@@ -504,6 +513,7 @@ fn contact(
             stiction_velocity: 1.0e-3,
             friction_velocity: 1.0e-3,
             rolling,
+            spin: None,
         }),
     })
     .unwrap();
@@ -713,7 +723,7 @@ fn rolling_resistance() -> ContactCase {
         ContactGeometry::Plane { marker: MarkerId(1) },
         0.5 * critical,
         Some(2.0),
-        Some(RollingResistance {
+        Some(FrictionCouple {
             lever: 2.0e-3,
             transition: 1.0e-2,
         }),
@@ -775,6 +785,56 @@ fn sphere_box_edge() -> ContactCase {
     }
 }
 
+/// A ball spinning at 20 rad/s about the vertical on the ground, against a
+/// spin friction of lever 2 mm: its spin falls linearly at `e·m·g/I`.
+fn spinning_ball() -> ContactCase {
+    let mut sys = System::new("spinning ball");
+    gravity(&mut sys, -DVec3::Z);
+    floor(&mut sys);
+    let sag = STANDARD_GRAVITY / CONTACT_K;
+    ball(&mut sys, 2, 1.0, DVec3::new(0.0, 0.0, RADIUS - sag), DVec3::ZERO);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().angular_velocity = DVec3::new(0.0, 0.0, 20.0);
+    sys.add_force(ForceElement::Contact {
+        id: ForceId(10),
+        name: "contact".into(),
+        first: sphere(2),
+        second: ContactGeometry::Plane { marker: MarkerId(1) },
+        impact: Impact {
+            stiffness: CONTACT_K,
+            exponent: 1.0,
+            damping: CONTACT_K.sqrt(),
+            damping_depth: DAMPING_DEPTH,
+        },
+        friction: Some(ContactFriction {
+            mu_static: 0.5,
+            mu_dynamic: 0.5,
+            stiction_velocity: 1.0e-3,
+            friction_velocity: 1.0e-3,
+            rolling: None,
+            spin: Some(FrictionCouple {
+                lever: 2.0e-3,
+                transition: 1.0e-2,
+            }),
+        }),
+    })
+    .unwrap();
+    ContactCase {
+        name: "spinning_ball",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| {
+            let n = t.times.len();
+            // Summed per output step: the ball turns by more than π.
+            let turned: f64 = (1..n).map(|k| t.turn(2, k - 1, k).z).sum();
+            let rate = t.turn(2, n - 2, n - 1).z / (t.times[n - 1] - t.times[n - 2]);
+            vec![("angle turned (rad)", turned), ("spin at the end (rad/s)", rate)]
+        },
+        // MuJoCo 4.0.1: observed 2.6e-5 and 3.4e-4.
+        tolerance: 1.5e-3,
+    }
+}
+
 /// The MJCF of a Tier C system. Without contact elements, exactly
 /// [`write_mjcf`]. With them — which the exporter refuses, the two contact
 /// models being different — the system without its contacts, plus the
@@ -787,8 +847,9 @@ fn sphere_box_edge() -> ContactCase {
 ///   in both engines, MuJoCo's without the damping ramp at first touch and
 ///   without a load-dependent resting penetration;
 /// - friction as `condim = 3` with the dynamic coefficient, elliptic cones
-///   and a fast friction time constant (`solreffriction`); with rolling
-///   resistance `condim = 6`, its lever as MuJoCo's rolling coefficient.
+///   and a fast friction time constant (`solreffriction`); with spin
+///   friction `condim = 4` and with rolling resistance `condim = 6`, their
+///   levers as MuJoCo's torsional and rolling coefficients.
 pub fn mjcf(sys: &System) -> Result<String, String> {
     let contacts: Vec<&ForceElement> = sys
         .forces
@@ -869,9 +930,17 @@ pub fn mjcf(sys: &System) -> Result<String, String> {
         let m = 1.0 / inverse_mass;
         let friction = match friction {
             Some(f) => {
-                let (condim, roll) = f.rolling.map_or((3, 0.0), |r| (6, r.lever));
+                let lever = |c: Option<FrictionCouple>| c.map_or(0.0, |c| c.lever);
+                let (spin, roll) = (lever(f.spin), lever(f.rolling));
+                let condim = if f.rolling.is_some() {
+                    6
+                } else if f.spin.is_some() {
+                    4
+                } else {
+                    3
+                };
                 format!(
-                    " condim=\"{condim}\" friction=\"{0} {0} 0 {roll} {roll}\" solreffriction=\"0.0005 1\"",
+                    " condim=\"{condim}\" friction=\"{0} {0} {spin} {roll} {roll}\" solreffriction=\"0.0005 1\"",
                     f.mu_dynamic
                 )
             }

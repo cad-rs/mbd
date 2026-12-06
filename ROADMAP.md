@@ -313,9 +313,10 @@ Kernel-neutral penalty contact between primitives, as
   first touch is continuous, and the clamp means a contact never pulls.
   Tangential: optional regularized Coulomb (`ContactFriction`) on the slip
   in the contact plane, sharing the M5-1 Stribeck curve.
-  Rolling resistance (added after M5-3): an optional couple `lever·N`
-  against the relative rolling (`RollingResistance`, MuJoCo's rolling
-  friction), independent of the sliding friction. A point or sphere
+  Rolling resistance and spin friction (added after M5-3): optional
+  couples `lever·N` against the relative rolling and spinning
+  (`FrictionCouple`, MuJoCo's rolling and torsional friction),
+  independent of the sliding friction. A point or sphere
   against a box (added after M5-3): one point, the box's closest.
 - The penalty's stored deformation `k·d^(e+1)/(e+1)` joins
   `Energy::elastic`, so the audit balances through an impact;

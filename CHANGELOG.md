@@ -12,6 +12,20 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Contact: spin friction
+
+- `ContactFriction::spin: Option<FrictionCouple>`: a couple `lever·N`
+  against the two geometries' relative angular velocity about the contact
+  normal (MuJoCo's torsional friction), regularized like rolling
+  resistance and independent of the sliding friction;
+  `ContactLoad::spin_torque` reports it. The couple type of rolling
+  resistance is renamed `FrictionCouple` (was `RollingResistance`,
+  unreleased) since it now serves both.
+- Tier A: a ball spinning about the vertical on the ground slows at
+  `lever·m·g/I`, to 1e-6. Tier C `spinning_ball` (MuJoCo `condim 4`):
+  angle turned and final spin agree to ≤ 3.4e-4; Tier C tracks now carry
+  the bodies' orientations too.
+
 ### Contact: a point or sphere against a box
 
 - New modelled pair: point / sphere against a box (either order), one

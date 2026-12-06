@@ -141,28 +141,31 @@ fn tier_c_contact_matches_mujoco_macroscopically() {
     for case in cases::contact_cases() {
         let reference = load(case.name);
         let sim = simulate(&case.system, &reference.times, &settings).unwrap();
+        let free: Vec<BodyId> = case.system.bodies.values().filter(|b| !b.grounded).map(|b| b.id).collect();
+        let pose = |id: BodyId, k: usize| sim.frames[k].state.body_pose(id).unwrap();
         let ours = cases::Track {
             times: reference.times.clone(),
-            bodies: case
-                .system
-                .bodies
-                .values()
-                .filter(|b| !b.grounded)
-                .map(|b| {
-                    let track = sim.frames.iter().map(|f| f.state.body_pose(b.id).unwrap().0);
-                    (b.id.0, track.collect())
-                })
+            bodies: free
+                .iter()
+                .map(|&id| (id.0, (0..sim.frames.len()).map(|k| pose(id, k).0).collect()))
+                .collect(),
+            rotations: free
+                .iter()
+                .map(|&id| (id.0, (0..sim.frames.len()).map(|k| pose(id, k).1).collect()))
                 .collect(),
         };
+        let id_of = |name: &String| -> u64 { name[1..].parse().unwrap() };
         let theirs = cases::Track {
             times: reference.times.clone(),
             bodies: reference
                 .bodies
                 .iter()
-                .map(|(name, samples)| {
-                    let track = samples.iter().map(|s| DVec3::new(s[0], s[1], s[2]));
-                    (name[1..].parse().unwrap(), track.collect())
-                })
+                .map(|(name, s)| (id_of(name), s.iter().map(|s| DVec3::new(s[0], s[1], s[2])).collect()))
+                .collect(),
+            rotations: reference
+                .bodies
+                .iter()
+                .map(|(name, s)| (id_of(name), s.iter().map(|s| DQuat::from_xyzw(s[4], s[5], s[6], s[3])).collect()))
                 .collect(),
         };
         for ((what, a), (_, b)) in (case.measure)(&ours).into_iter().zip((case.measure)(&theirs)) {

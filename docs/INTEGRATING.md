@@ -180,13 +180,15 @@ An unmodelled pair is `contact_unsupported`.
   default set in SI.
 - **Friction** (`ContactFriction`, optional): regularized Coulomb in the
   contact plane, the same Stribeck curve as joint friction (§5a).
-- **Rolling resistance** (`ContactFriction::rolling`, optional): a couple
-  `lever·N` against the geometries' relative angular velocity in the
-  contact plane (`lever` = rolling resistance coefficient × rolling
-  radius, MuJoCo's rolling coefficient), ramped in over `transition`
-  rad/s; reported per point as `ContactLoad::rolling_torque`. It is
-  independent of the sliding friction (MuJoCo couples the two in one
-  cone).
+- **Rolling resistance and spin friction** (`ContactFriction::rolling` /
+  `spin`, optional `FrictionCouple`s): couples `lever·N` against the
+  geometries' relative angular velocity in the contact plane (rolling;
+  `lever` = rolling resistance coefficient × rolling radius) and about
+  the normal (spinning; `lever` = friction coefficient × patch radius) —
+  MuJoCo's rolling and torsional coefficients — ramped in over
+  `transition` rad/s; reported per point as `ContactLoad::rolling_torque`
+  / `spin_torque`. They are independent of the sliding friction (MuJoCo
+  couples all three in one cone).
 - **Contact points per pair are fixed**: one for two swept shapes (their
   closest pair), one for a sphere or point against a plane, two for a
   capsule against a plane (its end spheres — a capsule lying flat rests on
