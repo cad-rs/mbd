@@ -272,3 +272,152 @@ fn bad_studies_are_refused() {
         codes::BAD_STUDY
     );
 }
+
+/// Load-dependent pin friction on the swing's hinge (element 10).
+fn pin() -> ForceElement {
+    ForceElement::JointFriction {
+        id: ForceId(10),
+        name: "pin".into(),
+        joint: JointId(1),
+        mu_static: 0.3,
+        mu_dynamic: 0.3,
+        stiction_velocity: 1.0e-3,
+        friction_velocity: 1.0e-3,
+        reaction_force: true,
+        pin_radius: 0.02,
+        thrust_arm: 0.0,
+        bending_arm: 0.0,
+        preload: 0.0,
+        max_stiction_deformation: 1.0e-4,
+    }
+}
+
+/// The swing with its rubbing [`pin`], and a ball resting on a ground
+/// plane beside it (contact element 11, a linear spring of stiffness
+/// [`BALL_K`]).
+fn rubbing_swing_and_ball() -> System {
+    let mut sys = swing();
+    sys.add_force(pin()).unwrap();
+    let up = DQuat::from_rotation_arc(DVec3::Z, DVec3::Y);
+    marker(&mut sys, 4, 1, DVec3::new(2.0, -1.0, 0.0), up);
+    let sag = M * G / BALL_K;
+    let at = DVec3::new(2.0, -1.0 + BALL_R - sag, 0.0);
+    sys.add_body(part(3, M, DVec3::ZERO, DVec3::splat(0.01), at, DQuat::IDENTITY))
+        .unwrap();
+    marker(&mut sys, 5, 3, DVec3::ZERO, DQuat::IDENTITY);
+    sys.add_force(ForceElement::Contact {
+        id: ForceId(11),
+        name: "ball".into(),
+        first: ContactGeometry::Sphere {
+            marker: MarkerId(5),
+            radius: BALL_R,
+        },
+        second: ContactGeometry::Plane { marker: MarkerId(4) },
+        impact: Impact {
+            stiffness: BALL_K,
+            exponent: 1.0,
+            damping: 50.0,
+            damping_depth: 1.0e-5,
+        },
+        friction: None,
+    })
+    .unwrap();
+    sys
+}
+
+const BALL_K: f64 = 1.0e5;
+const BALL_R: f64 = 0.05;
+
+/// Joint friction and contact loads are reported like the reactions: on
+/// every frame, the same as the frames of `simulate` report them, in the
+/// JSON and as `e{id}` columns of the CSV.
+#[test]
+fn friction_and_contact_loads_reach_the_tables() {
+    let sys = rubbing_swing_and_ball();
+    let study = Study {
+        name: "rubbing".into(),
+        analysis: Analysis::Dynamic {
+            integrator: Integrator::default(),
+        },
+        output: TimeGrid::Uniform {
+            start: 0.0,
+            end: 0.2,
+            step: 0.05,
+        },
+        measures: Vec::new(),
+        reactions: true,
+    };
+    let result = run_study(&sys, &study).unwrap();
+    let times: Vec<f64> = (0..=4).map(|k| k as f64 * 0.05).collect();
+    let sim = simulate(&sys, &times, &HhtSettings::default()).unwrap();
+    for (r, f) in result.frames.iter().zip(&sim.frames) {
+        assert_eq!(r.friction, f.friction(&sys).unwrap());
+        assert_eq!(r.contacts, f.contacts(&sys).unwrap());
+    }
+    let json = serde_json::to_string(&result).unwrap();
+    assert_eq!(serde_json::from_str::<StudyResult>(&json).unwrap(), result);
+
+    let csv = result.to_csv();
+    let lines: Vec<&str> = csv.lines().collect();
+    let header: Vec<&str> = lines[0].split(',').collect();
+    assert!(lines.iter().all(|l| l.split(',').count() == header.len()));
+    let column = |name: &str, row: usize| -> f64 {
+        let k = header.iter().position(|h| *h == name).unwrap_or_else(|| panic!("no {name}"));
+        lines[row + 1].split(',').nth(k).unwrap().parse().unwrap()
+    };
+    let last = result.frames.len() - 1;
+    let friction = result.frames[last].friction[0];
+    assert_eq!(column("e10.load", last), friction.normal_load);
+    assert_eq!(column("e10.torque", last), friction.torque);
+    assert!(friction.torque > 0.0, "the swinging pin rubs");
+    // The resting ball: its weight on the plane, straight up.
+    close(column("e11.normal", last), M * G, 1e-6, "ball on the plane");
+    close(column("e11.fy", last), M * G, 1e-6, "contact force up");
+    close(column("e11.fx", last), 0.0, 1e-6, "no sideways force");
+    close(column("e11.depth", last), M * G / BALL_K, 1e-6, "resting penetration");
+}
+
+/// A static study reports the contact holding the equilibrium (the ball's
+/// weight at its static penetration), and a kinematic one the friction of
+/// the driven motion even without reactions (its inverse dynamics).
+#[test]
+fn static_and_kinematic_studies_report_the_loads() {
+    let motor = Driver {
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+        profile: DriverProfile::Constant {
+            start: 0.6,
+            rate: 1.0,
+        },
+    };
+    let mut sys = rubbing_swing_and_ball();
+    sys.add_driver(motor.clone());
+    let study = |analysis| Study {
+        name: "loads".into(),
+        analysis,
+        output: TimeGrid::Times {
+            times: vec![0.0, 0.5],
+        },
+        measures: Vec::new(),
+        reactions: false,
+    };
+    let statics = run_study(&sys, &study(Analysis::Static)).unwrap();
+    for frame in &statics.frames {
+        let normal: f64 = frame.contacts.iter().map(|c| c.normal_force).sum();
+        close(normal, M * G, 1e-9, "static contact load");
+        close(frame.contacts[0].depth, M * G / BALL_K, 1e-9, "static penetration");
+    }
+    // A kinematic sweep needs every body driven: the swing alone.
+    let mut driven = swing();
+    driven.add_force(pin()).unwrap();
+    driven.add_driver(motor);
+    let sweep = run_study(&driven, &study(Analysis::Kinematic)).unwrap();
+    let frames = kinematic_sweep(&driven, &[0.0, 0.5]).unwrap();
+    for (r, f) in sweep.frames.iter().zip(&frames) {
+        assert!(r.reactions.is_empty());
+        assert!(r.contacts.is_empty());
+        let solved = forward_dynamics(&driven, f.time, &f.state, &f.velocity).unwrap();
+        assert_eq!(r.friction, solved.friction(&driven).unwrap());
+        assert!(r.friction[0].torque > 0.0, "the driven pin rubs");
+    }
+}

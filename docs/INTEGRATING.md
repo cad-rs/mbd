@@ -14,7 +14,7 @@ adapter`; `tests/adapter.rs` checks it against the closed form).
 | You provide | You get |
 |---|---|
 | Rigid bodies with mass properties and an assembled pose | Per output time: every body's pose, velocity, acceleration |
-| Markers (frames on bodies) and joints between them | Joint and driver reactions (force, torque, actuator effort) |
+| Markers (frames on bodies) and joints between them | Joint and driver reactions (force, torque, actuator effort); joint friction and contact loads |
 | Drivers (prescribed joint motion), couplers, force elements, gravity | Measures you ask for (points, markers, relative motion, joint coordinates) |
 | A `Study`: analysis, output times, measures | Energy / momentum audit, redundancy report, integrator statistics |
 
@@ -106,6 +106,16 @@ public too.
 document format is pinned by a golden test) and flattens to one wide CSV
 table with `to_csv()` (`b{id}.x…`, `j{id}.fx…`, `d{index}.effort`,
 measures by name, `energy.*`, `momentum.*`).
+
+Joint friction and contact loads are reported on every frame whenever the
+system has such elements (`ResultFrame::friction` / `contacts`, the
+per-element and per-point reports of §5a / §5b), in every analysis — a
+kinematic study's are those of the driven motion's inverse dynamics, so a
+motor's effort and its joints' friction come from the same solve. In the
+CSV a friction element `e{id}` gives `.load .slip .mu .torque .force`,
+and a contact element `e{id}` its totals `.fx .fy .fz` (the force on its
+first geometry), `.normal` (the summed normal force) and `.depth` (the
+deepest penetration).
 
 Reaction convention (Adams / OndselSolver): the **force on marker I's
 body** and the **torque on it about marker I's origin**, world frame;

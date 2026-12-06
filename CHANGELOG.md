@@ -12,6 +12,24 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Studies report friction and contact
+
+- `ResultFrame::friction` / `contacts`: every joint friction element's
+  load and every contact point's load, on every frame of every analysis,
+  whenever the system has such elements (empty and omitted from the JSON
+  otherwise, so earlier result documents still read). A kinematic study's
+  are those of its inverse dynamics, even with `reactions: false`.
+- CSV columns per force element `e{id}`: friction
+  `.load .slip .mu .torque .force`; contact totals `.fx .fy .fz .normal
+  .depth` (the force on the first geometry, the summed normal force, the
+  deepest penetration) — the per-element contact curves the commercial
+  tools plot.
+- `StaticEquilibrium::contacts(&sys)`, the static counterpart of
+  `DynamicFrame::contacts`.
+- Tests: one `common::jointed` builder for a body jointed to the ground
+  (the pendulum and five friction rigs); `ForceElement::check()` keeps its
+  public signature (130 tests).
+
 ### M5-3 — contact cross-checked against MuJoCo
 
 - Tier C gains four contact scenes compared with MuJoCo on macroscopic

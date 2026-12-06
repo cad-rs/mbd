@@ -6,7 +6,8 @@
 //! (which analysis, at which output times, which measures) and calls
 //! [`run_study`]. The [`StudyResult`] carries, per output time, every body's
 //! pose / velocity / acceleration, the joint and driver reactions, the
-//! requested measures and the energy / momentum audit; it serializes
+//! joint friction and contact loads, the requested measures and the
+//! energy / momentum audit; it serializes
 //! (serde, stable field names) and flattens to a wide CSV table
 //! ([`StudyResult::to_csv`]) — the "results table" of the commercial tools.
 //!
@@ -24,8 +25,12 @@ use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::body::{BodyId, MarkerId};
+use crate::contact::ContactLoad;
 use crate::driver::DriverSlot;
-use crate::dynamics::{energy, forward_dynamics, momentum, static_equilibrium, Energy, Momentum};
+use crate::dynamics::{
+    energy, forward_dynamics, momentum, static_equilibrium, DynamicFrame, Energy, Momentum,
+};
+use crate::friction::FrictionLoad;
 use crate::error::{codes, MbdError};
 use crate::integrate::{simulate, HhtSettings, IntegrationStats};
 use crate::joint::JointId;
@@ -335,6 +340,15 @@ pub struct ResultFrame {
     pub bodies: BTreeMap<BodyId, BodyResult>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<ReactionResult>,
+    /// Every joint friction element's load, in force-element id order
+    /// (empty without friction): what the commercial tools plot as a
+    /// joint's friction force and torque.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub friction: Vec<FrictionLoad>,
+    /// Every contact point's load, in force-element id and point order
+    /// (empty without contact).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contacts: Vec<ContactLoad>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measures: Vec<MeasureValue>,
     pub energy: Energy,
@@ -355,6 +369,35 @@ pub struct StudyResult {
     pub stats: Option<IntegrationStats>,
 }
 
+/// The loads a frame reports besides its motion: what [`Study::reactions`]
+/// asks for, and the friction and contact loads whenever the system has
+/// such elements.
+#[derive(Default)]
+struct FrameLoads {
+    reactions: Vec<Reaction>,
+    friction: Vec<FrictionLoad>,
+    contacts: Vec<ContactLoad>,
+}
+
+impl FrameLoads {
+    fn of(sys: &System, study: &Study, frame: &DynamicFrame) -> Result<Self, MbdError> {
+        Ok(Self {
+            reactions: if study.reactions { frame.reactions(sys)? } else { Vec::new() },
+            friction: if rubs(sys) { frame.friction(sys)? } else { Vec::new() },
+            contacts: if touches(sys) { frame.contacts(sys)? } else { Vec::new() },
+        })
+    }
+}
+
+/// Whether the system has joint friction / contact elements to report.
+fn rubs(sys: &System) -> bool {
+    sys.forces.values().any(|f| f.friction_joint().is_some())
+}
+
+fn touches(sys: &System) -> bool {
+    sys.forces.values().any(|f| f.contact_pair().is_some())
+}
+
 /// Run a study on a system.
 pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
     sys.validate()?;
@@ -365,27 +408,29 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
     let mut stats = None;
     let mut frames = Vec::with_capacity(times.len());
     let mut redundant = None;
-    let mut push = |frame: KinematicFrame, reactions: Vec<Reaction>| -> Result<(), MbdError> {
+    let mut push = |frame: KinematicFrame, loads: FrameLoads| -> Result<(), MbdError> {
         redundant.get_or_insert_with(|| frame.redundant.clone());
-        frames.push(result_frame(sys, study, &frame, &reactions)?);
+        frames.push(result_frame(sys, study, &frame, loads)?);
         Ok(())
     };
     match &study.analysis {
         Analysis::Kinematic => {
             for frame in kinematic_sweep(sys, &times)? {
-                let reactions = if study.reactions {
-                    forward_dynamics(sys, frame.time, &frame.state, &frame.velocity)?.reactions(sys)?
+                // The loads are the inverse dynamics of the driven motion.
+                let loads = if study.reactions || rubs(sys) || touches(sys) {
+                    let solved = forward_dynamics(sys, frame.time, &frame.state, &frame.velocity)?;
+                    FrameLoads::of(sys, study, &solved)?
                 } else {
-                    Vec::new()
+                    FrameLoads::default()
                 };
-                push(frame, reactions)?;
+                push(frame, loads)?;
             }
         }
         Analysis::Dynamic { integrator } => {
             let sim = simulate(sys, &times, &HhtSettings::from(integrator))?;
             stats = Some(sim.stats);
             for frame in sim.frames {
-                let reactions = if study.reactions { frame.reactions(sys)? } else { Vec::new() };
+                let loads = FrameLoads::of(sys, study, &frame)?;
                 push(
                     KinematicFrame {
                         time: frame.time,
@@ -394,7 +439,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                         acceleration: frame.acceleration,
                         redundant: frame.redundant,
                     },
-                    reactions,
+                    loads,
                 )?;
             }
         }
@@ -402,7 +447,11 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
             let mut seed = None;
             for &time in &times {
                 let eq = static_equilibrium(sys, time, seed.as_ref())?;
-                let reactions = if study.reactions { eq.reactions(sys)? } else { Vec::new() };
+                let loads = FrameLoads {
+                    reactions: if study.reactions { eq.reactions(sys)? } else { Vec::new() },
+                    friction: eq.friction.clone(),
+                    contacts: if touches(sys) { eq.contacts(sys)? } else { Vec::new() },
+                };
                 let rest: BTreeMap<BodyId, Twist> = eq
                     .state
                     .order()
@@ -418,7 +467,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                         acceleration: rest,
                         redundant: eq.redundant,
                     },
-                    reactions,
+                    loads,
                 )?;
             }
         }
@@ -437,7 +486,7 @@ fn result_frame(
     sys: &System,
     study: &Study,
     frame: &KinematicFrame,
-    reactions: &[Reaction],
+    loads: FrameLoads,
 ) -> Result<ResultFrame, MbdError> {
     let bodies = frame
         .state
@@ -459,7 +508,9 @@ fn result_frame(
     Ok(ResultFrame {
         time: frame.time,
         bodies,
-        reactions: reactions.iter().map(ReactionResult::from).collect(),
+        reactions: loads.reactions.iter().map(ReactionResult::from).collect(),
+        friction: loads.friction,
+        contacts: loads.contacts,
         measures: study
             .measures
             .iter()
@@ -496,7 +547,11 @@ impl StudyResult {
     /// The results as one wide CSV table: a row per output time; columns
     /// `time`, per body `b{id}.{x,y,z,qx,qy,qz,qw,vx,vy,vz,wx,wy,wz,ax,ay,az,alx,aly,alz}`,
     /// per reaction `j{id}` / `d{index}` `.{fx,fy,fz,tx,ty,tz}` (+ `.effort`
-    /// for drivers), per measure its name with its components, then the
+    /// for drivers), per joint friction element `e{id}.{load,slip,mu,torque,force}`
+    /// ([`FrictionLoad`]), per contact element
+    /// `e{id}.{fx,fy,fz,normal,depth}` (the total force on its first
+    /// geometry, the summed normal force and the deepest penetration), per
+    /// measure its name with its components, then the
     /// energy (`kinetic`, `gravity`, `elastic`) and momentum
     /// (`px..pz`, `hx..hz`). World frame, SI; values in Rust's shortest
     /// round-trip decimal form.
@@ -530,6 +585,25 @@ impl StudyResult {
                     names.push("effort");
                 }
                 push(&owner_label(&r.owner), &v, &names);
+            }
+            for f in &frame.friction {
+                push(
+                    &format!("e{}", f.force_element.0),
+                    &[f.normal_load, f.slip, f.coefficient, f.torque, f.force],
+                    &["load", "slip", "mu", "torque", "force"],
+                );
+            }
+            for points in frame.contacts.chunk_by(|a, b| a.force_element == b.force_element) {
+                let force = points.iter().fold(DVec3::ZERO, |sum, p| {
+                    sum + p.normal_force * p.normal + p.friction_force
+                });
+                let normal = points.iter().map(|p| p.normal_force).sum::<f64>();
+                let depth = points.iter().map(|p| p.depth).fold(f64::NEG_INFINITY, f64::max);
+                push(
+                    &format!("e{}", points[0].force_element.0),
+                    &[force.x, force.y, force.z, normal, depth],
+                    &["fx", "fy", "fz", "normal", "depth"],
+                );
             }
             for m in &frame.measures {
                 match m {

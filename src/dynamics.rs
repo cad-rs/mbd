@@ -889,6 +889,18 @@ impl DynamicFrame {
     }
 }
 
+impl StaticEquilibrium {
+    /// The contact loads holding the equilibrium, as
+    /// [`DynamicFrame::contacts`] reports them (at rest: no damping, no
+    /// slip).
+    pub fn contacts(&self, sys: &System) -> Result<Vec<ContactLoad>, MbdError> {
+        check_state(sys, &self.state)?;
+        let problem = Problem::new(sys, self.time, &self.state.angles);
+        let rest = vec![Twist::default(); problem.n_bodies()];
+        contact_report(&problem, &self.state.params, &rest)
+    }
+}
+
 /// The dynamic initial condition at `time`: the position IC from the
 /// authored poses, the authored body velocities projected onto the
 /// constraints ([`velocity_ic`]), and the forward-dynamics accelerations
