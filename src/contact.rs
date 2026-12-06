@@ -32,13 +32,15 @@
 //! angular speed.
 //!
 //! **Step size.** A penalty contact is a stiff spring that switches on,
-//! and the integrator pays for it in step size: on a bouncing ball with
-//! `k = 1e8 N/m^1.5` the worst energy error over three bounces is 1.3e-2
-//! at the default error tolerance (1e-6), 4.2e-4 at 1e-8 and 2.5e-5 at
-//! 1e-10 — the step size, not the numerical damping, is what matters
-//! (`α = 0` behaves the same). Tighten [`crate::HhtSettings::error_tol`]
-//! for impact work, and prefer the softest stiffness the application can
-//! live with.
+//! and the integrator pays for it in step size. Under error control it
+//! also locates the switching ([`crate::integrate`], "Contact events"):
+//! contacts begin and end on step boundaries to the error tolerance, and
+//! no step carries a part through a thin one. On a bouncing ball with
+//! `k = 1e8 N/m^1.5` the worst energy error over three bounces is 2.2e-3
+//! of the drop energy at the default error tolerance (1e-6), 2.8e-4 at
+//! 1e-8 and 1.8e-5 at 1e-10 — the step size, not the numerical damping,
+//! is what matters. Tighten [`crate::HhtSettings::error_tol`] for impact
+//! work, and prefer the softest stiffness the application can live with.
 //!
 //! **Contact points.** Every pair but two planes is modelled, and each
 //! element resolves to a fixed number of candidate points: a sphere or
@@ -407,6 +409,10 @@ struct Candidate {
     /// The share of the contact this point carries (see
     /// [`ContactLoad::share`]).
     share: f64,
+    /// Geometric penetration not in `depth`: 0, except a capsule's
+    /// deepest point on a box, whose `depth` is only what lies beyond its
+    /// ends. The contact-event control watches `depth + beyond`.
+    beyond: f64,
 }
 
 /// Place a geometry in the world at `params`.
@@ -452,6 +458,7 @@ fn sphere_plane(center: DVec3, radius: f64, p: DVec3, n: DVec3) -> Candidate {
         normal: n,
         depth,
         share: 1.0,
+        beyond: 0.0,
     }
 }
 
@@ -486,6 +493,7 @@ fn sphere_box(center: DVec3, radius: f64, box_center: DVec3, axes: &[DVec3; 3], 
         normal,
         depth,
         share: 1.0,
+        beyond: 0.0,
     }
 }
 
@@ -597,7 +605,8 @@ fn capsule_box(a: DVec3, b: DVec3, radius: f64, center: DVec3, axes: &[DVec3; 3]
     ];
     let t = deepest_on_segment(a, b, center, axes, half);
     let mut middle = sphere_box(a + t * (b - a), radius, center, axes, half);
-    middle.depth -= ends[0].depth.max(ends[1].depth).max(0.0);
+    middle.beyond = ends[0].depth.max(ends[1].depth).max(0.0);
+    middle.depth -= middle.beyond;
     let [first, second] = ends;
     vec![first, second, middle]
 }
@@ -733,6 +742,7 @@ fn box_box(a: &Cuboid, b: &Cuboid) -> Vec<Candidate> {
         normal: n,
         depth,
         share: 1.0,
+        beyond: 0.0,
     };
     let mut out = Vec::with_capacity(BOX_SLOTS);
     if depth < 0.0 {
@@ -877,6 +887,7 @@ fn swept_swept(
         normal,
         depth,
         share: 1.0,
+        beyond: 0.0,
     })
 }
 
@@ -965,6 +976,46 @@ fn point_velocity(problem: &Problem, params: &[f64], vel: &[Twist], marker: Mark
     vel[slot].point_velocity(at - read_pose(params, slot).0)
 }
 
+/// One contact element's candidate points at an instant, in order;
+/// [`codes::DEGENERATE_FORCE`] when two swept shapes' axes meet.
+fn resolve(
+    problem: &Problem,
+    params: &[f64],
+    vel: &[Twist],
+    (id, name): (ForceId, &str),
+    first: &ContactGeometry,
+    second: &ContactGeometry,
+) -> Result<Vec<Candidate>, MbdError> {
+    let placed = (
+        place(problem, params, vel, first),
+        place(problem, params, vel, second),
+    );
+    candidates(&placed.0, &placed.1).ok_or_else(|| {
+        MbdError::new(
+            codes::DEGENERATE_FORCE,
+            format!(
+                "contact {} ({name}): the two geometries' axes meet, so the contact normal is undefined",
+                id.0
+            ),
+            "separate the geometries, or lower the stiffness so they cannot pass through each other",
+        )
+    })
+}
+
+/// The closing speed at a candidate point: the first geometry moving
+/// against the normal, relative to the second.
+fn closing_at(
+    problem: &Problem,
+    params: &[f64],
+    vel: &[Twist],
+    (first, second): (MarkerId, MarkerId),
+    candidate: &Candidate,
+) -> f64 {
+    let relative = point_velocity(problem, params, vel, first, candidate.point)
+        - point_velocity(problem, params, vel, second, candidate.point);
+    -relative.dot(candidate.normal)
+}
+
 /// One contact element's loads at an instant (the candidate points in
 /// order, including the ones carrying nothing).
 fn evaluate(
@@ -984,20 +1035,7 @@ fn evaluate(
     else {
         return Ok(Vec::new());
     };
-    let placed = (
-        place(problem, params, vel, first),
-        place(problem, params, vel, second),
-    );
-    let Some(candidates) = candidates(&placed.0, &placed.1) else {
-        return Err(MbdError::new(
-            codes::DEGENERATE_FORCE,
-            format!(
-                "contact {} ({name}): the two geometries' axes meet, so the contact normal is undefined",
-                id.0
-            ),
-            "separate the geometries, or lower the stiffness so they cannot pass through each other",
-        ));
-    };
+    let candidates = resolve(problem, params, vel, (*id, name), first, second)?;
     let spin = |m: MarkerId| vel[problem.slot_of[&problem.sys.markers[&m].body]].angular;
     let relative_spin = spin(first.marker()) - spin(second.marker());
     let origin = problem.marker_point(params, first.marker());
@@ -1086,6 +1124,44 @@ pub(crate) fn contact_report(
     let mut out = Vec::new();
     for element in problem.sys.forces.values() {
         out.extend(evaluate(problem, params, vel, element)?);
+    }
+    Ok(out)
+}
+
+/// What the integrator's contact-event control watches at an instant:
+/// per contact element, each candidate point's geometric penetration and
+/// its rate, the closing speed — a box against a box only its deepest
+/// slot, as its slots follow the clipped polygon rather than a feature.
+/// Same length and order at every instant.
+pub(crate) fn watched(
+    problem: &Problem,
+    params: &[f64],
+    vel: &[Twist],
+) -> Result<Vec<(f64, f64)>, MbdError> {
+    let mut out = Vec::new();
+    for element in problem.sys.forces.values() {
+        let ForceElement::Contact {
+            id,
+            name,
+            first,
+            second,
+            ..
+        } = element
+        else {
+            continue;
+        };
+        let points = resolve(problem, params, vel, (*id, name), first, second)?;
+        let markers = (first.marker(), second.marker());
+        let watch = |c: &Candidate| (c.depth + c.beyond, closing_at(problem, params, vel, markers, c));
+        if matches!((first.class(), second.class()), (Class::Box, Class::Box)) {
+            let deepest = points
+                .iter()
+                .max_by(|a, b| a.depth.total_cmp(&b.depth))
+                .expect("a box pair has its slots");
+            out.push(watch(deepest));
+        } else {
+            out.extend(points.iter().map(watch));
+        }
     }
     Ok(out)
 }

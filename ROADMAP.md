@@ -327,10 +327,15 @@ Kernel-neutral penalty contact between primitives, as
   friction force per contact point (points carrying nothing included, so
   indices are stable across frames).
 - **Step size** is what a stiff contact costs: on a bouncing ball at
-  `k = 1e8` the worst energy error over three bounces is 1.3e-2 at the
-  default tolerance, 4.2e-4 at 1e-8 and 2.5e-5 at 1e-10 — the step size,
-  not α, is what matters. Documented in `docs/INTEGRATING.md` §5b.
-- Gates: Tier A closed forms (`tests/contact_benchmarks.rs`, 14 tests) —
+  `k = 1e8` the worst energy error over three bounces is 2.2e-3 at the
+  default tolerance, 2.8e-4 at 1e-8 and 1.8e-5 at 1e-10 — the step size,
+  not α, is what matters. Contact events (added after M5-3): with error
+  control, contacts begin and end on step boundaries to the tolerance and
+  a closing contact deepens at most threefold per step, so no step passes
+  through a thin part (without them: 1.3e-2, 4.2e-4, 2.5e-5, and a 20 m/s
+  ball went through a 2 mm plate). Documented in `docs/INTEGRATING.md`
+  §5b.
+- Gates: Tier A closed forms (`tests/contact_benchmarks.rs`) —
   Hertzian impact peak `δ = ((e+1)mv²/2k)^(1/(e+1))` with restitution 1,
   energy and impulse `2mv`; the linear contact's duration `π√(m/k)`;
   damping monotonically lowering the restitution; resting penetration
@@ -338,8 +343,8 @@ Kernel-neutral penalty contact between primitives, as
   two ends; two spheres' momentum and restitution; a sliding box's `μ·g`;
   crossed capsules' closest-line normal and force; a point as a
   zero-radius sphere; separation costing nothing (bit-identical frames and
-  integrator statistics); the bouncing ball under error control; the data
-  gates and the document form.
+  integrator statistics); the bouncing ball under error control; a fast
+  ball bouncing off a thin plate; the data gates and the document form.
 - Not exported to MJCF (MuJoCo's soft contact is a different model):
   `mjcf_unsupported`.
 

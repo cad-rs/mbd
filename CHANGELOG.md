@@ -12,6 +12,37 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Contact events in the step control
+
+- With error control (`error_tol`), a system with contact now begins and
+  ends its contacts on step boundaries, to the error tolerance. Before a
+  step, a closing contact point may close its gap to at most half the
+  tolerance past first touch and at most triple a penetration; after it,
+  a step that carried a point more than the tolerance past first touch,
+  or out of a contact from deeper than that, is rejected and retried at
+  the secant estimate of the crossing (counted in
+  `IntegrationStats::rejected`). The penalty force has a kink at zero
+  penetration that the error estimate — a step's two ends — cannot
+  place, and a contact a step jumps into and out of it cannot see at all.
+- No more stepping through thin parts: a ball thrown at 20 m/s at a 2 mm
+  plate went through it at the default settings (output every 10 ms) and
+  now bounces back elastically (Tier A
+  `a_fast_ball_does_not_pass_through_a_thin_plate`).
+- Accuracy at the default tolerance: the bouncing ball's worst energy
+  error is 2.2e-3 of the drop energy (was 1.3e-2; 2.8e-4 at 1e-8, was
+  4.2e-4), a tilted box dropped on a plane 3.5e-4 (was 2.6e-3), with
+  fewer rejected steps. The Tier C contact cases at their 1e-9 tolerance
+  come 3–8x closer to their converged values (now within 4e-5 of them)
+  with half the rejected steps; their deviations from MuJoCo are model
+  differences.
+- Cost: one contact evaluation per step attempt (geometry and closing
+  speeds only), about 5 % on the Tier C contact cases. A capsule's
+  deepest point on a box is watched at its full penetration, not the
+  part beyond the ends it carries (that part hovers at zero on a lying
+  capsule and would throttle every step).
+- Systems without contact, and fixed-step runs, are bit-identical (a fixed
+  step locates nothing: size it for the fastest approach).
+
 ### Tier C: Hertzian contact against MuJoCo
 
 - MuJoCo cannot express a power-law contact below `e = 3` (its spring

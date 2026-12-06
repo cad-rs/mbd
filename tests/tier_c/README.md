@@ -91,16 +91,22 @@ predicted ratio 1.067 — and are not compared.
 
 | case | quantities | MuJoCo 4.0.1 vs this crate | tolerance |
 |---|---|---|---|
-| `sphere_impact` — a ball meets a plane at 1 m/s, no gravity, ζ ≈ 0.03 | restitution; contact duration | 4.8e-4; 1.6e-5 | 2e-3 |
-| `sphere_collision` — 1 kg ball hits a resting 3 kg ball | the two velocities after | 9.8e-4; 2.9e-4 | 3e-3 |
+| `sphere_impact` — a ball meets a plane at 1 m/s, no gravity, ζ ≈ 0.03 | restitution; contact duration | 3.7e-4; 1.5e-5 | 2e-3 |
+| `sphere_collision` — 1 kg ball hits a resting 3 kg ball | the two velocities after | 7.5e-4; 2.2e-4 | 3e-3 |
 | `rolling_sphere` — launched at 1 m/s without spin, μ = 0.3 | rolling speed; distance at 0.3 s | 4.8e-4; 2.4e-4 | 1.5e-3 |
 | `sliding_box` — slides to rest from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 3.3e-4; 7.9e-4 | 3e-3 |
 | `rolling_resistance` — rolls at 1 m/s against a 2 mm lever, μ = 2 | speed after 0.5 s; distance | 4.7e-4; 3.8e-4 | 1.5e-3 |
-| `sphere_box_edge` — glances off a fixed box's edge at 1 m/s, no gravity | speed after; deflection | 2.0e-4; 1.5e-4 | 1e-3 |
+| `sphere_box_edge` — glances off a fixed box's edge at 1 m/s, no gravity | speed after; deflection | 2.7e-4; 2.1e-4 | 1e-3 |
 | `spinning_ball` — spins at 20 rad/s on the ground against a 2 mm spin lever | angle turned in 0.5 s; spin at the end | 2.6e-5; 3.2e-6 | 1.5e-3 |
 | `capsule_on_box` — slides along its axis on a box's top from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 1.0e-4; 4.2e-4 | 2e-3 |
 | `box_on_box` — slides to rest on a bigger box's top from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 3.3e-4; 7.9e-4 | 3e-3 |
-| `hertz_impact` — a ball meets a plane at 1 m/s, undamped Hertz `e = 3/2` (linearized for MuJoCo) | restitution; peak penetration | 7.1e-5; 2.7e-5 | 5e-4 |
+| `hertz_impact` — a ball meets a plane at 1 m/s, undamped Hertz `e = 3/2` (linearized for MuJoCo) | restitution; peak penetration | 7.5e-5; 2.2e-5 | 5e-4 |
+
+The deviations are the models', not integration error: this crate runs
+the cases at `error_tol = 1e-9`, where every quantity is within 4e-5 of
+its converged value (1e-11). (`sphere_box_edge` read 2.0e-4 and 1.5e-4
+before the integrator located contact events: a 6e-5 integration error
+then happened to point toward MuJoCo.)
 
 The closed forms hold in both: contact duration `π/ω_d`, slide distance
 `v₀²/(2μg)`, rolling at about `5/7` of the launch speed. The rolling speed

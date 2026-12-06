@@ -209,12 +209,18 @@ An unmodelled pair is `contact_unsupported`.
 - **Energy**: the penalty's stored deformation `k·d^(e+1)/(e+1)` is part of
   `Energy::elastic`, so the audit balances through an impact; the damping
   and friction are dissipative and show up in `power()`.
-- **Step size**: a stiff contact is what sizes the step. On a bouncing
-  ball at `k = 1e8` the worst energy error over three bounces is 1.3e-2 at
-  the default `error_tol` (1e-6), 4.2e-4 at **1e-8** (the recommended
-  figure for contact work) and 2.5e-5 at 1e-10. Use the softest stiffness
-  your application tolerates, and tighten the tolerance rather than
-  reaching for α.
+- **Step size**: a stiff contact is what sizes the step. With error
+  control the integrator locates contact events: every contact begins and
+  ends on a step boundary to within `error_tol`, and a closing contact
+  deepens at most threefold per step, so a fast part cannot step through
+  a thin one (a ball at 20 m/s bounces off a 2 mm plate at the default
+  settings). On a bouncing ball at `k = 1e8` the worst energy error over
+  three bounces, relative to the drop energy, is 2.2e-3 at the default
+  `error_tol` (1e-6), 2.8e-4 at **1e-8** (the recommended figure for
+  contact work) and 1.8e-5 at 1e-10. Use the softest stiffness your
+  application tolerates, and tighten the tolerance rather than reaching
+  for α. A fixed step (`HhtSettings::fixed`) locates nothing: size it for
+  the fastest approach and the stiffest contact.
 - Exports: contact has no MJCF counterpart in this crate's export (MuJoCo's
   soft contact is a different model), so a system with contact is
   `mjcf_unsupported`.

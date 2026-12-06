@@ -50,6 +50,16 @@
 //! sees as noise; these rules keep the controller from feeding it. Per-step
 //! control of an O(h³) local error yields a global error ∝ tol^(2/3).
 //!
+//! **Contact events.** With error control, a system with contact also
+//! locates where contacts begin and end: before a step, a closing contact
+//! point may close its gap to at most half the tolerance past first touch
+//! and at most triple a penetration; after it, a step that carried a point
+//! more than the tolerance past first touch, or out of a contact from
+//! deeper than that, is rejected and retried at the secant estimate of the
+//! crossing. The penalty force has a kink at zero penetration that the
+//! error estimate (two ends of a step) cannot place, nor see at all when a
+//! step jumps into a contact and out through a thin part.
+//!
 //! **Output.** Index 3 satisfies the position constraints only; the
 //! velocities drift `O(h²)` off the velocity constraints. Every output
 //! frame is therefore projected: the velocity onto `J·v = ṡ` (kinetic
@@ -98,6 +108,10 @@ const MAX_SHRINK: f64 = 0.2;
 const GROW_AT: f64 = 1.5;
 const SHRINK_ABOVE: f64 = 0.9;
 
+/// Contact events: while a contact point closes, its penetration may at
+/// most triple in a step.
+const EVENT_GROWTH: f64 = 3.0;
+
 /// The Adams-equivalent default local error tolerance: 1e-6 m (Adams
 /// `ERROR = 1e-3` in millimetre models) / rad.
 pub const DEFAULT_ERROR_TOL: f64 = 1.0e-6;
@@ -120,6 +134,10 @@ pub struct HhtSettings {
     /// below `1e-4·tol/h`, constraint residuals below `1e-2·tol`). Useful
     /// down to about 1e-10: below that, index-3 rounding (`ε/h` in the
     /// velocities, `ε/h²` in the accelerations) dominates the estimate.
+    /// With contact it is also the precision (m) to which contacts begin
+    /// and end on a step boundary ([`crate::integrate`], "Contact
+    /// events"); a fixed step does not locate them — size it for the
+    /// fastest approach.
     pub error_tol: Option<f64>,
     /// Step bounds (s) for the controller and for Newton-failure halving.
     pub min_step: f64,
@@ -165,7 +183,8 @@ impl HhtSettings {
 pub struct IntegrationStats {
     /// Accepted steps.
     pub steps: usize,
-    /// Rejected step attempts (Newton failure or error test).
+    /// Rejected step attempts (Newton failure, error test, or a contact
+    /// event located).
     pub rejected: usize,
     /// Newton iterations over all attempts.
     pub newton_iterations: usize,
@@ -751,6 +770,68 @@ fn control(settings: &HhtSettings, from: &Point, to: &Point, h: f64) -> Control 
     }
 }
 
+/// Contact-event control, on with error control in a system with
+/// contact: steps begin and end a contact at first touch and last release,
+/// to the error tolerance. The penalty force is not smooth there (it
+/// starts, or stops, at zero penetration), and the error estimate only
+/// compares a step's two ends — it cannot see a contact a step jumps into
+/// and out of, nor where in a step a contact began.
+struct Events {
+    /// How far past first touch or last release a step may carry a
+    /// contact point (m): the error tolerance.
+    band: f64,
+}
+
+impl Events {
+    fn new(sys: &System, settings: &HhtSettings) -> Option<Self> {
+        let contact = sys.forces.values().any(|f| f.contact_pair().is_some());
+        settings
+            .error_tol
+            .filter(|_| contact)
+            .map(|band| Self { band })
+    }
+
+    /// The watched contact points' `(penetration, closing speed)` at a
+    /// point ([`crate::contact::watched`]); nothing without event control.
+    fn watch(
+        events: Option<&Self>,
+        problem: &Problem,
+        point: &Point,
+    ) -> Result<Vec<(f64, f64)>, MbdError> {
+        match events {
+            Some(_) => crate::contact::watched(problem, &point.state.params, &problem.twists(&point.v)),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The longest step the closing points allow at their present speed:
+    /// a gap closes to at most half the band past first touch, and a
+    /// penetration at most triples — so a contact is entered on a step
+    /// boundary and its force builds up over steps the error estimate
+    /// sees, however fast the approach (no step passes through a thin
+    /// part).
+    fn cap(&self, gaps: &[(f64, f64)]) -> f64 {
+        gaps.iter()
+            .filter(|(_, closing)| *closing > 0.0)
+            .map(|&(depth, closing)| ((EVENT_GROWTH * depth).max(0.5 * self.band) - depth) / closing)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// A step that carried a point more than the band past first touch,
+    /// or out of a contact from deeper than the band: the step that would
+    /// end half the band past the crossing (secant on the penetration);
+    /// `None` when the step is fine.
+    fn locate(&self, before: &[(f64, f64)], after: &[(f64, f64)], h: f64) -> Option<f64> {
+        let band = self.band;
+        before
+            .iter()
+            .zip(after)
+            .filter(|((p0, _), (p1, _))| (*p0 <= 0.0 && *p1 > band) || (*p0 > band && *p1 <= 0.0))
+            .map(|((p0, _), (p1, _))| h * (0.5 * band - p0) / (p1 - p0))
+            .reduce(f64::min)
+    }
+}
+
 fn too_small(time: f64, h: f64, why: &str) -> MbdError {
     MbdError::new(
         codes::INTEGRATION_FAILED,
@@ -786,6 +867,8 @@ pub fn simulate(
     let problem = Problem::new(sys, times[0], &first.state.angles);
     let coloring = Coloring::new(&problem);
     let mut point = Point::initial(&problem, &first);
+    let events = Events::new(sys, settings);
+    let mut gaps = Events::watch(events.as_ref(), &problem, &point)?;
     let mut frames = vec![first];
     let mut stats = IntegrationStats::default();
     let mut factor: Option<Factor> = None;
@@ -803,6 +886,9 @@ pub fn simulate(
             } else {
                 h_ctrl.min(remaining)
             };
+            if let Some(events) = &events {
+                h = h.min(events.cap(&gaps).max(settings.min_step));
+            }
             // After a rejection the accepted step may not grow (the standard
             // guard against reject / grow oscillation).
             let mut retried = false;
@@ -831,6 +917,17 @@ pub fn simulate(
                     }
                     continue;
                 };
+                let next_gaps = Events::watch(events.as_ref(), &problem, &next)?;
+                let located = events
+                    .as_ref()
+                    .filter(|_| h_step > settings.min_step)
+                    .and_then(|e| e.locate(&gaps, &next_gaps, h_step));
+                if let Some(located) = located {
+                    stats.rejected += 1;
+                    retried = true;
+                    h = located.clamp(settings.min_step, 0.9 * h_step);
+                    continue;
+                }
                 match control(settings, &point, &next, h_step) {
                     Control::Reject(proposal) => {
                         stats.rejected += 1;
@@ -853,6 +950,7 @@ pub fn simulate(
                             h_ctrl = h_ctrl.min(h_step);
                         }
                         point = next;
+                        gaps = next_gaps;
                         stats.steps += 1;
                         break;
                     }

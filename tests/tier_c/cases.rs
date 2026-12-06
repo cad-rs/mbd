@@ -578,7 +578,7 @@ fn sphere_impact() -> ContactCase {
             let (touch, leave) = t.below(2, |p| p.z - RADIUS);
             vec![("restitution", v_out / v_in), ("contact duration (s)", leave - touch)]
         },
-        // MuJoCo 4.0.1: observed 4.8e-4 (restitution) and 1.6e-5 (duration).
+        // MuJoCo 4.0.1: observed 3.7e-4 (restitution) and 1.5e-5 (duration).
         tolerance: 2e-3,
         linearize_at: None,
     }
@@ -610,7 +610,7 @@ fn sphere_collision() -> ContactCase {
                 ("second ball after (m/s)", t.rate(2, n - 51, n - 1).x),
             ]
         },
-        // MuJoCo 4.0.1: observed 9.8e-4 and 2.9e-4.
+        // MuJoCo 4.0.1: observed 7.5e-4 and 2.2e-4.
         tolerance: 3e-3,
         linearize_at: None,
     }
@@ -790,7 +790,7 @@ fn sphere_box_edge() -> ContactCase {
             let v = t.rate(2, n - 21, n - 1);
             vec![("speed after (m/s)", v.length()), ("deflection (rad)", v.y.atan2(v.x))]
         },
-        // MuJoCo 4.0.1: observed 2.0e-4 and 1.5e-4.
+        // MuJoCo 4.0.1: observed 2.7e-4 and 2.1e-4.
         tolerance: 1e-3,
         linearize_at: None,
     }
@@ -994,7 +994,7 @@ fn hertz_impact() -> ContactCase {
             let deepest = z0 - 0.125 * (zp - zm).powi(2) / (zp - 2.0 * z0 + zm);
             vec![("restitution", v_out / v_in), ("peak penetration (m)", -deepest)]
         },
-        // MuJoCo 4.0.1: observed 7.1e-5 and 2.7e-5.
+        // MuJoCo 4.0.1: observed 7.5e-5 and 2.2e-5.
         tolerance: 5e-4,
         linearize_at: Some(peak),
     }

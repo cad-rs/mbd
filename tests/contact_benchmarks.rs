@@ -630,6 +630,33 @@ fn a_ball_glances_off_a_box_edge() {
     assert!(last.velocity[&BodyId(2)].angular.length() < 1.0e-12, "no spin");
 }
 
+/// Contact events: a ball thrown at 20 m/s at a 2 mm plate bounces off it
+/// at the default settings, output every 10 ms. The error estimate alone
+/// compares a step's two ends, and a step that carries the ball into the
+/// plate and out of its far side looks smooth to it (the ball went
+/// through); the event control enters the contact on a step boundary and
+/// lets a closing contact deepen at most threefold per step, so the force
+/// builds up over steps the estimate sees. Elastic (Hertz, no damping):
+/// the ball leaves as fast as it came.
+#[test]
+fn a_fast_ball_does_not_pass_through_a_thin_plate() {
+    let (r, v0, k) = (0.02, 20.0, 1.0e9);
+    // The model stops the ball at ((e+1)·m·v²/2k)^(1/(e+1)) ≈ 4 mm, long
+    // before its centre could reach the plate.
+    let peak = (2.5 * M * v0 * v0 / (2.0 * k)).powf(1.0 / 2.5);
+    assert!(peak < 0.25 * r, "{peak}");
+    let half = DVec3::new(0.2, 0.2, 0.001);
+    let (mut sys, plate) = by_a_box(false, DVec3::new(0.0, 0.0, 0.1), DVec3::ZERO, half);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(0.0, 0.0, -v0);
+    sys.add_force(contact(10, sphere(2, r), plate, hertz(k), None))
+        .unwrap();
+    let run = simulate(&sys, &grid(0.3, 0.01), &HhtSettings::default()).unwrap();
+    let last = run.frames.last().unwrap();
+    close(last.velocity[&BodyId(2)].linear.z, v0, 1.0e-3, "rebound speed");
+    let z = last.state.body_pose(BodyId(2)).unwrap().0.z;
+    assert!(z > 5.0, "back above the plate and away: z = {z}");
+}
+
 /// A capsule lying on a box's top face rests on its two end spheres, half
 /// the weight each (the segment's middle is no deeper than its ends);
 /// lying across a narrow ridge with its ends hanging over, it rests on the
@@ -1120,11 +1147,12 @@ fn contact_serializes_with_defaults() {
 /// height it was dropped from, and the error controller pays for the
 /// impacts with its step size, not with rejected steps everywhere.
 ///
-/// A stiff contact needs a tighter tolerance than the default: with
-/// `k = 1e8 N/m^1.5` this run's worst energy error is 1.3e-2 at the
-/// default 1e-6, 4.2e-4 at 1e-8 and 2.5e-5 at 1e-10 (and α barely matters
-/// — it is the step size, not the numerical damping). The tolerance here
-/// is 1e-8, the figure `docs/INTEGRATING.md` recommends for contact.
+/// With `k = 1e8 N/m^1.5` this run's worst energy error, relative to the
+/// drop energy, is 2.2e-3 at the default tolerance 1e-6, 2.8e-4 at 1e-8
+/// and 1.8e-5 at 1e-10 (1.3e-2, 4.2e-4 and 2.5e-5 before the contact
+/// events located first touch and release). The tolerance here is 1e-8,
+/// the figure `docs/INTEGRATING.md` recommends for contact work; the
+/// default is held to its own bound.
 #[test]
 fn a_bouncing_ball_keeps_its_apex_under_error_control() {
     let (k, r, drop) = (1.0e8, 0.05, 0.1);
@@ -1142,14 +1170,25 @@ fn a_bouncing_ball_keeps_its_apex_under_error_control() {
         error_tol: Some(1.0e-8),
         ..HhtSettings::default()
     };
-    let run = simulate(&sys, &grid(3.1 * flight, 0.002), &settings).unwrap();
+    let times = grid(3.1 * flight, 0.002);
+    let run = simulate(&sys, &times, &settings).unwrap();
 
     let height = |f: &DynamicFrame| f.state.body_pose(BodyId(2)).unwrap().0.z - r;
     let total = |f: &DynamicFrame| energy(&sys, &f.state, &f.velocity).unwrap().total();
     let e0 = total(&run.frames[0]);
-    for frame in &run.frames {
-        close(total(frame), e0, 1.0e-3, "energy over the bounces");
-    }
+    let worst = |run: &Simulation| {
+        run.frames
+            .iter()
+            .map(|f| (total(f) - e0).abs() / e0)
+            .fold(0.0, f64::max)
+    };
+    assert!(worst(&run) < 4.0e-4, "energy over the bounces: {:.2e}", worst(&run));
+    let default = simulate(&sys, &times, &HhtSettings::default()).unwrap();
+    assert!(
+        worst(&default) < 3.0e-3,
+        "energy at the default tolerance: {:.2e}",
+        worst(&default)
+    );
     // Every apex comes back to the drop height.
     let mut apexes = Vec::new();
     for w in run.frames.windows(3) {
