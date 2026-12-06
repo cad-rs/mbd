@@ -40,16 +40,20 @@
 //! for impact work, and prefer the softest stiffness the application can
 //! live with.
 //!
-//! **Contact points.** Each element resolves to a fixed list of candidate
-//! points, so a report's indices mean the same thing from frame to frame:
-//! a sphere or point against anything gives one, a capsule against a
-//! plane gives two (its end spheres — a capsule lying flat rests on both,
-//! a tilted one loads the lower end only), a box against a plane gives its
-//! eight corners, two swept shapes give the closest pair, a sphere or
-//! point against a box the box's closest point — on a face, an edge or a
-//! corner (from inside, through the nearest face) — and a capsule against
-//! a box three: its end spheres and its axis's deepest point, which
-//! carries only the penetration beyond the ends. A candidate with no
+//! **Contact points.** Every pair but two planes is modelled, and each
+//! element resolves to a fixed number of candidate points: a sphere or
+//! point against anything gives one, a capsule against a plane two (its
+//! end spheres — a capsule lying flat rests on both, a tilted one loads
+//! the lower end only), a box against a plane its eight corners, two swept
+//! shapes the closest pair, a sphere or point against a box the box's
+//! closest point — on a face, an edge or a corner (from inside, through
+//! the nearest face) — and a capsule against a box three: its end spheres
+//! and its axis's deepest point, which carries only the penetration beyond
+//! the ends. For all of these an index means the same feature from frame
+//! to frame. A box against a box gives eight slots: the corners of the
+//! other box's face clipped against the reference face of the
+//! separating-axis test, or one point between two crossed edges — the
+//! slots follow the clipped polygon, not a feature. A candidate with no
 //! penetration carries no force.
 
 use glam::DVec3;
@@ -73,6 +77,15 @@ const SEARCH_ITER: usize = 64;
 /// its length): the flat bottom of a segment parallel to a face.
 const FLAT_TOL: f64 = 1.0e-12;
 
+/// The contact points of a box against a box: the clipped face has at most
+/// eight corners.
+const BOX_SLOTS: usize = 8;
+
+/// An edge-pair axis is taken over a face axis only when its overlap is
+/// clearly smaller (ODE's bias): face contact is the stable reading of a
+/// near tie.
+const EDGE_BIAS: f64 = 0.95;
+
 /// A contact primitive, placed by a marker.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
@@ -90,7 +103,8 @@ pub enum ContactGeometry {
     },
     /// A box centred at the marker's origin, with half-extents along the
     /// marker's axes. Against a plane its corners touch; against a point, a
-    /// sphere or a capsule, its faces, edges and corners.
+    /// sphere or a capsule, its faces, edges and corners; against a box,
+    /// its faces and edges by the separating-axis test.
     Box {
         marker: MarkerId,
         half_extents: DVec3,
@@ -311,8 +325,10 @@ impl ContactFriction {
 pub struct ContactLoad {
     /// The contact element.
     pub force_element: ForceId,
-    /// Which candidate point of that element (stable from frame to frame:
-    /// a capsule against a plane is `0` and `1`, a box's corners `0..8`).
+    /// Which candidate point of that element (the same feature from frame
+    /// to frame — a capsule against a plane is `0` and `1`, a box's
+    /// corners `0..8` — except a box against a box, whose eight slots
+    /// follow its clipped contact polygon).
     pub index: usize,
     /// Where the force acts (world).
     pub point: DVec3,
@@ -533,6 +549,156 @@ fn capsule_box(a: DVec3, b: DVec3, radius: f64, center: DVec3, axes: &[DVec3; 3]
     vec![first, second, middle]
 }
 
+/// A placed box: centre, unit axes, half-extents.
+#[derive(Clone, Copy)]
+struct Cuboid {
+    center: DVec3,
+    axes: [DVec3; 3],
+    half: DVec3,
+}
+
+impl Cuboid {
+    /// Half the box's extent along the unit direction `l`.
+    fn reach(&self, l: DVec3) -> f64 {
+        (0..3).map(|k| self.half[k] * self.axes[k].dot(l).abs()).sum()
+    }
+
+    /// The point `Σ ±half·axis` on the side `toward` points to, but along
+    /// `skip` (the edge's direction): the middle of the edge parallel to
+    /// `skip` nearest `toward`.
+    fn edge_middle(&self, skip: usize, toward: DVec3) -> DVec3 {
+        let mut p = self.center;
+        for k in (0..3).filter(|&k| k != skip) {
+            let side = if self.axes[k].dot(toward) >= 0.0 { 1.0 } else { -1.0 };
+            p += side * self.half[k] * self.axes[k];
+        }
+        p
+    }
+}
+
+/// The part of polygon `poly` on the side `x·normal ≤ offset`
+/// (Sutherland–Hodgman).
+fn clip(poly: &[DVec3], normal: DVec3, offset: f64) -> Vec<DVec3> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for (k, &p) in poly.iter().enumerate() {
+        let q = poly[(k + 1) % poly.len()];
+        let (dp, dq) = (p.dot(normal) - offset, q.dot(normal) - offset);
+        if dp <= 0.0 {
+            out.push(p);
+        }
+        if (dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0) {
+            out.push(p + (q - p) * (dp / (dp - dq)));
+        }
+    }
+    out
+}
+
+/// A box (`first`) against a box (`second`): the separating-axis test
+/// over the fifteen axes (each box's three face normals, the nine edge
+/// pairs) picks the axis of least overlap — the contact normal, from the
+/// second box toward the first. On a face axis the other box's most
+/// opposed face is clipped against the reference face's sides, each corner
+/// of the clipped polygon (at most eight) penetrating by its depth below
+/// the reference face; on an edge-pair axis, one point between the two
+/// edges' closest points, at the overlap. Always [`BOX_SLOTS`] candidates
+/// (the unused ones carry nothing): the slots follow the clipped polygon,
+/// not a feature, so a slot's point may move between frames.
+fn box_box(a: &Cuboid, b: &Cuboid) -> Vec<Candidate> {
+    #[derive(Clone, Copy)]
+    enum Axis {
+        FaceA(usize),
+        FaceB(usize),
+        Edge(usize, usize),
+    }
+    let t = a.center - b.center;
+    let overlap = |l: DVec3| a.reach(l) + b.reach(l) - t.dot(l).abs();
+    let mut face = (f64::INFINITY, Axis::FaceA(0), DVec3::Z);
+    for k in 0..3 {
+        for (axis, l) in [(Axis::FaceA(k), a.axes[k]), (Axis::FaceB(k), b.axes[k])] {
+            let o = overlap(l);
+            if o < face.0 {
+                face = (o, axis, l);
+            }
+        }
+    }
+    let mut edge = (f64::INFINITY, Axis::Edge(0, 0), DVec3::Z);
+    for i in 0..3 {
+        for j in 0..3 {
+            let l = a.axes[i].cross(b.axes[j]);
+            let length = l.length();
+            // Parallel edges: their axis is a face axis already.
+            if length < 1.0e-6 {
+                continue;
+            }
+            let l = l / length;
+            let o = overlap(l);
+            if o < edge.0 {
+                edge = (o, Axis::Edge(i, j), l);
+            }
+        }
+    }
+    let (depth, axis, l) = if edge.0 < EDGE_BIAS * face.0 { edge } else { face };
+    // From the second box toward the first.
+    let n = if t.dot(l) < 0.0 { -l } else { l };
+    let pad = |point: DVec3, depth: f64| Candidate {
+        point,
+        normal: n,
+        depth,
+    };
+    let mut out = Vec::with_capacity(BOX_SLOTS);
+    if depth < 0.0 {
+        // Apart along this axis: nothing touches.
+        out.resize_with(BOX_SLOTS, || pad(0.5 * (a.center + b.center), depth));
+        return out;
+    }
+    match axis {
+        Axis::Edge(i, j) => {
+            let (pa, pb) = (a.edge_middle(i, -n), b.edge_middle(j, n));
+            let (ea, eb) = (a.half[i] * a.axes[i], b.half[j] * b.axes[j]);
+            let (s, u) = closest_parameters(pa - ea, pa + ea, pb - eb, pb + eb);
+            let ca = pa - ea + s * 2.0 * ea;
+            let cb = pb - eb + u * 2.0 * eb;
+            out.push(pad(0.5 * (ca + cb), depth));
+        }
+        Axis::FaceA(k) | Axis::FaceB(k) => {
+            // The reference face, facing the other (incident) box.
+            let (reference, incident, facing) = match axis {
+                Axis::FaceA(_) => (a, b, -n),
+                _ => (b, a, n),
+            };
+            let face_center = reference.center + facing * reference.half[k];
+            let m = (0..3)
+                .max_by(|&x, &y| {
+                    let dot = |q: usize| incident.axes[q].dot(facing).abs();
+                    dot(x).total_cmp(&dot(y))
+                })
+                .expect("three axes");
+            let toward = if incident.axes[m].dot(facing) > 0.0 { -1.0 } else { 1.0 };
+            let inc_center = incident.center + toward * incident.half[m] * incident.axes[m];
+            let (p, q) = ((m + 1) % 3, (m + 2) % 3);
+            let (ep, eq) = (incident.half[p] * incident.axes[p], incident.half[q] * incident.axes[q]);
+            let mut poly = vec![
+                inc_center + ep + eq,
+                inc_center - ep + eq,
+                inc_center - ep - eq,
+                inc_center + ep - eq,
+            ];
+            for side in (0..3).filter(|&s| s != k) {
+                let u = reference.axes[side];
+                let (c, h) = (face_center.dot(u), reference.half[side]);
+                poly = clip(&poly, u, c + h);
+                poly = clip(&poly, -u, h - c);
+            }
+            for v in poly.into_iter().take(BOX_SLOTS) {
+                let below = -(v - face_center).dot(facing);
+                out.push(pad(v + facing * (0.5 * below), below));
+            }
+        }
+    }
+    out.resize_with(BOX_SLOTS, || pad(0.5 * (a.center + b.center), 0.0));
+    out
+}
+
 /// The closest points of two segments, as parameters in `[0, 1]`: Ericson's
 /// algorithm, with parallel segments clamped to the middle of their
 /// overlap so the answer is deterministic.
@@ -627,6 +793,25 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
                 .map(|c| sphere_plane(*c, 0.0, *p, *n))
                 .collect(),
         ),
+        (
+            Placed::Box {
+                center: c1,
+                axes: a1,
+                half: h1,
+            },
+            Placed::Box {
+                center: c2,
+                axes: a2,
+                half: h2,
+            },
+        ) => {
+            let cuboid = |center: &DVec3, axes: &[DVec3; 3], half: &DVec3| Cuboid {
+                center: *center,
+                axes: *axes,
+                half: *half,
+            };
+            Some(box_box(&cuboid(c1, a1, h1), &cuboid(c2, a2, h2)))
+        }
         (Placed::Swept { a, b, radius }, Placed::Box { center, axes, half }) => Some(if a == b {
             vec![sphere_box(*a, *radius, *center, axes, *half)]
         } else {
@@ -659,8 +844,8 @@ pub(crate) fn supported(
 ) -> Result<(), &'static str> {
     use Class::*;
     match (first.class(), second.class()) {
-        (Swept, Swept) | (Swept | Box, Plane) | (Plane, Swept | Box) | (Swept, Box) | (Box, Swept) => Ok(()),
-        _ => Err("the modelled pairs are point/sphere/capsule against each other and against a box, and point/sphere/capsule/box against a plane"),
+        (Plane, Plane) => Err("two planes (half-spaces) have no contact model"),
+        _ => Ok(()),
     }
 }
 

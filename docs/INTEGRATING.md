@@ -165,9 +165,7 @@ for a rotation, N for a translation. What an adapter needs to know:
 
 `ForceElement::Contact` is penalty contact between two primitives placed by
 markers (`ContactGeometry`): a point, a sphere, a capsule, a box or a
-plane. The modelled pairs are point / sphere / capsule against each other,
-point / sphere / capsule / box against a plane, and point / sphere /
-capsule against a box (its faces, edges and corners) — mesh and B-rep
+plane. Every pair is modelled except two planes — mesh and B-rep
 contact belong in your code, which can map its geometry onto these
 primitives (a ball to a sphere, a shaft to a capsule, a table to a plane).
 An unmodelled pair is `contact_unsupported`.
@@ -193,9 +191,17 @@ An unmodelled pair is `contact_unsupported`.
 - **Contact points per pair are fixed**: one for two swept shapes (their
   closest pair), one for a sphere or point against a plane, two for a
   capsule against a plane (its end spheres — a capsule lying flat rests on
-  both), eight for a box (its corners). Points carrying nothing are
-  reported too, so an element's indices mean the same thing in every
-  frame. `DynamicFrame::contacts(&sys)` reports penetration, normal force,
+  both), eight for a box against a plane (its corners), one for a sphere
+  or point against a box (the box's closest point), three for a capsule
+  against a box (its ends and its axis's deepest point, which carries only
+  the penetration beyond the ends). Points carrying nothing are reported
+  too, so an element's indices mean the same thing in every frame. A box
+  against a box is the exception: eight slots holding the corners of the
+  other box's face clipped against the reference face of the
+  separating-axis test (or one point between two crossed edges), which
+  follow the clipped polygon rather than a feature — and, as in any
+  point-based penalty contact, the number of points (four on a square,
+  eight on an octagon) sets the stiffness of the face contact. `DynamicFrame::contacts(&sys)` reports penetration, normal force,
   slip and friction force per point.
 - **Energy**: the penalty's stored deformation `k·d^(e+1)/(e+1)` is part of
   `Energy::elastic`, so the audit balances through an impact; the damping

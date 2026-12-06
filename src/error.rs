@@ -88,7 +88,7 @@ pub mod codes {
     /// The system uses something the MJCF export does not cover.
     pub const MJCF_UNSUPPORTED: &str = "mjcf_unsupported";
     /// A contact between two geometries that have no contact model
-    /// (plane against plane, box against box).
+    /// (a plane against a plane).
     pub const CONTACT_UNSUPPORTED: &str = "contact_unsupported";
     /// Joint friction on a joint kind that has no friction model.
     pub const FRICTION_UNSUPPORTED: &str = "friction_unsupported";

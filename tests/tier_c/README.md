@@ -89,6 +89,7 @@ counterpart.
 | `sphere_box_edge` — glances off a fixed box's edge at 1 m/s, no gravity | speed after; deflection | 2.0e-4; 1.5e-4 | 1e-3 |
 | `spinning_ball` — spins at 20 rad/s on the ground against a 2 mm spin lever | angle turned in 0.5 s; spin at the end | 2.6e-5; 3.2e-6 | 1.5e-3 |
 | `capsule_on_box` — slides along its axis on a box's top from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 1.0e-4; 4.2e-4 | 2e-3 |
+| `box_on_box` — slides to rest on a bigger box's top from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 3.3e-4; 7.9e-4 | 3e-3 |
 
 The closed forms hold in both: contact duration `π/ω_d`, slide distance
 `v₀²/(2μg)`, rolling at about `5/7` of the launch speed. The rolling speed

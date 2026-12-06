@@ -476,6 +476,7 @@ pub fn contact_cases() -> Vec<ContactCase> {
         sphere_box_edge(),
         spinning_ball(),
         capsule_on_box(),
+        box_on_box(),
     ]
 }
 
@@ -893,6 +894,46 @@ fn capsule_on_box() -> ContactCase {
         measure: |t| slide(t, 2),
         // MuJoCo 4.0.1: observed 1.0e-4 and 4.2e-4.
         tolerance: 2e-3,
+    }
+}
+
+/// A box slides to rest on a fixed bigger box's top face from 1 m/s
+/// (μ = 0.3), on the four corners of its clipped bottom face.
+fn box_on_box() -> ContactCase {
+    let mut sys = System::new("box on box");
+    gravity(&mut sys, -DVec3::Z);
+    ground(&mut sys);
+    let below = DVec3::new(0.5, 0.3, 0.1);
+    marker(&mut sys, 1, 1, DVec3::new(0.3, 0.0, -below.z), DQuat::IDENTITY);
+    let (h, m) = (DVec3::new(0.1, 0.1, 0.05), 1.0);
+    let inertia = DVec3::new(h.y * h.y + h.z * h.z, h.x * h.x + h.z * h.z, h.x * h.x + h.y * h.y) * m / 3.0;
+    let sag = m * STANDARD_GRAVITY / (4.0 * CONTACT_K);
+    link(&mut sys, 2, m, DVec3::ZERO, inertia, DVec3::new(0.0, 0.0, h.z - sag), DQuat::IDENTITY);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(1.0, 0.0, 0.0);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    let critical = 2.0 * (CONTACT_K * m / 4.0).sqrt();
+    contact(
+        &mut sys,
+        ContactGeometry::Box {
+            marker: MarkerId(2),
+            half_extents: h,
+        },
+        ContactGeometry::Box {
+            marker: MarkerId(1),
+            half_extents: below,
+        },
+        0.5 * critical,
+        Some(0.3),
+        None,
+    );
+    ContactCase {
+        name: "box_on_box",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| slide(t, 2),
+        // MuJoCo 4.0.1: observed 3.3e-4 and 7.9e-4.
+        tolerance: 3e-3,
     }
 }
 

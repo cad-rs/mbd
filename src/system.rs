@@ -166,7 +166,7 @@ impl System {
                             force.id().0,
                             force.name()
                         ),
-                        "pair point/sphere/capsule geometries with each other or with a box, and point/sphere/capsule/box with a plane",
+                        "every pair but two planes is modelled: give one of them another shape",
                     ));
                 }
             }

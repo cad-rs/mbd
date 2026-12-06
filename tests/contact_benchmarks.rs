@@ -670,6 +670,75 @@ fn a_capsule_on_a_box_rests_on_its_ends_or_across_a_ridge() {
     close_v(across[2].normal, DVec3::Z, 1.0e-12, "up, off the ridge");
 }
 
+/// Boxes on boxes, from the separating-axis test and the clipped face: a
+/// small box on a big one rests on its four bottom corners; two equal
+/// boxes stacked exactly edge to edge (the degenerate case for corner
+/// tests) on four; the top one turned 45° on the eight corners of the
+/// octagon the two faces overlap in — each a quarter or an eighth of the
+/// weight at the matching penetration.
+#[test]
+fn boxes_rest_on_boxes() {
+    let k = 1.0e6;
+    let impact = Impact {
+        stiffness: k,
+        exponent: 1.0,
+        damping: 0.0,
+        damping_depth: 1.0e-5,
+    };
+    let top = 0.2;
+    let cases = [
+        (DVec3::new(0.1, 0.1, 0.05), DVec3::new(0.5, 0.5, 0.1), 0.0, 4),
+        (DVec3::splat(0.1), DVec3::splat(0.1), 0.0, 4),
+        (DVec3::splat(0.1), DVec3::splat(0.1), std::f64::consts::FRAC_PI_4, 8),
+    ];
+    for (upper, lower, turn, points) in cases {
+        let depth = M * G / (points as f64 * k);
+        let at = DVec3::new(0.0, 0.0, top + upper.z - depth);
+        let (mut sys, block) = by_a_box(true, at, DVec3::new(0.0, 0.0, top - lower.z), lower);
+        sys.bodies.get_mut(&BodyId(2)).unwrap().rotation = DQuat::from_rotation_z(turn);
+        let lid = ContactGeometry::Box {
+            marker: MarkerId(2),
+            half_extents: upper,
+        };
+        sys.add_force(contact(10, lid, block, impact, None)).unwrap();
+        let loads = dynamic_ic(&sys, 0.0).unwrap().contacts(&sys).unwrap();
+        assert_eq!(loads.len(), 8, "eight slots");
+        let carrying: Vec<&ContactLoad> = loads.iter().filter(|l| l.normal_force > 0.0).collect();
+        assert_eq!(carrying.len(), points, "{points} points at turn {turn}");
+        for l in &carrying {
+            close(l.normal_force, M * G / points as f64, 1.0e-9, "an equal share");
+            close_v(l.normal, DVec3::Z, 1.0e-12, "up");
+            close(l.point.z, top - 0.5 * depth, 1.0e-12, "the middle of the overlap");
+        }
+    }
+}
+
+/// Two boxes touching edge to edge, the edges crossed (one box turned 45°
+/// about X, the other about Y): the edge-pair axis wins, and the one
+/// contact point sits between the edges, pushing along their common
+/// perpendicular at the overlap.
+#[test]
+fn crossed_box_edges_touch_at_one_point() {
+    let (h, sink) = (0.1, 1.0e-4);
+    let half = DVec3::splat(h);
+    let reach = h * 2.0_f64.sqrt();
+    // The lower box's top edge (along Y) at z = 0, the upper box's bottom
+    // edge (along X) at z = −sink.
+    let (mut sys, block) = by_a_box(false, DVec3::new(0.0, 0.0, reach - sink), DVec3::new(0.0, 0.0, -reach), half);
+    sys.markers.get_mut(&MarkerId(3)).unwrap().rotation = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_4);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().rotation = DQuat::from_rotation_x(std::f64::consts::FRAC_PI_4);
+    let lid = ContactGeometry::Box {
+        marker: MarkerId(2),
+        half_extents: half,
+    };
+    sys.add_force(contact(10, lid, block, hertz(1.0e6), None)).unwrap();
+    let loads = dynamic_ic(&sys, 0.0).unwrap().contacts(&sys).unwrap();
+    close(loads[0].depth, sink, 1.0e-12, "the overlap");
+    close_v(loads[0].normal, DVec3::Z, 1.0e-12, "the edges' common perpendicular");
+    close_v(loads[0].point, DVec3::new(0.0, 0.0, -0.5 * sink), 1.0e-12, "between the edges");
+    assert!(loads[1..].iter().all(|l| l.normal_force == 0.0), "one point only");
+}
+
 /// A point inside a box leaves through the nearest face, at the depth to
 /// it; a sphere whose centre is inside adds its radius.
 #[test]
@@ -873,26 +942,25 @@ fn separation_costs_nothing() {
     );
 }
 
-/// The data gates: only the modelled pairs, with usable numbers.
+/// The data gates: only the modelled pairs (everything but two planes),
+/// with usable numbers.
 #[test]
 fn contact_validation_names_its_codes() {
     let base = on_the_ground(true, DVec3::new(0.0, 0.0, 0.05), DQuat::IDENTITY, DVec3::splat(0.01));
-    let boxed = |m: u64| ContactGeometry::Box {
-        marker: MarkerId(m),
-        half_extents: DVec3::splat(0.05),
-    };
-    for (first, second) in [
-        (plane(), ContactGeometry::Plane { marker: MarkerId(2) }),
-        (boxed(2), boxed(1)),
-    ] {
-        let mut sys = base.clone();
-        sys.add_force(contact(10, first, second, hertz(1.0e6), None))
-            .unwrap();
-        assert_eq!(
-            dynamic_ic(&sys, 0.0).unwrap_err().code,
-            codes::CONTACT_UNSUPPORTED
-        );
-    }
+    let mut planes = base.clone();
+    planes
+        .add_force(contact(
+            10,
+            plane(),
+            ContactGeometry::Plane { marker: MarkerId(2) },
+            hertz(1.0e6),
+            None,
+        ))
+        .unwrap();
+    assert_eq!(
+        dynamic_ic(&planes, 0.0).unwrap_err().code,
+        codes::CONTACT_UNSUPPORTED
+    );
     for bad in [
         contact(10, sphere(2, -0.1), plane(), hertz(1.0e6), None),
         contact(

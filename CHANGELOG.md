@@ -12,6 +12,26 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Contact: a box against a box
+
+- New modelled pair: box against box — now every pair of the five
+  primitives has a model except two planes. The separating-axis test over
+  the fifteen axes (three face normals each, nine edge pairs; an edge axis
+  only when clearly shallower, ODE's bias) gives the normal and the
+  overlap; on a face axis the other box's most opposed face is clipped
+  against the reference face's sides (Sutherland–Hodgman, up to eight
+  points, each at its depth below the reference face), on an edge axis one
+  point lies between the edges' closest points. Eight slots per element,
+  following the clipped polygon (the one pair whose indices do not track
+  a feature). Two boxes stacked exactly edge to edge — the degenerate case
+  of corner-in-box tests — rest on four points.
+- Tier A: a small box on a big one, two equal boxes stacked flush, and the
+  top one turned 45° rest on 4, 4 and 8 points with equal shares of the
+  weight at the matching penetration; two crossed edges touch at one
+  point, along their common perpendicular, at the overlap. Tier C
+  `box_on_box`: slide distance and timing agree with MuJoCo to ≤ 7.9e-4
+  (138 tests).
+
 ### Contact: a capsule against a box
 
 - New modelled pair: capsule against a box (either order), three fixed

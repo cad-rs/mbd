@@ -318,7 +318,9 @@ Kernel-neutral penalty contact between primitives, as
   (`FrictionCouple`, MuJoCo's rolling and torsional friction),
   independent of the sliding friction. A point or sphere
   against a box (added after M5-3): one point, the box's closest; a
-  capsule against a box: its two ends and its axis's deepest point.
+  capsule against a box: its two ends and its axis's deepest point; a
+  box against a box: the separating-axis test and the clipped face (up to
+  eight points) or one edge-pair point. Only two planes have no model.
 - The penalty's stored deformation `k·d^(e+1)/(e+1)` joins
   `Energy::elastic`, so the audit balances through an impact;
   `DynamicFrame::contacts` reports penetration, normal force, slip and
