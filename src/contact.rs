@@ -53,8 +53,11 @@
 //! to frame. A box against a box gives eight slots: the corners of the
 //! other box's face clipped against the reference face of the
 //! separating-axis test, or one point between two crossed edges — the
-//! slots follow the clipped polygon, not a feature. A candidate with no
-//! penetration carries no force.
+//! slots follow the clipped polygon, not a feature. Those corners carry
+//! their share of the overlap's area (`ContactLoad::share`: a full
+//! face's four corners 1 each, as a box on a plane), so the face contact's
+//! stiffness follows the overlap continuously instead of jumping with the
+//! number of corners. A candidate with no penetration carries no force.
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -358,6 +361,16 @@ pub struct ContactLoad {
     /// torque in the reaction convention (about marker I's origin).
     #[serde(default)]
     pub torque: DVec3,
+    /// The share of the contact this point carries, scaling its penalty
+    /// force and stored energy: `1`, except a box against a box, whose
+    /// clipped face's corners carry their part of the face's area in units
+    /// of a full face's corner (four corners of a full face: `1` each).
+    #[serde(default = "one")]
+    pub share: f64,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 /// A geometry placed in the world: the solver's two shapes.
@@ -395,6 +408,9 @@ struct Candidate {
     normal: DVec3,
     /// Penetration depth (positive when overlapping).
     depth: f64,
+    /// The share of the contact this point carries (see
+    /// [`ContactLoad::share`]).
+    share: f64,
 }
 
 /// Place a geometry in the world at `params`.
@@ -439,6 +455,7 @@ fn sphere_plane(center: DVec3, radius: f64, p: DVec3, n: DVec3) -> Candidate {
         point: center - n * (radius - 0.5 * depth.max(0.0)),
         normal: n,
         depth,
+        share: 1.0,
     }
 }
 
@@ -472,6 +489,7 @@ fn sphere_box(center: DVec3, radius: f64, box_center: DVec3, axes: &[DVec3; 3], 
         point: 0.5 * ((center - normal * radius) + surface),
         normal,
         depth,
+        share: 1.0,
     }
 }
 
@@ -644,6 +662,7 @@ fn box_box(a: &Cuboid, b: &Cuboid) -> Vec<Candidate> {
         point,
         normal: n,
         depth,
+        share: 1.0,
     };
     let mut out = Vec::with_capacity(BOX_SLOTS);
     if depth < 0.0 {
@@ -689,9 +708,26 @@ fn box_box(a: &Cuboid, b: &Cuboid) -> Vec<Candidate> {
                 poly = clip(&poly, u, c + h);
                 poly = clip(&poly, -u, h - c);
             }
-            for v in poly.into_iter().take(BOX_SLOTS) {
+            poly.truncate(BOX_SLOTS);
+            // Each corner's share of the clipped face, in the face's own
+            // plane: half of the two fan triangles from the centroid it
+            // bounds, in units of a full face's corner (a quarter of the
+            // smaller face). A full face's four corners carry 1 each, as a
+            // box on a plane; a smaller overlap carries less in all; a
+            // corner that splits as it crosses a side hands its share on
+            // continuously.
+            let count = poly.len();
+            let centroid = poly.iter().fold(DVec3::ZERO, |sum, v| sum + *v) / count.max(1) as f64;
+            let fan = |i: usize| 0.5 * (poly[i] - centroid).cross(poly[(i + 1) % count] - centroid).length();
+            let area = |c: &Cuboid, skip: usize| {
+                (0..3).filter(|&q| q != skip).map(|q| 2.0 * c.half[q]).product::<f64>()
+            };
+            let unit = 0.25 * area(reference, k).min(area(incident, m));
+            for (i, &v) in poly.iter().enumerate() {
                 let below = -(v - face_center).dot(facing);
-                out.push(pad(v + facing * (0.5 * below), below));
+                let mut corner = pad(v + facing * (0.5 * below), below);
+                corner.share = 0.5 * (fan((i + count - 1) % count) + fan(i)) / unit;
+                out.push(corner);
             }
         }
     }
@@ -767,6 +803,7 @@ fn swept_swept(
         point,
         normal,
         depth,
+        share: 1.0,
     })
 }
 
@@ -897,7 +934,7 @@ fn evaluate(
             - point_velocity(problem, params, vel, second.marker(), candidate.point);
         // Closing: the first geometry moving against the normal.
         let closing = -relative.dot(candidate.normal);
-        let normal_force = impact.force(candidate.depth, closing);
+        let normal_force = candidate.share * impact.force(candidate.depth, closing);
         let tangential = relative + closing * candidate.normal;
         let slip = tangential.length();
         let friction_force = match friction {
@@ -929,6 +966,7 @@ fn evaluate(
             rolling_torque,
             spin_torque,
             torque,
+            share: candidate.share,
         });
     }
     Ok(out)
@@ -993,7 +1031,7 @@ pub(crate) fn element_energy(
     };
     let mut total = 0.0;
     for load in evaluate(problem, params, vel, element)? {
-        total += impact.energy(load.depth);
+        total += load.share * impact.energy(load.depth);
     }
     Ok(total)
 }

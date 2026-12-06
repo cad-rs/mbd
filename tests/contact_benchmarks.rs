@@ -674,8 +674,10 @@ fn a_capsule_on_a_box_rests_on_its_ends_or_across_a_ridge() {
 /// small box on a big one rests on its four bottom corners; two equal
 /// boxes stacked exactly edge to edge (the degenerate case for corner
 /// tests) on four; the top one turned 45° on the eight corners of the
-/// octagon the two faces overlap in — each a quarter or an eighth of the
-/// weight at the matching penetration.
+/// octagon the two faces overlap in. The points carry their share of the
+/// overlap's area — a full face's four corners 1 each, as a box on a plane;
+/// the octagon, 0.828 of a face, `8·(√2 − 1)` in all — so each case rests
+/// at the penetration `m·g/(k·Σshare)`, its points carrying equal parts.
 #[test]
 fn boxes_rest_on_boxes() {
     let k = 1.0e6;
@@ -686,13 +688,14 @@ fn boxes_rest_on_boxes() {
         damping_depth: 1.0e-5,
     };
     let top = 0.2;
+    let octagon = 8.0 * (2.0_f64.sqrt() - 1.0);
     let cases = [
-        (DVec3::new(0.1, 0.1, 0.05), DVec3::new(0.5, 0.5, 0.1), 0.0, 4),
-        (DVec3::splat(0.1), DVec3::splat(0.1), 0.0, 4),
-        (DVec3::splat(0.1), DVec3::splat(0.1), std::f64::consts::FRAC_PI_4, 8),
+        (DVec3::new(0.1, 0.1, 0.05), DVec3::new(0.5, 0.5, 0.1), 0.0, 4, 4.0),
+        (DVec3::splat(0.1), DVec3::splat(0.1), 0.0, 4, 4.0),
+        (DVec3::splat(0.1), DVec3::splat(0.1), std::f64::consts::FRAC_PI_4, 8, octagon),
     ];
-    for (upper, lower, turn, points) in cases {
-        let depth = M * G / (points as f64 * k);
+    for (upper, lower, turn, points, shares) in cases {
+        let depth = M * G / (shares * k);
         let at = DVec3::new(0.0, 0.0, top + upper.z - depth);
         let (mut sys, block) = by_a_box(true, at, DVec3::new(0.0, 0.0, top - lower.z), lower);
         sys.bodies.get_mut(&BodyId(2)).unwrap().rotation = DQuat::from_rotation_z(turn);
@@ -706,11 +709,23 @@ fn boxes_rest_on_boxes() {
         let carrying: Vec<&ContactLoad> = loads.iter().filter(|l| l.normal_force > 0.0).collect();
         assert_eq!(carrying.len(), points, "{points} points at turn {turn}");
         for l in &carrying {
-            close(l.normal_force, M * G / points as f64, 1.0e-9, "an equal share");
+            close(l.share, shares / points as f64, 1.0e-12, "its share of the area");
+            close(l.normal_force, M * G / points as f64, 1.0e-9, "an equal part");
             close_v(l.normal, DVec3::Z, 1.0e-12, "up");
             close(l.point.z, top - 0.5 * depth, 1.0e-12, "the middle of the overlap");
         }
-    }
+    }    // Turned a hair, the square splits into eight corners — yet the
+    // shares still add up to (nearly) a full face: no jump in stiffness.
+    let (mut sys, block) = by_a_box(true, DVec3::new(0.0, 0.0, top + 0.1 - 1.0e-5), DVec3::new(0.0, 0.0, top - 0.1), DVec3::splat(0.1));
+    sys.bodies.get_mut(&BodyId(2)).unwrap().rotation = DQuat::from_rotation_z(1.0e-6);
+    let lid = ContactGeometry::Box {
+        marker: MarkerId(2),
+        half_extents: DVec3::splat(0.1),
+    };
+    sys.add_force(contact(10, lid, block, impact, None)).unwrap();
+    let loads = dynamic_ic(&sys, 0.0).unwrap().contacts(&sys).unwrap();
+    assert_eq!(loads.iter().filter(|l| l.normal_force > 0.0).count(), 8);
+    close(loads.iter().map(|l| l.share).sum::<f64>(), 4.0, 1.0e-5, "shares of a hair-turned face");
 }
 
 /// Two boxes touching edge to edge, the edges crossed (one box turned 45°

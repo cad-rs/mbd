@@ -199,9 +199,12 @@ An unmodelled pair is `contact_unsupported`.
   against a box is the exception: eight slots holding the corners of the
   other box's face clipped against the reference face of the
   separating-axis test (or one point between two crossed edges), which
-  follow the clipped polygon rather than a feature — and, as in any
-  point-based penalty contact, the number of points (four on a square,
-  eight on an octagon) sets the stiffness of the face contact. `DynamicFrame::contacts(&sys)` reports penetration, normal force,
+  follow the clipped polygon rather than a feature. Those points carry
+  their share of the overlap's area (`ContactLoad::share`: a full face's
+  four corners 1 each, as for a box on a plane), so the face contact's
+  stiffness follows the overlap area continuously — a box turned 45° on an
+  equal box rests on the octagon's eight corners with 0.828 of a full
+  face's stiffness, not twice it. `DynamicFrame::contacts(&sys)` reports penetration, normal force,
   slip and friction force per point.
 - **Energy**: the penalty's stored deformation `k·d^(e+1)/(e+1)` is part of
   `Energy::elastic`, so the audit balances through an impact; the damping

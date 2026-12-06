@@ -12,6 +12,18 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Contact: area shares for box-box face contact
+
+- A box against a box: the clipped face's corners carry their share of
+  the overlap's area (`ContactLoad::share`, scaling the penalty force and
+  stored energy) — half of the two centroid fan triangles each bounds, in
+  units of a full face's corner, so a full face's four corners carry 1
+  each exactly as a box on a plane does. The face contact's stiffness now
+  follows the overlap area continuously: two equal boxes turned 45° rest
+  on the octagon's eight corners with `8·(√2 − 1)` ≈ 3.31 corner shares
+  in all (it was eight), and a hair-turned box, split into eight corners,
+  still totals four. Every other pair has share 1 and is unchanged.
+
 ### Contact: a box against a box
 
 - New modelled pair: box against box — now every pair of the five
