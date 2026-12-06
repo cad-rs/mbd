@@ -90,9 +90,10 @@ pub mod codes {
     /// A contact between two geometries that have no contact model
     /// (plane against plane, box against anything but a plane).
     pub const CONTACT_UNSUPPORTED: &str = "contact_unsupported";
-    /// Joint friction on a joint kind that has no friction model, or two
-    /// friction elements on one joint.
+    /// Joint friction on a joint kind that has no friction model.
     pub const FRICTION_UNSUPPORTED: &str = "friction_unsupported";
+    /// Two friction elements rub the same joint.
+    pub const DUPLICATE_FRICTION: &str = "duplicate_friction";
     /// Load-dependent joint friction did not settle: the friction load and
     /// the reaction it reads are a fixed point the solve could not reach
     /// (a coefficient and arm large enough that the friction load exceeds

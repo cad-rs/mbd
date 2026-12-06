@@ -296,10 +296,9 @@ pub enum ForceElement {
     /// `max(0, k·dᵉ + c·ḋ·STEP(d, 0, 0, d_damp, 1))` pushing `first` along
     /// the contact normal, plus regularized Coulomb friction in the
     /// contact plane. The geometries are placed by their markers;
-    /// [`ContactGeometry`] lists the pairs that have a model and
-    /// [`crate::contact::contact_points`] how many contact points a pair
-    /// reports (a capsule on a plane rests on its two ends, a box on its
-    /// eight corners).
+    /// [`ContactGeometry`] lists the pairs that have a model, and each pair
+    /// reports a fixed set of contact points ([`crate::contact`]: a capsule
+    /// on a plane rests on its two ends, a box on its eight corners).
     Contact {
         id: ForceId,
         name: String,
@@ -562,14 +561,12 @@ impl ForceElement {
                 {
                     return Err("non-finite joint friction parameters");
                 }
-                if *mu_dynamic < 0.0 || *mu_static < *mu_dynamic {
-                    return Err("joint friction needs mu_static ≥ mu_dynamic ≥ 0");
-                }
-                if *stiction_velocity <= 0.0 || *friction_velocity < *stiction_velocity {
-                    return Err(
-                        "joint friction needs 0 < stiction_velocity ≤ friction_velocity",
-                    );
-                }
+                crate::friction::check_curve(
+                    *mu_static,
+                    *mu_dynamic,
+                    *stiction_velocity,
+                    *friction_velocity,
+                )?;
                 if [
                     *pin_radius,
                     *thrust_arm,

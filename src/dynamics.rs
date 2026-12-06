@@ -43,13 +43,9 @@ use glam::{DMat3, DQuat, DVec3};
 
 use crate::body::{Body, BodyId, MarkerId};
 use crate::error::{codes, MbdError};
-use crate::contact::{
-    contact_energy, contact_forces, contact_report, has_contact, ContactLoad,
-};
+use crate::contact::{self, contact_report, ContactLoad};
 use crate::force::{Argument, ForceElement, Function};
-use crate::friction::{
-    friction_forces, friction_report, has_friction, reads_reactions, FrictionLoad, Loads,
-};
+use crate::friction::{self, friction_report, reads_reactions, FrictionLoad, Loads};
 use crate::driver::DriverSlot;
 use crate::joint::JointId;
 use crate::kinematics::{
@@ -247,11 +243,27 @@ pub(crate) fn inertias(sys: &System, params: &[f64]) -> Vec<Option<BodyInertia>>
         .collect()
 }
 
+/// Add the world force `f` acting at the world `point` to the applied load
+/// of `marker`'s body slot (force, torque about the body origin).
+pub(crate) fn point_force(
+    problem: &Problem,
+    params: &[f64],
+    q: &mut [Twist],
+    marker: MarkerId,
+    point: DVec3,
+    f: DVec3,
+) {
+    let slot = problem.slot_of[&problem.sys.markers[&marker].body];
+    let origin = read_pose(params, slot).0;
+    q[slot].linear += f;
+    q[slot].angular += (point - origin).cross(f);
+}
+
 /// The generalized applied forces `Q` per slot (force, torque about the body
 /// origin): gravity and the force elements, at pose `params` and velocity
 /// `vel`. Joint friction also reads the constraint multipliers of `loads`
-/// (its load follows the joint's reaction); multipliers that do not cover
-/// the constraint rows read as zero, which leaves friction at its preload.
+/// (its load follows the joint's reaction); with none known it is at its
+/// preload.
 pub(crate) fn applied_forces(
     problem: &Problem,
     params: &[f64],
@@ -268,12 +280,6 @@ pub(crate) fn applied_forces(
             q[slot].angular += (r * body.com).cross(f);
         }
     }
-    let point_force = |q: &mut [Twist], marker, point: DVec3, f: DVec3| {
-        let slot = problem.slot_of[&sys.markers[&marker].body];
-        let origin = read_pose(params, slot).0;
-        q[slot].linear += f;
-        q[slot].angular += (point - origin).cross(f);
-    };
     for element in sys.forces.values() {
         match element {
             ForceElement::SpringDamper {
@@ -308,12 +314,12 @@ pub(crate) fn applied_forces(
                         "separate the markers, or use a zero free length for a coincident (bushing-like) spring",
                     ));
                 };
-                point_force(&mut q, *marker1, p1.v, tension);
-                point_force(&mut q, *marker2, p2.v, -tension);
+                point_force(problem, params, &mut q, *marker1, p1.v, tension);
+                point_force(problem, params, &mut q, *marker2, p2.v, -tension);
             }
             ForceElement::AppliedForce { marker, force, .. } => {
                 let p = problem.frame(params, vel, *marker).p.v;
-                point_force(&mut q, *marker, p, *force);
+                point_force(problem, params, &mut q, *marker, p, *force);
             }
             ForceElement::AppliedTorque { marker, torque, .. } => {
                 let slot = problem.slot_of[&sys.markers[marker].body];
@@ -329,7 +335,7 @@ pub(crate) fn applied_forces(
                 let f = evaluate(problem, params, vel, magnitude)?;
                 let dir = world_direction(problem, params, vel, *reference, *direction);
                 let p = problem.frame(params, vel, *marker).p.v;
-                point_force(&mut q, *marker, p, f * dir);
+                point_force(problem, params, &mut q, *marker, p, f * dir);
             }
             ForceElement::Torque {
                 marker,
@@ -369,8 +375,8 @@ pub(crate) fn applied_forces(
                     continue;
                 }
                 let pull = t * d / l;
-                point_force(&mut q, *marker1, p1, pull);
-                point_force(&mut q, *marker2, p2, -pull);
+                point_force(problem, params, &mut q, *marker1, p1, pull);
+                point_force(problem, params, &mut q, *marker2, p2, -pull);
             }
             ForceElement::JointSpringDamper {
                 joint,
@@ -406,8 +412,8 @@ pub(crate) fn applied_forces(
                 let force = b.axes * force_i;
                 let torque = b.axes * torque_i;
                 // On J at its origin; the reaction on I at the same point.
-                point_force(&mut q, *marker2, b.p_j, force);
-                point_force(&mut q, *marker1, b.p_j, -force);
+                point_force(problem, params, &mut q, *marker2, b.p_j, force);
+                point_force(problem, params, &mut q, *marker1, b.p_j, -force);
                 let (sj, si) = (
                     problem.slot_of[&sys.markers[marker2].body],
                     problem.slot_of[&sys.markers[marker1].body],
@@ -415,18 +421,9 @@ pub(crate) fn applied_forces(
                 q[sj].angular += torque;
                 q[si].angular -= torque;
             }
-            // Friction reads the multipliers, so it is applied after the
-            // state-only elements ([`friction_forces`]).
-            ForceElement::JointFriction { .. } => {}
-            // Contact resolves its geometries once per element, below.
-            ForceElement::Contact { .. } => {}
+            ForceElement::JointFriction { .. } => friction::apply(problem, params, vel, loads, element, &mut q),
+            ForceElement::Contact { .. } => contact::apply(problem, params, vel, element, &mut q)?,
         }
-    }
-    if has_friction(sys) {
-        friction_forces(problem, params, vel, loads, &mut q);
-    }
-    if has_contact(sys) {
-        contact_forces(problem, params, vel, &mut q)?;
     }
     Ok(q)
 }
@@ -483,18 +480,13 @@ fn bushing_state(
         problem.frame(params, vel, m2),
     );
     let axes = DMat3::from_cols(fi.x.v, fi.y.v, fi.z.v);
-    let orientation = |m: MarkerId| {
-        let marker = &sys.markers[&m];
-        let slot = problem.slot_of[&marker.body];
-        (slot, read_pose(params, slot).1 * marker.rotation)
-    };
-    let ((si, ri), (sj, rj)) = (orientation(m1), orientation(m2));
-    let mut rel = ri.inverse() * rj;
+    let mut rel = problem.marker_rotation(params, m1).inverse() * problem.marker_rotation(params, m2);
     if rel.w < 0.0 {
         rel = -rel;
     }
     let dw = fj.p.v - fi.p.v;
-    let (wi, wj) = (vel[si].angular, vel[sj].angular);
+    let slot = |m: MarkerId| problem.slot_of[&sys.markers[&m].body];
+    let (wi, wj) = (vel[slot(m1)].angular, vel[slot(m2)].angular);
     let back = axes.transpose();
     BushingState {
         axes,
@@ -562,16 +554,14 @@ pub fn power(
     check_state(sys, state)?;
     let problem = Problem::new(sys, time, &state.angles);
     let vel = slot_twists(sys, velocity);
-    // Friction's load follows the reactions, so the audit needs them.
-    let lambda = if has_friction(sys) {
-        accelerations(&problem, &state.params, &vel)?.lambda
+    // A friction load that follows the reactions needs them for the audit.
+    let lambda = if reads_reactions(sys) {
+        Some(accelerations(&problem, &state.params, &vel)?.lambda)
     } else {
-        Vec::new()
+        None
     };
-    let q = flatten(
-        &problem,
-        &applied_forces(&problem, &state.params, &vel, Loads::dynamic(&lambda))?,
-    );
+    let loads = lambda.as_deref().map_or(Loads::NONE, Loads::dynamic);
+    let q = flatten(&problem, &applied_forces(&problem, &state.params, &vel, loads)?);
     Ok(q.iter()
         .zip(flatten(&problem, &vel))
         .map(|(a, b)| a * b)
@@ -681,8 +671,8 @@ pub(crate) fn accelerations(
     let mass = mass_triplets(problem, &inertia);
     let j = problem.jacobian_sparse(params);
     let bottom = problem.acceleration_rhs(params, vel);
-    let solve = |lambda: &[f64]| -> Result<SaddleSolution, MbdError> {
-        let q = applied_forces(problem, params, vel, Loads::dynamic(lambda))?;
+    let solve = |loads: Loads| -> Result<SaddleSolution, MbdError> {
+        let q = applied_forces(problem, params, vel, loads)?;
         let mut top = vec![0.0; problem.n_cols];
         for (slot, col) in problem.col_of.iter().enumerate() {
             let (Some(b), Some(i)) = (*col, inertia[slot]) else {
@@ -707,14 +697,13 @@ pub(crate) fn accelerations(
     // by repeating the solve (the map contracts with the friction
     // coefficient times its arm, so a handful of solves suffice at
     // physical parameters).
-    let mut lambda = Vec::new();
     if !reads_reactions(problem.sys) {
-        return Ok(done(solve(&lambda)?));
+        return Ok(done(solve(Loads::NONE)?));
     }
-    lambda = vec![0.0; problem.rows.len()];
+    let mut lambda = vec![0.0; problem.rows.len()];
     let mut change = f64::INFINITY;
     for _ in 0..FRICTION_MAX_ITER {
-        let solution = solve(&lambda)?;
+        let solution = solve(Loads::dynamic(&lambda))?;
         change = solution
             .mu
             .iter()
@@ -914,6 +903,21 @@ fn static_imbalance(
     Ok((f, j))
 }
 
+/// The minimum-norm multipliers balancing the applied loads at rest at
+/// `params`: `Jᵀλ = Q` in the least-squares sense, `j` the Jacobian there.
+fn min_norm_multipliers(
+    problem: &Problem,
+    params: &[f64],
+    j: &[Vec<f64>],
+    loads: Loads,
+) -> Result<Vec<f64>, MbdError> {
+    let rest = vec![Twist::default(); problem.n_bodies()];
+    let q = flatten(problem, &applied_forces(problem, params, &rest, loads)?);
+    Ok(RowFactor::new(&transpose(j, problem.n_cols), problem.rows.len())
+        .solve(&q)
+        .0)
+}
+
 /// Static equilibrium at `time` (drivers held at their values): the pose at
 /// which the applied loads balance the constraint reactions, `Q(q) = Jᵀλ`,
 /// `Φ(q, t) = 0`, with velocities zero (dampers carry nothing). Equivalent
@@ -949,13 +953,8 @@ pub fn static_equilibrium(
         // apply anything, and a zero one would leave the direction it
         // resists with no stiffness at all. The minimum-norm multipliers
         // of the load balance at the start pose are that first estimate.
-        let rest = vec![Twist::default(); problem.n_bodies()];
-        let q = flatten(
-            &problem,
-            &applied_forces(&problem, &params, &rest, Loads::static_at(&lambda, &anchor))?,
-        );
         let j = problem.jacobian(&params);
-        lambda = RowFactor::new(&transpose(&j, n), m).solve(&q).0;
+        lambda = min_norm_multipliers(&problem, &params, &j, Loads::static_at(&lambda, &anchor))?;
     }
     let (f0, _) = static_imbalance(&problem, &params, &lambda, &anchor)?;
     let load_scale = inf_norm(&f0).max(1.0);
@@ -972,17 +971,9 @@ pub fn static_equilibrium(
             state.normalize_quaternions();
             state.angles = problem.track_angles(&state.params);
             // Report the minimum-norm multipliers at the converged pose.
+            let lambda =
+                min_norm_multipliers(&problem, &state.params, &j, Loads::static_at(&lambda, &anchor))?;
             let rest = vec![Twist::default(); problem.n_bodies()];
-            let q = flatten(
-                &problem,
-                &applied_forces(
-                    &problem,
-                    &state.params,
-                    &rest,
-                    Loads::static_at(&lambda, &anchor),
-                )?,
-            );
-            let (lambda, _) = RowFactor::new(&transpose(&j, n), m).solve(&q);
             let friction =
                 friction_report(&problem, &state.params, &rest, Loads::static_at(&lambda, &anchor));
             return Ok(StaticEquilibrium {
@@ -1069,7 +1060,8 @@ pub fn static_equilibrium(
 
 /// The energy of a state: kinetic `½·vᵀMv`, gravitational `−m·g·x_com`,
 /// the springs' `½·k·(l − l₀)² − preload·(l − l₀)` (joint springs alike,
-/// bushings `½·dᵀK·d + ½·θᵀK_t·θ`). Function forces are not
+/// bushings `½·dᵀK·d + ½·θᵀK_t·θ`, contacts their penalty's
+/// `k·d^(e+1)/(e+1)`). Function forces, dampers and friction are not
 /// potentials (their work is audited through [`power`]).
 pub fn energy(
     sys: &System,
@@ -1146,13 +1138,13 @@ pub fn energy(
                 e.elastic += 0.5 * (b.d * *stiffness).dot(b.d)
                     + 0.5 * (b.theta * *torsion_stiffness).dot(b.theta);
             }
+            // The penalty's stored deformation energy (its damping and
+            // friction are dissipative, audited through `power`).
+            ForceElement::Contact { .. } => {
+                e.elastic += contact::element_energy(&problem, params, &rest, element)?;
+            }
             _ => {}
         }
-    }
-    if has_contact(sys) {
-        // The penalty's stored deformation energy (its damping and
-        // friction are dissipative, audited through `power`).
-        e.elastic += contact_energy(&problem, params, &rest)?;
     }
     Ok(e)
 }

@@ -27,6 +27,8 @@
 //! from the pose it started at instead — Adams' maximum stiction
 //! deformation — so a mechanism can rest held by stiction.
 
+use std::collections::BTreeSet;
+
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
@@ -35,21 +37,22 @@ use crate::driver::DriverSlot;
 use crate::dynamics::coordinate_gradient;
 use crate::force::{ForceElement, ForceId};
 use crate::joint::{JointId, JointKind};
-use crate::kinematics::{read_pose, EquationOwner, Problem, Twist};
+use crate::kinematics::{EquationOwner, Problem, Twist};
 use crate::system::System;
 
 /// Below this slip (surface units) a direction is taken as zero: the
 /// coefficient is zero there anyway, so the friction load is too.
-const SLIP_EPS: f64 = 1.0e-300;
+pub(crate) const SLIP_EPS: f64 = 1.0e-300;
 
 /// What the applied loads are evaluated against besides the state: the
 /// constraint multipliers joint friction reads, and the pose a static
 /// solve measures its stiction displacement from.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Loads<'a> {
-    /// The multipliers over [`Problem::rows`]; a slice of another length
-    /// (the empty one) reads as all-zero.
-    pub(crate) lambda: &'a [f64],
+    /// The multipliers over [`Problem::rows`], once a solve has them;
+    /// `None` is "no reaction known", which leaves friction at its
+    /// preload.
+    pub(crate) lambda: Option<&'a [f64]>,
     /// The static-equilibrium stiction anchor: the pose the joint
     /// displacement is measured from. `None` in dynamics — the slip is
     /// then the joint's rate.
@@ -57,10 +60,17 @@ pub(crate) struct Loads<'a> {
 }
 
 impl<'a> Loads<'a> {
+    /// No multipliers and no anchor: every load-dependent friction reads a
+    /// zero reaction.
+    pub(crate) const NONE: Loads<'static> = Loads {
+        lambda: None,
+        anchor: None,
+    };
+
     /// The multipliers of a dynamic instant.
     pub(crate) fn dynamic(lambda: &'a [f64]) -> Self {
         Loads {
-            lambda,
+            lambda: Some(lambda),
             anchor: None,
         }
     }
@@ -68,7 +78,7 @@ impl<'a> Loads<'a> {
     /// A static solve: the multipliers and the stiction anchor.
     pub(crate) fn static_at(lambda: &'a [f64], anchor: &'a [f64]) -> Self {
         Loads {
-            lambda,
+            lambda: Some(lambda),
             anchor: Some(anchor),
         }
     }
@@ -104,16 +114,34 @@ pub(crate) fn reads_reactions(sys: &System) -> bool {
     sys.forces.values().any(ForceElement::reads_reactions)
 }
 
-/// Whether the system has friction at all (the fast path skips it).
-pub(crate) fn has_friction(sys: &System) -> bool {
-    sys.forces
-        .values()
-        .any(|f| matches!(f, ForceElement::JointFriction { .. }))
+/// The Stribeck curve's parameter gate, shared by joint friction and
+/// contact friction: a usable pair of coefficients over a positive
+/// stiction width. These are the preconditions of [`stribeck`], so they
+/// live with it.
+pub(crate) fn check_curve(
+    mu_static: f64,
+    mu_dynamic: f64,
+    v_stiction: f64,
+    v_friction: f64,
+) -> Result<(), &'static str> {
+    if ![mu_static, mu_dynamic, v_stiction, v_friction]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err("non-finite friction coefficients or transition velocities");
+    }
+    if mu_dynamic < 0.0 || mu_static < mu_dynamic {
+        return Err("friction needs mu_static ≥ mu_dynamic ≥ 0");
+    }
+    if v_stiction <= 0.0 || v_friction < v_stiction {
+        return Err("friction needs 0 < stiction_velocity ≤ friction_velocity");
+    }
+    Ok(())
 }
 
 /// The smooth `STEP` ramp on `[0, 1]` (Adams' cubic Hermite): `0` and `1`
 /// with zero slope at the ends.
-fn smooth_step(x: f64) -> f64 {
+pub(crate) fn smooth_step(x: f64) -> f64 {
     if x <= 0.0 {
         return 0.0;
     }
@@ -151,28 +179,31 @@ struct Friction {
     couple: DVec3,
 }
 
-/// The world quaternion of a marker frame at `params`.
-fn marker_rotation(problem: &Problem, params: &[f64], m: MarkerId) -> DQuat {
-    let marker = &problem.sys.markers[&m];
-    let slot = problem.slot_of[&marker.body];
-    read_pose(params, slot).1 * marker.rotation
-}
-
 /// The relative rotation of marker J in marker I's axes.
 fn relative_rotation(problem: &Problem, params: &[f64], i: MarkerId, j: MarkerId) -> DQuat {
-    marker_rotation(problem, params, i).conjugate() * marker_rotation(problem, params, j)
+    problem.marker_rotation(params, i).conjugate() * problem.marker_rotation(params, j)
 }
 
-/// One friction element at `(params, vel)` with the multipliers `lambda`
-/// (over [`Problem::rows`]) and, in a static solve, the stiction `anchor`;
-/// `None` when it applies nothing (not a friction element, a suppressed
-/// joint, or a static solve with stiction switched off).
+/// A joint's reaction resolved in marker I's axes: the force along the
+/// joint axis and across it, the moment about it and across it, and the
+/// resultant force. All zero when the element reads no reaction.
+#[derive(Default)]
+struct Reaction {
+    f_axial: f64,
+    f_radial: f64,
+    m_axial: f64,
+    m_bending: f64,
+    total: f64,
+}
+
+/// One friction element at `(params, vel)` against `loads`; `None` when it
+/// applies nothing (not a friction element, a suppressed joint, or a
+/// static solve with stiction switched off).
 fn evaluate(
     problem: &Problem,
     params: &[f64],
     vel: &[Twist],
-    lambda: &[f64],
-    anchor: Option<&[f64]>,
+    loads: Loads,
     element: &ForceElement,
 ) -> Option<Friction> {
     let ForceElement::JointFriction {
@@ -201,44 +232,41 @@ fn evaluate(
     // A static solve with no stiction deformation leaves friction out
     // (Adams' "sliding only"); otherwise the displacement from the anchor
     // stands in for the slip.
-    let creep = match anchor {
-        Some(anchor) => {
-            if *max_stiction_deformation <= 0.0 {
-                return None;
-            }
+    let creep = match loads.anchor {
+        Some(anchor) if *max_stiction_deformation > 0.0 => {
             Some((anchor, 1.0 / max_stiction_deformation))
         }
+        Some(_) => return None,
         None => None,
     };
 
-    // The reaction this joint carries, in marker I's axes: the radial and
-    // axial force and the bending and axial moment about the pin centre.
-    let (force, torque) = problem.joint_wrench(params, *joint, lambda);
-    let axis = problem.frame(params, vel, j.marker1).z.v;
-    let f_axial = force.dot(axis);
-    let f_radial = (force - f_axial * axis).length();
-    let m_axial = torque.dot(axis);
-    let m_bending = (torque - m_axial * axis).length();
+    // The reaction this joint carries, in marker I's axes. An element with
+    // no arms and no reaction-force term cannot use it — its load is the
+    // preload alone — so constant friction never forms the wrench, which
+    // is the most expensive part of an evaluation.
+    let r = match loads.lambda.filter(|_| element.reads_reactions()) {
+        Some(lambda) => {
+            debug_assert_eq!(lambda.len(), problem.rows.len());
+            let (force, torque) = problem.joint_wrench(params, *joint, lambda);
+            let axis = problem.frame(params, vel, j.marker1).z.v;
+            let f_axial = force.dot(axis);
+            let m_axial = torque.dot(axis);
+            Reaction {
+                f_axial,
+                f_radial: (force - f_axial * axis).length(),
+                m_axial,
+                m_bending: (torque - m_axial * axis).length(),
+                total: force.length(),
+            }
+        }
+        None => Reaction::default(),
+    };
     let over = |arm: f64, v: f64| if arm > 0.0 { v / arm } else { 0.0 };
     // Adams' "input forces to friction": the reaction force creates
     // friction only when the element says so.
     let gated = |v: f64| if *reaction_force { v } else { 0.0 };
 
-    let mut out = Friction {
-        load: FrictionLoad {
-            force_element: *id,
-            joint: *joint,
-            normal_load: 0.0,
-            slip: 0.0,
-            coefficient: 0.0,
-            torque: 0.0,
-            force: 0.0,
-        },
-        along_rotation: 0.0,
-        along_translation: 0.0,
-        couple: DVec3::ZERO,
-    };
-    // The slip of a joint coordinate: its rate, or â at rest â its
+    // The slip of a joint coordinate: its rate, or — at rest — its
     // displacement from the stiction anchor.
     let slip_of = |slot: DriverSlot| match creep {
         None => problem.coordinate(params, vel, *joint, slot).d,
@@ -250,8 +278,8 @@ fn evaluate(
     };
     // The coefficient at a slip measure: the Stribeck curve of the rate,
     // or the stiction ramp of the displacement. The stiction ramp
-    // saturates at `mu_static` over `max_stiction_deformation` and â unlike
-    // the velocity regularization â has stiffness at zero displacement,
+    // saturates at `mu_static` over `max_stiction_deformation` and — unlike
+    // the velocity regularization — has stiffness at zero displacement,
     // which is what lets a static solve find the force that holds the
     // mechanism (`tanh` is the smooth form of Adams' stiction spring: the
     // deformation is the scale, not a hard cap).
@@ -260,64 +288,60 @@ fn evaluate(
         Some((_, inverse)) => mu_static * (s * inverse).tanh(),
     };
 
-    match j.kind {
+    // Per kind: the friction load, the slip it is evaluated at, and how
+    // the friction splits over the joint's free directions.
+    let (n, slip, coefficient, along_rotation, along_translation, couple) = match j.kind {
         JointKind::Revolute => {
             // The pin rubs at its radius, the thrust face at its own, and
             // a bending moment presses the two pin ends apart.
-            let n = pin_radius * gated(f_radial)
-                + thrust_arm * gated(f_axial.abs())
-                + 2.0 * pin_radius * over(*bending_arm, m_bending)
+            let n = pin_radius * gated(r.f_radial)
+                + thrust_arm * gated(r.f_axial.abs())
+                + 2.0 * pin_radius * over(*bending_arm, r.m_bending)
                 + preload;
             let slip = slip_of(DriverSlot::Rotation);
             let coefficient = mu(slip.abs());
-            out.along_rotation = -coefficient * n * direction(slip);
-            out.load.normal_load = n;
-            out.load.slip = slip;
-            out.load.coefficient = coefficient;
-            out.load.torque = out.along_rotation.abs();
+            let torque = -coefficient * n * direction(slip);
+            (n, slip, coefficient, torque, 0.0, DVec3::ZERO)
         }
         JointKind::Prismatic => {
             // The guide carries the transverse force, the bending moment
             // over its overlap, and the moment about the sliding axis at
             // the pin radius.
-            let n = gated(f_radial)
-                + 2.0 * over(*bending_arm, m_bending)
-                + over(*pin_radius, m_axial.abs())
+            let n = gated(r.f_radial)
+                + 2.0 * over(*bending_arm, r.m_bending)
+                + over(*pin_radius, r.m_axial.abs())
                 + preload;
             let slip = slip_of(DriverSlot::Translation);
             let coefficient = mu(slip.abs());
-            out.along_translation = -coefficient * n * direction(slip);
-            out.load.normal_load = n;
-            out.load.slip = slip;
-            out.load.coefficient = coefficient;
-            out.load.force = out.along_translation.abs();
+            let force = -coefficient * n * direction(slip);
+            (n, slip, coefficient, 0.0, force, DVec3::ZERO)
         }
         JointKind::Cylindrical => {
             // Sliding and turning rub the same surface: one friction cone,
             // shared by the slip direction at the pin radius.
-            let n = gated(f_radial) + 2.0 * over(*bending_arm, m_bending) + preload;
+            let n = gated(r.f_radial) + 2.0 * over(*bending_arm, r.m_bending) + preload;
             let (slide, turn) = (
                 slip_of(DriverSlot::Translation),
                 slip_of(DriverSlot::Rotation) * pin_radius,
             );
             let s = (slide * slide + turn * turn).sqrt();
             let coefficient = mu(s);
-            if s > SLIP_EPS {
-                out.along_translation = -coefficient * n * slide / s;
-                out.along_rotation = -coefficient * n * pin_radius * turn / s;
-            }
-            out.load.normal_load = n;
-            out.load.slip = s;
-            out.load.coefficient = coefficient;
-            out.load.torque = out.along_rotation.abs();
-            out.load.force = out.along_translation.abs();
+            let (torque, force) = if s > SLIP_EPS {
+                (
+                    -coefficient * n * pin_radius * turn / s,
+                    -coefficient * n * slide / s,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            (n, s, coefficient, torque, force, DVec3::ZERO)
         }
         JointKind::Spherical => {
             // The ball rubs at its radius against the resultant force; the
             // slip has no single coordinate, so the couple follows the
             // relative angular velocity (or the relative rotation from the
             // stiction anchor).
-            let n = pin_radius * gated(force.length()) + preload;
+            let n = pin_radius * gated(r.total) + preload;
             let slip = match creep {
                 None => {
                     let slot = |m: MarkerId| problem.slot_of[&sys.markers[&m].body];
@@ -327,22 +351,35 @@ fn evaluate(
                     let was = relative_rotation(problem, anchor, j.marker1, j.marker2);
                     let now = relative_rotation(problem, params, j.marker1, j.marker2);
                     let (axis, angle) = (was.conjugate() * now).to_axis_angle();
-                    marker_rotation(problem, params, j.marker1) * (axis * angle * scale)
+                    problem.marker_rotation(params, j.marker1) * (axis * angle * scale)
                 }
             };
             let s = slip.length();
             let coefficient = mu(s);
-            if s > SLIP_EPS {
-                out.couple = -coefficient * n * slip / s;
-            }
-            out.load.normal_load = n;
-            out.load.slip = s;
-            out.load.coefficient = coefficient;
-            out.load.torque = out.couple.length();
+            let couple = if s > SLIP_EPS {
+                -coefficient * n * slip / s
+            } else {
+                DVec3::ZERO
+            };
+            (n, s, coefficient, 0.0, 0.0, couple)
         }
         _ => return None,
-    }
-    Some(out)
+    };
+    Some(Friction {
+        load: FrictionLoad {
+            force_element: *id,
+            joint: *joint,
+            normal_load: n,
+            slip,
+            coefficient,
+            // At most one of the two resists rotation, per kind.
+            torque: along_rotation.abs() + couple.length(),
+            force: along_translation.abs(),
+        },
+        along_rotation,
+        along_translation,
+        couple,
+    })
 }
 
 /// The sign of the slip, and `0` at an exactly zero slip — where Coulomb
@@ -357,52 +394,39 @@ fn direction(slip: f64) -> f64 {
     }
 }
 
-/// The multipliers of `loads` when they cover the constraint rows, else
-/// all zeros (no reaction known yet — the friction load is then the
-/// preload alone).
-fn multipliers<'a>(loads: Loads<'a>, problem: &Problem, zeros: &'a mut Vec<f64>) -> &'a [f64] {
-    if loads.lambda.len() == problem.rows.len() {
-        loads.lambda
-    } else {
-        *zeros = vec![0.0; problem.rows.len()];
-        zeros
-    }
-}
-
-/// Add every friction element's load to the per-slot applied loads `q`
-/// (force, torque about the body origin).
-pub(crate) fn friction_forces(
+/// Add one friction element's load to the per-slot applied loads `q`
+/// (force, torque about the body origin): the generalized load rides the
+/// joint coordinate's gradient, and a spherical joint's couple acts
+/// directly between the two bodies.
+pub(crate) fn apply(
     problem: &Problem,
     params: &[f64],
     vel: &[Twist],
     loads: Loads,
+    element: &ForceElement,
     q: &mut [Twist],
 ) {
-    let mut zeros = Vec::new();
-    let lambda = multipliers(loads, problem, &mut zeros);
-    for element in problem.sys.forces.values() {
-        let Some(f) = evaluate(problem, params, vel, lambda, loads.anchor, element) else {
+    let Some(f) = evaluate(problem, params, vel, loads, element) else {
+        return;
+    };
+    let joint = f.load.joint;
+    for (slot, load) in [
+        (DriverSlot::Rotation, f.along_rotation),
+        (DriverSlot::Translation, f.along_translation),
+    ] {
+        if load == 0.0 {
             continue;
-        };
-        let joint = f.load.joint;
-        for (slot, load) in [
-            (DriverSlot::Rotation, f.along_rotation),
-            (DriverSlot::Translation, f.along_translation),
-        ] {
-            if load == 0.0 {
-                continue;
-            }
-            for (s, grad) in coordinate_gradient(problem, params, joint, slot) {
-                q[s].linear += load * grad.linear;
-                q[s].angular += load * grad.angular;
-            }
         }
-        if f.couple != DVec3::ZERO {
-            let j = &problem.sys.joints[&joint];
-            let slot = |m: MarkerId| problem.slot_of[&problem.sys.markers[&m].body];
-            q[slot(j.marker2)].angular += f.couple;
-            q[slot(j.marker1)].angular -= f.couple;
+        for (s, grad) in coordinate_gradient(problem, params, joint, slot) {
+            q[s].linear += load * grad.linear;
+            q[s].angular += load * grad.angular;
         }
+    }
+    if f.couple != DVec3::ZERO {
+        let j = &problem.sys.joints[&joint];
+        let slot = |m: MarkerId| problem.slot_of[&problem.sys.markers[&m].body];
+        q[slot(j.marker2)].angular += f.couple;
+        q[slot(j.marker1)].angular -= f.couple;
     }
 }
 
@@ -413,43 +437,62 @@ pub(crate) fn friction_report(
     vel: &[Twist],
     loads: Loads,
 ) -> Vec<FrictionLoad> {
-    let mut zeros = Vec::new();
-    let lambda = multipliers(loads, problem, &mut zeros);
     problem
         .sys
         .forces
         .values()
-        .filter_map(|e| evaluate(problem, params, vel, lambda, loads.anchor, e).map(|f| f.load))
+        .filter_map(|e| evaluate(problem, params, vel, loads, e).map(|f| f.load))
         .collect()
+}
+
+/// The constant friction load (`μ_d · preload`) and the joint coordinate
+/// it resists, for an element whose friction does not depend on the
+/// reaction — what MuJoCo's `frictionloss` can express. `None` for
+/// anything load-dependent. With a zero pin radius a cylindrical joint's
+/// turning rubs nothing, so only its sliding carries the loss.
+pub(crate) fn constant_loss(element: &ForceElement, kind: JointKind) -> Option<(DriverSlot, f64)> {
+    let ForceElement::JointFriction {
+        mu_dynamic,
+        preload,
+        ..
+    } = element
+    else {
+        return None;
+    };
+    if element.reads_reactions() {
+        return None;
+    }
+    let slot = match kind {
+        JointKind::Prismatic | JointKind::Cylindrical => DriverSlot::Translation,
+        _ => DriverSlot::Rotation,
+    };
+    Some((slot, mu_dynamic * preload))
 }
 
 /// The multiplier indices friction reads: the constraint rows of every
 /// joint a load-dependent friction element rubs. `∂Q/∂λ` is zero outside
 /// them, so the iteration matrix's `λ` block needs these columns only.
 pub(crate) fn read_rows(problem: &Problem) -> Vec<usize> {
-    let mut rows = Vec::new();
-    for element in problem.sys.forces.values() {
-        if !element.reads_reactions() {
-            continue;
-        }
-        let Some(joint) = element.friction_joint() else {
-            continue;
-        };
-        if problem.sys.joints[&joint].suppressed {
-            continue;
-        }
-        rows.extend(
-            problem
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.owner == EquationOwner::Joint(joint))
-                .map(|(k, _)| k),
-        );
+    let rubbing: BTreeSet<JointId> = problem
+        .sys
+        .forces
+        .values()
+        .filter(|e| e.reads_reactions())
+        .filter_map(|e| e.friction_joint())
+        .filter(|j| !problem.sys.joints[j].suppressed)
+        .collect();
+    if rubbing.is_empty() {
+        return Vec::new();
     }
-    rows.sort_unstable();
-    rows.dedup();
-    rows
+    // One pass over the rows, so the result is ascending and unique by
+    // construction — it becomes the `LambdaBlock`'s column order.
+    problem
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r.owner, EquationOwner::Joint(j) if rubbing.contains(&j)))
+        .map(|(k, _)| k)
+        .collect()
 }
 
 #[cfg(test)]

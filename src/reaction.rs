@@ -114,10 +114,8 @@ fn wrench(
         let origin = state.body_pose(marker.body).expect("checked state").0;
         (problem.slot_of[&marker.body], origin)
     };
-    let (slot_i, origin_i) = side(owner.i);
-    let (slot_j, origin_j) = side(owner.j);
     let p_i = marker_point(sys, state, owner.i);
-    let load = |slot: usize| -> Option<(DVec3, DVec3)> {
+    reported_wrench(p_i, side(owner.i), side(owner.j), |slot| {
         let base = problem.col_of[slot]?;
         let (mut f, mut t) = (DVec3::ZERO, DVec3::ZERO);
         for &k in &owner.rows {
@@ -126,11 +124,24 @@ fn wrench(
             t -= mu[k] * DVec3::new(row[base + 3], row[base + 4], row[base + 5]);
         }
         Some((f, t))
-    };
+    })
+}
+
+/// The reported reaction convention, in one place: the force on marker I's
+/// body and the torque about marker I's origin `p_i`, world frame. `load`
+/// gives the wrench the rows put on a body slot about that body's own
+/// origin (`None`: grounded); `i` and `j` are each side's `(slot, origin)`.
+/// When I's body is grounded, J's load is reported equal and opposite
+/// (Newton's third law: the moments about `p_i` cancel).
+pub(crate) fn reported_wrench(
+    p_i: DVec3,
+    (slot_i, origin_i): (usize, DVec3),
+    (slot_j, origin_j): (usize, DVec3),
+    mut load: impl FnMut(usize) -> Option<(DVec3, DVec3)>,
+) -> (DVec3, DVec3) {
     if let Some((f, t)) = load(slot_i) {
         (f, t - (p_i - origin_i).cross(f))
     } else if let Some((f, t)) = load(slot_j) {
-        // Newton's third law: equal and opposite, moments about p_i cancel.
         let t_at_pi = t - (p_i - origin_j).cross(f);
         (-f, -t_at_pi)
     } else {

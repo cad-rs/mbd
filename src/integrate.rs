@@ -57,7 +57,7 @@
 //! acceleration level. The integrator's own state is never modified by the
 //! projection.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dynamics::{
     applied_forces, dynamic_ic, flatten, inertias, output_frame, slot_twists, DynamicFrame,
@@ -385,25 +385,27 @@ impl Step<'_, '_> {
     /// The iteration matrix at `(x, λ)`: `[∂r/∂q̈ ∂r/∂λ; J 0]`. `∂r/∂q̈` by
     /// forward differences, one residual evaluation per colour group and
     /// direction ([`Coloring`]); `∂r/∂λ = Jᵀ − ∂Q/∂λ`, whose friction part
-    /// rides along as a low-rank correction of the factored matrix
-    /// ([`LambdaBlock`]).
+    /// rides along as a low-rank correction of the sparse factorization
+    /// ([`LambdaBlock`]) or goes straight into the dense one.
     fn matrix(&self, x: &[f64], lambda: &[f64], base: &Eval) -> Result<Factor, MbdError> {
         let n = x.len();
         let a = self.fd_triplets(x, lambda, base)?;
         let correction = self.lambda_triplets(base, lambda)?;
         // Sparse LDLᵀ of the symmetric part (a modified-Newton matrix may be
-        // approximate); the dense QR when it declines.
-        let inner = match SaddleFactor::new(n, &a, &base.j) {
-            Some(f) => Inner::Sparse(f),
-            None => {
-                let rows = dense_saddle(n, &a, &base.j);
-                Inner::Dense(RowFactor::new(&rows, rows.len()))
+        // approximate); the dense QR, which needs no symmetry, when it
+        // declines.
+        Ok(match SaddleFactor::new(n, &a, &base.j) {
+            Some(f) => {
+                let lambda_block = LambdaBlock::new(&f, n, base.j.len(), &correction).map(Box::new);
+                Factor::Sparse(f, lambda_block)
             }
-        };
-        let lambda_block = LambdaBlock::new(&inner, n, base.j.len(), &correction);
-        Ok(Factor {
-            inner,
-            lambda_block,
+            None => {
+                let mut rows = dense_saddle(n, &a, &base.j);
+                for &(r, k, v) in &correction {
+                    rows[r][n + k] += v;
+                }
+                Factor::Dense(RowFactor::new(&rows, rows.len()))
+            }
         })
     }
 
@@ -481,35 +483,23 @@ impl Step<'_, '_> {
 /// on `h`, only the (small) stiffness and damping terms do, so it stays a
 /// good modified-Newton matrix across step-size changes; slow convergence
 /// or a failed step rebuilds it.
-struct Factor {
-    inner: Inner,
-    /// The friction part of the `λ` block, if any ([`LambdaBlock`]).
-    lambda_block: Option<LambdaBlock>,
-}
-
-/// The factored symmetric matrix `[∂r/∂q̈ Jᵀ; J 0]`.
-enum Inner {
-    Sparse(SaddleFactor),
+enum Factor {
+    /// The sparse LDLᵀ of the symmetric `[∂r/∂q̈ Jᵀ; J 0]`, with the friction
+    /// part of the `λ` block, if any, on top ([`LambdaBlock`]).
+    Sparse(SaddleFactor, Option<Box<LambdaBlock>>),
+    /// The dense QR of the whole matrix, friction included.
     Dense(RowFactor),
 }
 
-impl Inner {
-    fn solve(&self, rhs: &[f64]) -> Vec<f64> {
-        match self {
-            Inner::Sparse(f) => f.solve_approx(rhs),
-            Inner::Dense(f) => f.solve(rhs).0,
-        }
-    }
-}
-
 /// The `−∂Q/∂λ` columns of load-dependent joint friction, as a low-rank
-/// update of the factored matrix: `K_true = K + B·Cᵀ` with `B` the
+/// update of the symmetric factorization: `K_true = K + B·Cᵀ` with `B` the
 /// correction columns (non-zero in the dynamic rows only) and `Cᵀ` picking
-/// the multiplier each column belongs to, so Woodbury's identity gives the
-/// exact solve from the symmetric factorization —
-/// `K_true⁻¹ = K⁻¹ − K⁻¹B·(I + CᵀK⁻¹B)⁻¹·CᵀK⁻¹`. The rank is the number of
-/// constraint rows of the rubbing joints (five per revolute), so the extra
-/// work is a handful of triangular solves and a tiny dense factorization.
+/// the multiplier each column belongs to, so Woodbury's identity
+/// `K_true⁻¹ = K⁻¹ − K⁻¹B·(I + CᵀK⁻¹B)⁻¹·CᵀK⁻¹` solves the non-symmetric
+/// matrix as accurately as the factorization solves `K`. The rank is the
+/// number of constraint rows of the rubbing joints (five per revolute), so
+/// the extra work is a handful of triangular solves and a tiny dense
+/// factorization.
 struct LambdaBlock {
     /// Per correction column: the row `Cᵀ` reads (`n + k`) and `K⁻¹·B_k`.
     columns: Vec<(usize, Vec<f64>)>,
@@ -519,28 +509,23 @@ struct LambdaBlock {
 
 impl LambdaBlock {
     /// From the `(dynamic row, multiplier, value)` entries of `−∂Q/∂λ`.
-    fn new(inner: &Inner, n: usize, m: usize, entries: &[(usize, usize, f64)]) -> Option<Self> {
+    fn new(k: &SaddleFactor, n: usize, m: usize, entries: &[(usize, usize, f64)]) -> Option<Self> {
         if entries.is_empty() {
             return None;
         }
-        let mut keys: Vec<usize> = entries.iter().map(|&(_, k, _)| k).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let columns: Vec<(usize, Vec<f64>)> = keys
-            .iter()
-            .map(|&k| {
-                let mut b = vec![0.0; n + m];
-                for &(r, _, v) in entries.iter().filter(|e| e.1 == k) {
-                    b[r] += v;
-                }
-                (n + k, inner.solve(&b))
-            })
+        let mut b: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+        for &(r, key, v) in entries {
+            b.entry(key).or_insert_with(|| vec![0.0; n + m])[r] += v;
+        }
+        let columns: Vec<(usize, Vec<f64>)> = b
+            .into_iter()
+            .map(|(key, b)| (n + key, k.solve_approx(&b)))
             .collect();
-        let q = keys.len();
+        let q = columns.len();
         let small: Vec<Vec<f64>> = (0..q)
             .map(|i| {
                 (0..q)
-                    .map(|j| columns[j].1[n + keys[i]] + f64::from(i == j))
+                    .map(|j| columns[j].1[columns[i].0] + f64::from(i == j))
                     .collect()
             })
             .collect();
@@ -553,8 +538,12 @@ impl LambdaBlock {
 
 impl Factor {
     fn solve(&self, rhs: &[f64]) -> Vec<f64> {
-        let mut x = self.inner.solve(rhs);
-        let Some(block) = &self.lambda_block else {
+        let (k, block) = match self {
+            Factor::Dense(f) => return f.solve(rhs).0,
+            Factor::Sparse(k, block) => (k, block),
+        };
+        let mut x = k.solve_approx(rhs);
+        let Some(block) = block else {
             return x;
         };
         let c: Vec<f64> = block.columns.iter().map(|&(row, _)| x[row]).collect();
@@ -887,6 +876,29 @@ mod tests {
     use crate::joint::{Joint, JointId, JointKind};
     use glam::{DMat3, DQuat, DVec3};
 
+    /// What a first step out of `sys`'s dynamic initial condition needs:
+    /// the problem at its end (1 ms), the start point and the colouring.
+    fn first_step(sys: &System) -> (Problem<'_>, Point, Coloring) {
+        let first = dynamic_ic(sys, 0.0).unwrap();
+        let problem = Problem::new(sys, 0.0, &first.state.angles);
+        let coloring = Coloring::new(&problem);
+        let point = Point::initial(&problem, &first);
+        (Problem::new(sys, 1e-3, &first.state.angles), point, coloring)
+    }
+
+    /// That step, with the default HHT coefficients.
+    fn hht_step<'s, 'a>((next, from, coloring): &'s (Problem<'a>, Point, Coloring)) -> Step<'s, 'a> {
+        Step {
+            problem: next,
+            from,
+            coloring,
+            h: 1e-3,
+            alpha: -0.3,
+            beta: 1.69 / 4.0,
+            gamma: 0.8,
+        }
+    }
+
     /// A six-link chain with cross-coupling force elements (a line spring
     /// between links 2 and 5, a torque on link 6 measuring joint 1's rate,
     /// a joint spring): the coloured forward-difference rows equal the
@@ -975,21 +987,9 @@ mod tests {
             preload: 0.0,
         })
         .unwrap();
-        let first = dynamic_ic(&sys, 0.0).unwrap();
-        let problem = Problem::new(&sys, 0.0, &first.state.angles);
-        let coloring = Coloring::new(&problem);
-        let point = Point::initial(&problem, &first);
-        let (a, lambda) = (point.acc.clone(), point.lambda.clone());
-        let next = Problem::new(&sys, 1e-3, &first.state.angles);
-        let step = Step {
-            problem: &next,
-            from: &point,
-            coloring: &coloring,
-            h: 1e-3,
-            alpha: -0.3,
-            beta: 1.69 / 4.0,
-            gamma: 0.8,
-        };
+        let fixture = first_step(&sys);
+        let step = hht_step(&fixture);
+        let (a, lambda) = (step.from.acc.clone(), step.from.lambda.clone());
         let base = step.eval(&a, &lambda).unwrap();
         let n = a.len();
         let mut coloured = vec![vec![0.0; n]; n];
@@ -1010,9 +1010,9 @@ mod tests {
         }
         assert_eq!(coloured, full);
         assert!(
-            coloring.groups.len() < 6,
+            step.coloring.groups.len() < 6,
             "{} colours for 6 links",
-            coloring.groups.len()
+            step.coloring.groups.len()
         );
     }
 
@@ -1077,29 +1077,20 @@ mod tests {
         })
         .unwrap();
 
-        let first = dynamic_ic(&sys, 0.0).unwrap();
-        let problem = Problem::new(&sys, 0.0, &first.state.angles);
-        let coloring = Coloring::new(&problem);
+        let fixture = first_step(&sys);
+        let step = hht_step(&fixture);
         assert!(
-            !coloring.lambda_columns.is_empty(),
+            !step.coloring.lambda_columns.is_empty(),
             "the friction must claim its multiplier columns"
         );
-        let point = Point::initial(&problem, &first);
-        let (a, lambda) = (point.acc.clone(), point.lambda.clone());
-        let next = Problem::new(&sys, 1e-3, &first.state.angles);
-        let step = Step {
-            problem: &next,
-            from: &point,
-            coloring: &coloring,
-            h: 1e-3,
-            alpha: -0.3,
-            beta: 1.69 / 4.0,
-            gamma: 0.8,
-        };
+        let (a, lambda) = (step.from.acc.clone(), step.from.lambda.clone());
         let base = step.eval(&a, &lambda).unwrap();
         let (n, m) = (a.len(), base.j.len());
         let factor = step.matrix(&a, &lambda, &base).unwrap();
-        assert!(factor.lambda_block.is_some(), "no correction was built");
+        assert!(
+            matches!(factor, Factor::Sparse(_, Some(_))),
+            "no correction was built"
+        );
 
         // The matrix the solve must invert: `[∂r/∂q̈ Jᵀ − ∂Q/∂λ; J 0]`,
         // with `∂r/∂q̈` symmetrized as the sparse path has always taken it

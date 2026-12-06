@@ -46,18 +46,14 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
 use crate::body::MarkerId;
+use crate::dynamics::point_force;
 use crate::error::{codes, MbdError};
 use crate::force::{ForceElement, ForceId};
-use crate::friction::stribeck;
+use crate::friction::{check_curve, smooth_step, stribeck, SLIP_EPS};
 use crate::kinematics::{read_pose, Problem, Twist};
-use crate::system::System;
 
 /// Below this distance two swept shapes have no line of action.
 const CENTER_EPS: f64 = 1.0e-12;
-
-/// Below this slip the tangential direction is taken as zero (the
-/// coefficient is zero there anyway).
-const SLIP_EPS: f64 = 1.0e-300;
 
 /// A contact primitive, placed by a marker.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -116,15 +112,25 @@ impl ContactGeometry {
             .ok_or("contact geometry needs finite positive dimensions")
     }
 
-    /// How many contact points this geometry contributes against a plane.
-    fn points_against_plane(&self) -> usize {
+    /// The shape the solver sees it as ([`Placed`]).
+    fn class(&self) -> Class {
         match self {
-            ContactGeometry::Point { .. } | ContactGeometry::Sphere { .. } => 1,
-            ContactGeometry::Capsule { .. } => 2,
-            ContactGeometry::Box { .. } => 8,
-            ContactGeometry::Plane { .. } => 0,
+            ContactGeometry::Point { .. }
+            | ContactGeometry::Sphere { .. }
+            | ContactGeometry::Capsule { .. } => Class::Swept,
+            ContactGeometry::Box { .. } => Class::Corners,
+            ContactGeometry::Plane { .. } => Class::Plane,
         }
     }
+}
+
+/// The three shapes of [`Placed`], before placement: what decides whether
+/// a pair has a contact model.
+#[derive(Clone, Copy)]
+enum Class {
+    Swept,
+    Plane,
+    Corners,
 }
 
 /// The normal force law of a contact (Adams `IMPACT`).
@@ -209,24 +215,12 @@ pub struct ContactFriction {
 
 impl ContactFriction {
     fn check(&self) -> Result<(), &'static str> {
-        if ![
+        check_curve(
             self.mu_static,
             self.mu_dynamic,
             self.stiction_velocity,
             self.friction_velocity,
-        ]
-        .iter()
-        .all(|v| v.is_finite())
-        {
-            return Err("non-finite contact friction parameters");
-        }
-        if self.mu_dynamic < 0.0 || self.mu_static < self.mu_dynamic {
-            return Err("contact friction needs mu_static ≥ mu_dynamic ≥ 0");
-        }
-        if self.stiction_velocity <= 0.0 || self.friction_velocity < self.stiction_velocity {
-            return Err("contact friction needs 0 < stiction_velocity ≤ friction_velocity");
-        }
-        Ok(())
+        )
     }
 
     fn coefficient(&self, slip: f64) -> f64 {
@@ -263,24 +257,6 @@ pub struct ContactLoad {
     pub slip: f64,
     /// Friction force on the first geometry (N, world).
     pub friction_force: DVec3,
-}
-
-/// Whether the system has any contact element (the fast path skips it).
-pub(crate) fn has_contact(sys: &System) -> bool {
-    sys.forces
-        .values()
-        .any(|f| matches!(f, ForceElement::Contact { .. }))
-}
-
-/// The smooth `STEP` ramp on `[0, 1]`.
-fn smooth_step(x: f64) -> f64 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    if x >= 1.0 {
-        return 1.0;
-    }
-    x * x * (3.0 - 2.0 * x)
 }
 
 /// A geometry placed in the world: the solver's two shapes.
@@ -403,41 +379,34 @@ fn closest_parameters(p1: DVec3, q1: DVec3, p2: DVec3, q2: DVec3) -> (f64, f64) 
 }
 
 /// Two swept segments: the closest pair of points, their penetration and
-/// the normal from the second toward the first.
+/// the normal from the second toward the first; `None` when their axes
+/// meet (no normal).
 fn swept_swept(
     (a1, b1, r1): (DVec3, DVec3, f64),
     (a2, b2, r2): (DVec3, DVec3, f64),
-    what: &str,
-) -> Result<Candidate, MbdError> {
+) -> Option<Candidate> {
     let (s, t) = closest_parameters(a1, b1, a2, b2);
     let c1 = a1 + s * (b1 - a1);
     let c2 = a2 + t * (b2 - a2);
     let d = c1 - c2;
     let distance = d.length();
     if distance <= CENTER_EPS {
-        return Err(MbdError::new(
-            codes::DEGENERATE_FORCE,
-            format!("{what}: the two geometries' axes meet, so the contact normal is undefined"),
-            "separate the geometries, or lower the stiffness so they cannot pass through each other",
-        ));
+        return None;
     }
     let normal = d / distance;
     let depth = r1 + r2 - distance;
     // The middle of the overlap: between the two surface points.
     let point = 0.5 * ((c1 - normal * r1) + (c2 + normal * r2));
-    Ok(Candidate {
+    Some(Candidate {
         point,
         normal,
         depth,
     })
 }
 
-/// Every candidate point of one contact element, in a stable order.
-fn candidates(
-    first: &Placed,
-    second: &Placed,
-    what: &str,
-) -> Result<Vec<Candidate>, MbdError> {
+/// Every candidate point of one contact element, in a stable order;
+/// `None` when two swept shapes' axes meet.
+fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
     let flip = |mut c: Vec<Candidate>| {
         for candidate in &mut c {
             candidate.normal = -candidate.normal;
@@ -450,16 +419,17 @@ fn candidates(
             if *a != *b {
                 out.push(sphere_plane(*b, *radius, *p, *n));
             }
-            Ok(out)
+            Some(out)
         }
-        (Placed::Plane { .. }, Placed::Swept { .. }) => {
-            Ok(flip(candidates(second, first, what)?))
+        (Placed::Corners(corners), Placed::Plane { p, n }) => Some(
+            corners
+                .iter()
+                .map(|c| sphere_plane(*c, 0.0, *p, *n))
+                .collect(),
+        ),
+        (Placed::Plane { .. }, Placed::Swept { .. } | Placed::Corners(_)) => {
+            candidates(second, first).map(flip)
         }
-        (Placed::Corners(corners), Placed::Plane { p, n }) => Ok(corners
-            .iter()
-            .map(|c| sphere_plane(*c, 0.0, *p, *n))
-            .collect()),
-        (Placed::Plane { .. }, Placed::Corners(_)) => Ok(flip(candidates(second, first, what)?)),
         (
             Placed::Swept {
                 a: a1,
@@ -471,44 +441,29 @@ fn candidates(
                 b: b2,
                 radius: r2,
             },
-        ) => Ok(vec![swept_swept(
-            (*a1, *b1, *r1),
-            (*a2, *b2, *r2),
-            what,
-        )?]),
+        ) => Some(vec![swept_swept((*a1, *b1, *r1), (*a2, *b2, *r2))?]),
         _ => unreachable!("validation admits only the supported pairs"),
     }
 }
 
 /// Whether this pair of geometries has a contact model; `Err` names what
-/// is missing (the validation gate reports it).
+/// is missing (the validation gate reports it). The pairs admitted here
+/// are the ones [`candidates`] resolves.
 pub(crate) fn supported(
     first: &ContactGeometry,
     second: &ContactGeometry,
 ) -> Result<(), &'static str> {
-    use ContactGeometry as G;
-    let swept = |g: &ContactGeometry| {
-        matches!(g, G::Point { .. } | G::Sphere { .. } | G::Capsule { .. })
-    };
-    let plane = |g: &ContactGeometry| matches!(g, G::Plane { .. });
-    let corners = |g: &ContactGeometry| matches!(g, G::Box { .. });
-    if swept(first) && swept(second) {
-        return Ok(());
+    use Class::*;
+    match (first.class(), second.class()) {
+        (Swept, Swept) | (Swept | Corners, Plane) | (Plane, Swept | Corners) => Ok(()),
+        _ => Err("the modelled pairs are point/sphere/capsule against each other, and point/sphere/capsule/box against a plane"),
     }
-    if (swept(first) || corners(first)) && plane(second) {
-        return Ok(());
-    }
-    if plane(first) && (swept(second) || corners(second)) {
-        return Ok(());
-    }
-    Err("the modelled pairs are point/sphere/capsule against each other, and point/sphere/capsule/box against a plane")
 }
 
 /// The velocity of the world point `at` on the body of `marker`.
 fn point_velocity(problem: &Problem, params: &[f64], vel: &[Twist], marker: MarkerId, at: DVec3) -> DVec3 {
     let slot = problem.slot_of[&problem.sys.markers[&marker].body];
-    let origin = read_pose(params, slot).0;
-    vel[slot].linear + vel[slot].angular.cross(at - origin)
+    vel[slot].point_velocity(at - read_pose(params, slot).0)
 }
 
 /// One contact element's loads at an instant (the candidate points in
@@ -530,16 +485,22 @@ fn evaluate(
     else {
         return Ok(Vec::new());
     };
-    let what = format!("contact {} ({name})", id.0);
     let placed = (
         place(problem, params, vel, first),
         place(problem, params, vel, second),
     );
+    let Some(candidates) = candidates(&placed.0, &placed.1) else {
+        return Err(MbdError::new(
+            codes::DEGENERATE_FORCE,
+            format!(
+                "contact {} ({name}): the two geometries' axes meet, so the contact normal is undefined",
+                id.0
+            ),
+            "separate the geometries, or lower the stiffness so they cannot pass through each other",
+        ));
+    };
     let mut out = Vec::new();
-    for (index, candidate) in candidates(&placed.0, &placed.1, &what)?
-        .into_iter()
-        .enumerate()
-    {
+    for (index, candidate) in candidates.into_iter().enumerate() {
         let relative = point_velocity(problem, params, vel, first.marker(), candidate.point)
             - point_velocity(problem, params, vel, second.marker(), candidate.point);
         // Closing: the first geometry moving against the normal.
@@ -568,32 +529,27 @@ fn evaluate(
     Ok(out)
 }
 
-/// Add every contact's loads to the per-slot applied loads `q` (force,
-/// torque about the body origin): the normal force and the friction act on
-/// the first geometry's body at the contact point, and the equal and
-/// opposite load on the second's at the same point.
-pub(crate) fn contact_forces(
+/// Add one contact element's loads to the per-slot applied loads `q`
+/// (force, torque about the body origin): the normal force and the
+/// friction act on the first geometry's body at the contact point, and the
+/// equal and opposite load on the second's at the same point.
+pub(crate) fn apply(
     problem: &Problem,
     params: &[f64],
     vel: &[Twist],
+    element: &ForceElement,
     q: &mut [Twist],
 ) -> Result<(), MbdError> {
-    for element in problem.sys.forces.values() {
-        let ForceElement::Contact { first, second, .. } = element else {
+    let ForceElement::Contact { first, second, .. } = element else {
+        return Ok(());
+    };
+    for load in evaluate(problem, params, vel, element)? {
+        let force = load.normal_force * load.normal + load.friction_force;
+        if force == DVec3::ZERO {
             continue;
-        };
-        for load in evaluate(problem, params, vel, element)? {
-            let force = load.normal_force * load.normal + load.friction_force;
-            if force == DVec3::ZERO {
-                continue;
-            }
-            for (marker, f) in [(first.marker(), force), (second.marker(), -force)] {
-                let slot = problem.slot_of[&problem.sys.markers[&marker].body];
-                let origin = read_pose(params, slot).0;
-                q[slot].linear += f;
-                q[slot].angular += (load.point - origin).cross(f);
-            }
         }
+        point_force(problem, params, q, first.marker(), load.point, force);
+        point_force(problem, params, q, second.marker(), load.point, -force);
     }
     Ok(())
 }
@@ -611,22 +567,21 @@ pub(crate) fn contact_report(
     Ok(out)
 }
 
-/// The elastic energy stored in every contact at a pose (the penalty's
+/// The elastic energy one contact element stores at a pose (the penalty's
 /// `k·d^(e+1)/(e+1)`; the damping and friction are not potentials — their
 /// work is audited through [`crate::power`]).
-pub(crate) fn contact_energy(
+pub(crate) fn element_energy(
     problem: &Problem,
     params: &[f64],
     vel: &[Twist],
+    element: &ForceElement,
 ) -> Result<f64, MbdError> {
+    let ForceElement::Contact { impact, .. } = element else {
+        return Ok(0.0);
+    };
     let mut total = 0.0;
-    for element in problem.sys.forces.values() {
-        let ForceElement::Contact { impact, .. } = element else {
-            continue;
-        };
-        for load in evaluate(problem, params, vel, element)? {
-            total += impact.energy(load.depth);
-        }
+    for load in evaluate(problem, params, vel, element)? {
+        total += impact.energy(load.depth);
     }
     Ok(total)
 }
@@ -645,17 +600,6 @@ pub(crate) fn check(
         f.check()?;
     }
     Ok(())
-}
-
-/// How many contact points an element reports (for documentation and
-/// tests: the report's length is fixed by the geometry pair).
-pub fn contact_points(first: &ContactGeometry, second: &ContactGeometry) -> usize {
-    match (first, second) {
-        (ContactGeometry::Plane { .. }, other) | (other, ContactGeometry::Plane { .. }) => {
-            other.points_against_plane()
-        }
-        _ => 1,
-    }
 }
 
 #[cfg(test)]

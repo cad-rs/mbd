@@ -279,7 +279,8 @@ Adams-style load-dependent friction on the four sliding pairs
   friction transition velocity, constant beyond).
 - **`Q` now depends on `λ`**: the integrator's iteration matrix carries
   the `∂r/∂λ` block (forward differences over the rubbing joints' rows,
-  applied as an exact low-rank correction of the symmetric factorization),
+  applied as a low-rank correction of the sparse symmetric factorization;
+  the dense fallback factors the non-symmetric matrix directly),
   and the instantaneous solves iterate to the fixed point of `λ`. Measured
   on a rubbing pendulum: 4.4 Newton iterations per step against 2.99
   frictionless, and 12 matrix rebuilds against 49 without the block.

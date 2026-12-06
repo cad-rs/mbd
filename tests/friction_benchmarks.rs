@@ -533,7 +533,7 @@ fn friction_validation_names_its_codes() {
     twice.add_force(constant_friction(11, 1, 0.1, 1.0)).unwrap();
     assert_eq!(
         dynamic_ic(&twice, 0.0).unwrap_err().code,
-        codes::FRICTION_UNSUPPORTED
+        codes::DUPLICATE_FRICTION
     );
     // A kind with no friction model.
     let mut planar = System::new("planar");

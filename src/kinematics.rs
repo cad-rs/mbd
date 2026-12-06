@@ -42,6 +42,7 @@ use crate::jet::{BodyMotion, FrameJet, Jet};
 use crate::driver::DriverSlot;
 use crate::joint::{joint_coordinate, joint_rows, JointId};
 use crate::linalg::{inf_norm, RowFactor};
+use crate::reaction::reported_wrench;
 use crate::sparse::{SaddleFactor, SparseRows, Triplets};
 use crate::system::System;
 use crate::coupler::{Coupler, CouplerId};
@@ -470,6 +471,12 @@ impl<'a> Problem<'a> {
         marker_frame(self.sys, &self.slot_of, params, motion, marker)
     }
 
+    /// A marker's world orientation at `params`.
+    pub(crate) fn marker_rotation(&self, params: &[f64], marker: MarkerId) -> DQuat {
+        let marker = &self.sys.markers[&marker];
+        read_pose(params, self.slot_of[&marker.body]).1 * marker.rotation
+    }
+
     fn raw(&self, params: &[f64], motion: &[Twist], joint: JointId, slot: DriverSlot) -> Jet {
         coordinate_jet(self.sys, &self.slot_of, params, motion, joint, slot)
     }
@@ -569,14 +576,16 @@ impl<'a> Problem<'a> {
             .take_while(|r| r.owner == owner)
             .count();
         let j = &self.sys.joints[&joint];
-        let slot_i = self.slot_of[&self.sys.markers[&j.marker1].body];
-        let slot_j = self.slot_of[&self.sys.markers[&j.marker2].body];
+        let side = |m: MarkerId| {
+            let slot = self.slot_of[&self.sys.markers[&m].body];
+            (slot, read_pose(params, slot).0)
+        };
         let rest = vec![Twist::default(); self.n_bodies()];
         let p_i = self.frame(params, &rest, j.marker1).p.v;
         let mut motion = rest.clone();
         let mut buf = Vec::with_capacity(6);
         // The wrench on one body at its own origin: `−Σ λ_k ∂Φ_k/∂(v, ω)`.
-        let mut load = |slot: usize| -> Option<(DVec3, DVec3)> {
+        let load = |slot: usize| -> Option<(DVec3, DVec3)> {
             self.col_of[slot]?;
             let mut w = [0.0; BODY_TWIST];
             for (dir, wd) in w.iter_mut().enumerate() {
@@ -592,17 +601,7 @@ impl<'a> Problem<'a> {
             motion[slot] = Twist::default();
             Some((DVec3::new(w[0], w[1], w[2]), DVec3::new(w[3], w[4], w[5])))
         };
-        if let Some((f, t)) = load(slot_i) {
-            let origin = read_pose(params, slot_i).0;
-            (f, t - (p_i - origin).cross(f))
-        } else if let Some((f, t)) = load(slot_j) {
-            // Newton's third law: equal and opposite about the same point.
-            let origin = read_pose(params, slot_j).0;
-            let t_at_pi = t - (p_i - origin).cross(f);
-            (-f, -t_at_pi)
-        } else {
-            (DVec3::ZERO, DVec3::ZERO)
-        }
+        reported_wrench(p_i, side(j.marker1), side(j.marker2), load)
     }
 
     /// The constraint residuals at the position level (drivers: measured

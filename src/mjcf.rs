@@ -33,6 +33,7 @@ use crate::body::{Body, BodyId};
 use crate::driver::DriverSlot;
 use crate::error::{codes, MbdError};
 use crate::force::ForceElement;
+use crate::friction::constant_loss;
 use crate::joint::{Joint, JointId, JointKind};
 use crate::kinematics::{position_ic, KinematicState};
 use crate::system::System;
@@ -47,6 +48,15 @@ fn unsupported(detail: impl Into<String>) -> MbdError {
         detail,
         "the MJCF export covers tree mechanisms (plus revolute/spherical loop closures) without drivers, couplers or general force elements",
     )
+}
+
+/// A force element the export has no MuJoCo counterpart for.
+fn no_counterpart(f: &ForceElement) -> MbdError {
+    unsupported(format!(
+        "force element {} ({}) has no MJCF counterpart in this export",
+        f.id().0,
+        f.name()
+    ))
 }
 
 fn v(x: DVec3) -> String {
@@ -331,33 +341,17 @@ pub fn write_mjcf(sys: &System) -> Result<String, MbdError> {
                 tendons.push((*id, *marker1, *marker2, *stiffness, *damping, *free_length))
             }
             // MuJoCo's `frictionloss` is a constant Coulomb loss on the
-            // joint's coordinate, so only load-independent friction (every
-            // arm zero: `μ_d·preload`) has a counterpart. Its own
-            // regularization is the solver's, not this crate's Stribeck
-            // curve, so the cross-check holds away from zero slip.
-            ForceElement::JointFriction {
-                joint,
-                mu_dynamic,
-                preload,
-                ..
-            } if !f.reads_reactions() && !tree.loops.contains(joint) => {
-                let loss = mu_dynamic * preload;
-                // The slip the constant friction acts on: with a zero pin
-                // radius a cylindrical joint's turning rubs nothing, so
-                // only its sliding carries the loss.
-                let slot = match sys.joints[joint].kind {
-                    JointKind::Prismatic | JointKind::Cylindrical => DriverSlot::Translation,
-                    _ => DriverSlot::Rotation,
+            // joint's coordinate, so only load-independent friction has a
+            // counterpart. Its own regularization is the solver's, not this
+            // crate's Stribeck curve, so the cross-check holds away from
+            // zero slip.
+            ForceElement::JointFriction { joint, .. } if !tree.loops.contains(joint) => {
+                let Some((slot, loss)) = constant_loss(f, sys.joints[joint].kind) else {
+                    return Err(no_counterpart(f));
                 };
                 friction_loss.insert((*joint, slot), loss);
             }
-            other => {
-                return Err(unsupported(format!(
-                    "force element {} ({}) has no MJCF counterpart in this export",
-                    other.id().0,
-                    other.name()
-                )))
-            }
+            other => return Err(no_counterpart(other)),
         }
     }
     for (id, (_, joint)) in &tree.parent {

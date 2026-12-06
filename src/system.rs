@@ -120,6 +120,7 @@ impl System {
                 }
             }
         }
+        let mut rubbing = BTreeSet::new();
         for force in self.forces.values() {
             for marker in force.markers() {
                 if !self.markers.contains_key(&marker) {
@@ -156,51 +157,44 @@ impl System {
                     ));
                 }
             }
-        }
-        for force in self.forces.values() {
-            let Some((first, second)) = force.contact_pair() else {
-                continue;
-            };
-            if let Err(why) = crate::contact::supported(first, second) {
-                return Err(MbdError::new(
-                    codes::CONTACT_UNSUPPORTED,
-                    format!(
-                        "contact {} ({}) pairs geometries with no contact model: {why}",
-                        force.id().0,
-                        force.name()
-                    ),
-                    "pair point/sphere/capsule geometries with each other, or point/sphere/capsule/box with a plane",
-                ));
+            if let Some((first, second)) = force.contact_pair() {
+                if let Err(why) = crate::contact::supported(first, second) {
+                    return Err(MbdError::new(
+                        codes::CONTACT_UNSUPPORTED,
+                        format!(
+                            "contact {} ({}) pairs geometries with no contact model: {why}",
+                            force.id().0,
+                            force.name()
+                        ),
+                        "pair point/sphere/capsule geometries with each other, or point/sphere/capsule/box with a plane",
+                    ));
+                }
             }
-        }
-        let mut rubbing = BTreeSet::new();
-        for force in self.forces.values() {
-            let Some(joint) = force.friction_joint() else {
-                continue;
-            };
-            let Some(j) = self.joints.get(&joint) else {
-                return Err(MbdError::new(
-                    codes::DANGLING_JOINT,
-                    format!("force element {} rubs missing joint {}", force.id().0, joint.0),
-                    "add the joint before giving it friction",
-                ));
-            };
-            if !j.kind.takes_friction() {
-                return Err(MbdError::new(
-                    codes::FRICTION_UNSUPPORTED,
-                    format!(
-                        "force element {} ({}) gives friction to {:?} joint {} ({})",
-                        force.id().0, force.name(), j.kind, j.id.0, j.name
-                    ),
-                    "friction is modelled on revolute, prismatic, cylindrical and spherical joints",
-                ));
-            }
-            if !rubbing.insert(joint) {
-                return Err(MbdError::new(
-                    codes::FRICTION_UNSUPPORTED,
-                    format!("joint {} ({}) carries two friction elements", j.id.0, j.name),
-                    "one friction element per joint; add the loads of the two into one",
-                ));
+            if let Some(joint) = force.friction_joint() {
+                let Some(j) = self.joints.get(&joint) else {
+                    return Err(MbdError::new(
+                        codes::DANGLING_JOINT,
+                        format!("force element {} rubs missing joint {}", force.id().0, joint.0),
+                        "add the joint before giving it friction",
+                    ));
+                };
+                if !j.kind.takes_friction() {
+                    return Err(MbdError::new(
+                        codes::FRICTION_UNSUPPORTED,
+                        format!(
+                            "force element {} ({}) gives friction to {:?} joint {} ({})",
+                            force.id().0, force.name(), j.kind, j.id.0, j.name
+                        ),
+                        "friction is modelled on revolute, prismatic, cylindrical and spherical joints",
+                    ));
+                }
+                if !rubbing.insert(joint) {
+                    return Err(MbdError::new(
+                        codes::DUPLICATE_FRICTION,
+                        format!("joint {} ({}) carries two friction elements", j.id.0, j.name),
+                        "one friction element per joint; add the loads of the two into one",
+                    ));
+                }
             }
         }
         let mut driven = BTreeSet::new();
