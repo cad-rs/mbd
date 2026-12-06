@@ -72,10 +72,6 @@ use crate::kinematics::{read_pose, Problem, Twist};
 /// Below this distance two swept shapes have no line of action.
 const CENTER_EPS: f64 = 1.0e-12;
 
-/// Iterations of the one-dimensional searches (golden section, bisection):
-/// enough to resolve a segment's parameter to rounding.
-const SEARCH_ITER: usize = 64;
-
 /// What counts as the same signed distance along a segment (relative to
 /// its length): the flat bottom of a segment parallel to a face.
 const FLAT_TOL: f64 = 1.0e-12;
@@ -502,51 +498,90 @@ fn box_distance(x: DVec3, center: DVec3, axes: &[DVec3; 3], half: DVec3) -> f64 
 }
 
 /// The parameter in `[0, 1]` of the point of segment `a`..`b` deepest in a
-/// box (smallest signed distance, a convex function of the parameter): a
-/// golden-section search, then the middle of the interval where the
-/// minimum is flat (a segment parallel to a face), so the answer is
-/// deterministic.
+/// box (smallest signed distance, a convex function of the parameter),
+/// exactly. In the box's axes the segment's coordinates are linear, and
+/// the signed distance is smooth between the parameters where a coordinate
+/// crosses zero or a face plane or two faces' slacks are equal: outside it
+/// is the root of a quadratic per piece, inside the largest of linear
+/// slacks. So its minimum lies at one of those parameters or at a piece's
+/// quadratic vertex — a few dozen evaluations. Of a flat minimum (a
+/// segment parallel to a face) the middle, so the answer is deterministic.
 fn deepest_on_segment(a: DVec3, b: DVec3, center: DVec3, axes: &[DVec3; 3], half: DVec3) -> f64 {
-    let f = |t: f64| box_distance(a + t * (b - a), center, axes, half);
-    let g = 0.5 * (5.0_f64.sqrt() - 1.0);
-    let (mut lo, mut hi) = (0.0, 1.0);
-    let (mut x1, mut x2) = (hi - g * (hi - lo), lo + g * (hi - lo));
-    let (mut f1, mut f2) = (f(x1), f(x2));
-    for _ in 0..SEARCH_ITER {
-        if f1 <= f2 {
-            (hi, x2, f2) = (x2, x1, f1);
-            x1 = hi - g * (hi - lo);
-            f1 = f(x1);
-        } else {
-            (lo, x1, f1) = (x1, x2, f2);
-            x2 = lo + g * (hi - lo);
-            f2 = f(x2);
+    let (pa, dir) = (a - center, b - a);
+    let p = [pa.dot(axes[0]), pa.dot(axes[1]), pa.dot(axes[2])];
+    let d = [dir.dot(axes[0]), dir.dot(axes[1]), dir.dot(axes[2])];
+    let h = [half.x, half.y, half.z];
+    let mut breaks = [0.0_f64; 24];
+    let mut nb = 0;
+    let push = |t: f64, list: &mut [f64; 24], n: &mut usize| {
+        if t > 0.0 && t < 1.0 {
+            list[*n] = t;
+            *n += 1;
         }
-    }
-    let mut t = 0.5 * (lo + hi);
-    for end in [0.0, 1.0] {
-        if f(end) < f(t) {
-            t = end;
-        }
-    }
-    // The flat bottom: where f stays within rounding of its minimum.
-    let floor = f(t) + FLAT_TOL * (1.0 + (b - a).length());
-    let flat = |x: f64| f(x) <= floor;
-    let edge = |mut inside: f64, mut outside: f64| {
-        if flat(outside) {
-            return outside;
-        }
-        for _ in 0..SEARCH_ITER {
-            let mid = 0.5 * (inside + outside);
-            if flat(mid) {
-                inside = mid;
-            } else {
-                outside = mid;
+    };
+    breaks[0] = 0.0;
+    breaks[1] = 1.0;
+    nb += 2;
+    for k in 0..3 {
+        if d[k] != 0.0 {
+            for target in [-h[k], 0.0, h[k]] {
+                push((target - p[k]) / d[k], &mut breaks, &mut nb);
             }
         }
-        inside
-    };
-    0.5 * (edge(t, 0.0) + edge(t, 1.0))
+    }
+    for i in 0..3 {
+        for j in i + 1..3 {
+            for si in [-1.0, 1.0] {
+                for sj in [-1.0, 1.0] {
+                    // si·l_i − h_i = sj·l_j − h_j
+                    let den = si * d[i] - sj * d[j];
+                    if den != 0.0 {
+                        push((h[i] - h[j] - si * p[i] + sj * p[j]) / den, &mut breaks, &mut nb);
+                    }
+                }
+            }
+        }
+    }
+    let breaks = &mut breaks[..nb];
+    breaks.sort_unstable_by(f64::total_cmp);
+    // The vertex of each piece's squared outside distance.
+    let mut vertices = [0.0_f64; 24];
+    let mut nv = 0;
+    for w in breaks.windows(2) {
+        let (t0, t1) = (w[0], w[1]);
+        if t1 <= t0 {
+            continue;
+        }
+        let mid = 0.5 * (t0 + t1);
+        let (mut quad, mut lin) = (0.0, 0.0);
+        for k in 0..3 {
+            let l = p[k] + mid * d[k];
+            if l.abs() > h[k] {
+                // (s·(p + t·d) − h)²
+                let s = l.signum();
+                quad += d[k] * d[k];
+                lin += 2.0 * s * d[k] * (s * p[k] - h[k]);
+            }
+        }
+        if quad > 0.0 {
+            let t = -lin / (2.0 * quad);
+            if t > t0 && t < t1 {
+                vertices[nv] = t;
+                nv += 1;
+            }
+        }
+    }
+    let f = |t: f64| box_distance(a + t * dir, center, axes, half);
+    let candidates = || breaks.iter().chain(&vertices[..nv]).copied();
+    let best = candidates().map(f).fold(f64::INFINITY, f64::min);
+    // The flat bottom: where f stays within rounding of its minimum.
+    let floor = best + FLAT_TOL * (1.0 + dir.length());
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for t in candidates().filter(|&t| f(t) <= floor) {
+        lo = lo.min(t);
+        hi = hi.max(t);
+    }
+    0.5 * (lo + hi)
 }
 
 /// A capsule (`a`..`b` swept by `radius`) against a box: its two end
@@ -576,11 +611,6 @@ struct Cuboid {
 }
 
 impl Cuboid {
-    /// Half the box's extent along the unit direction `l`.
-    fn reach(&self, l: DVec3) -> f64 {
-        (0..3).map(|k| self.half[k] * self.axes[k].dot(l).abs()).sum()
-    }
-
     /// The point `Σ ±half·axis` on the side `toward` points to, but along
     /// `skip` (the edge's direction): the middle of the edge parallel to
     /// `skip` nearest `toward`.
@@ -594,21 +624,44 @@ impl Cuboid {
     }
 }
 
-/// The part of polygon `poly` on the side `x·normal ≤ offset`
-/// (Sutherland–Hodgman).
-fn clip(poly: &[DVec3], normal: DVec3, offset: f64) -> Vec<DVec3> {
-    let mut out = Vec::with_capacity(poly.len() + 1);
-    for (k, &p) in poly.iter().enumerate() {
-        let q = poly[(k + 1) % poly.len()];
-        let (dp, dq) = (p.dot(normal) - offset, q.dot(normal) - offset);
-        if dp <= 0.0 {
-            out.push(p);
-        }
-        if (dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0) {
-            out.push(p + (q - p) * (dp / (dp - dq)));
-        }
+/// A convex polygon of at most [`BOX_SLOTS`] corners: a box face clipped
+/// by four planes (each cut adds at most one corner).
+#[derive(Clone, Copy)]
+struct Polygon {
+    corners: [DVec3; BOX_SLOTS],
+    len: usize,
+}
+
+impl Polygon {
+    fn corners(&self) -> &[DVec3] {
+        &self.corners[..self.len]
     }
-    out
+
+    /// The part on the side `x·normal ≤ offset` (Sutherland–Hodgman).
+    fn clip(&self, normal: DVec3, offset: f64) -> Polygon {
+        let mut out = Polygon {
+            corners: [DVec3::ZERO; BOX_SLOTS],
+            len: 0,
+        };
+        let mut keep = |v: DVec3| {
+            if out.len < BOX_SLOTS {
+                out.corners[out.len] = v;
+                out.len += 1;
+            }
+        };
+        let poly = self.corners();
+        for (k, &p) in poly.iter().enumerate() {
+            let q = poly[(k + 1) % poly.len()];
+            let (dp, dq) = (p.dot(normal) - offset, q.dot(normal) - offset);
+            if dp <= 0.0 {
+                keep(p);
+            }
+            if (dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0) {
+                keep(p + (q - p) * (dp / (dp - dq)));
+            }
+        }
+        out
+    }
 }
 
 /// A box (`first`) against a box (`second`): the separating-axis test
@@ -629,33 +682,50 @@ fn box_box(a: &Cuboid, b: &Cuboid) -> Vec<Candidate> {
         Edge(usize, usize),
     }
     let t = a.center - b.center;
-    let overlap = |l: DVec3| a.reach(l) + b.reach(l) - t.dot(l).abs();
-    let mut face = (f64::INFINITY, Axis::FaceA(0), DVec3::Z);
-    for k in 0..3 {
-        for (axis, l) in [(Axis::FaceA(k), a.axes[k]), (Axis::FaceB(k), b.axes[k])] {
-            let o = overlap(l);
-            if o < face.0 {
-                face = (o, axis, l);
-            }
+    // The direction cosines r[i][j] = aᵢ·bⱼ and the offset in either box's
+    // axes: every axis's overlap from them (no vector per axis).
+    let r: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| a.axes[i].dot(b.axes[j])));
+    let ra: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| r[i][j].abs()));
+    let ta: [f64; 3] = std::array::from_fn(|i| t.dot(a.axes[i]));
+    let tb: [f64; 3] = std::array::from_fn(|j| t.dot(b.axes[j]));
+    let (ha, hb) = (a.half, b.half);
+    let mut face = (f64::INFINITY, Axis::FaceA(0));
+    for i in 0..3 {
+        let o = ha[i] + (0..3).map(|j| hb[j] * ra[i][j]).sum::<f64>() - ta[i].abs();
+        if o < face.0 {
+            face = (o, Axis::FaceA(i));
         }
     }
-    let mut edge = (f64::INFINITY, Axis::Edge(0, 0), DVec3::Z);
+    for j in 0..3 {
+        let o = (0..3).map(|i| ha[i] * ra[i][j]).sum::<f64>() + hb[j] - tb[j].abs();
+        if o < face.0 {
+            face = (o, Axis::FaceB(j));
+        }
+    }
+    let mut edge = (f64::INFINITY, Axis::Edge(0, 0));
     for i in 0..3 {
+        let (i1, i2) = ((i + 1) % 3, (i + 2) % 3);
         for j in 0..3 {
-            let l = a.axes[i].cross(b.axes[j]);
-            let length = l.length();
-            // Parallel edges: their axis is a face axis already.
+            let (j1, j2) = ((j + 1) % 3, (j + 2) % 3);
+            // |aᵢ × bⱼ| = √(1 − rᵢⱼ²); parallel edges have a face axis already.
+            let length = (1.0 - r[i][j] * r[i][j]).max(0.0).sqrt();
             if length < 1.0e-6 {
                 continue;
             }
-            let l = l / length;
-            let o = overlap(l);
+            let reach = ha[i1] * ra[i2][j] + ha[i2] * ra[i1][j] + hb[j1] * ra[i][j2] + hb[j2] * ra[i][j1];
+            let offset = (ta[i2] * r[i1][j] - ta[i1] * r[i2][j]).abs();
+            let o = (reach - offset) / length;
             if o < edge.0 {
-                edge = (o, Axis::Edge(i, j), l);
+                edge = (o, Axis::Edge(i, j));
             }
         }
     }
-    let (depth, axis, l) = if edge.0 < EDGE_BIAS * face.0 { edge } else { face };
+    let (depth, axis) = if edge.0 < EDGE_BIAS * face.0 { edge } else { face };
+    let l = match axis {
+        Axis::FaceA(i) => a.axes[i],
+        Axis::FaceB(j) => b.axes[j],
+        Axis::Edge(i, j) => a.axes[i].cross(b.axes[j]).normalize(),
+    };
     // From the second box toward the first.
     let n = if t.dot(l) < 0.0 { -l } else { l };
     let pad = |point: DVec3, depth: f64| Candidate {
@@ -696,19 +766,22 @@ fn box_box(a: &Cuboid, b: &Cuboid) -> Vec<Candidate> {
             let inc_center = incident.center + toward * incident.half[m] * incident.axes[m];
             let (p, q) = ((m + 1) % 3, (m + 2) % 3);
             let (ep, eq) = (incident.half[p] * incident.axes[p], incident.half[q] * incident.axes[q]);
-            let mut poly = vec![
+            let mut face = Polygon {
+                corners: [DVec3::ZERO; BOX_SLOTS],
+                len: 4,
+            };
+            face.corners[..4].copy_from_slice(&[
                 inc_center + ep + eq,
                 inc_center - ep + eq,
                 inc_center - ep - eq,
                 inc_center + ep - eq,
-            ];
+            ]);
             for side in (0..3).filter(|&s| s != k) {
                 let u = reference.axes[side];
                 let (c, h) = (face_center.dot(u), reference.half[side]);
-                poly = clip(&poly, u, c + h);
-                poly = clip(&poly, -u, h - c);
+                face = face.clip(u, c + h).clip(-u, h - c);
             }
-            poly.truncate(BOX_SLOTS);
+            let poly = face.corners();
             // Each corner's share of the clipped face, in the face's own
             // plane: half of the two fan triangles from the centroid it
             // bounds, in units of a full face's corner (a quarter of the

@@ -12,6 +12,21 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Performance — capsule-box and box-box contact
+
+- Capsule against box: the axis's deepest point is found exactly — the
+  signed distance is smooth between the parameters where a box-axis
+  coordinate crosses zero or a face plane or two slacks are equal, so the
+  minimum is at one of those or at a piece's quadratic vertex (a few dozen
+  evaluations instead of a golden-section search and two bisections). A
+  sliding capsule on a box runs about 45 % faster (8.3 → 4.6 µs per Newton
+  iteration).
+- Box against box: the separating-axis test works on the direction-cosine
+  matrix (no vector per axis) and the face clipping on a fixed-size
+  polygon (no allocation): about 10 % faster, the same per iteration as a
+  box on a plane.
+- Results unchanged to rounding (Tier C agreement to six digits).
+
 ### Contact: area shares for box-box face contact
 
 - A box against a box: the clipped face's corners carry their share of
