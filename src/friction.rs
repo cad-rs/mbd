@@ -38,6 +38,7 @@ use crate::dynamics::coordinate_gradient;
 use crate::force::{ForceElement, ForceId};
 use crate::joint::{JointId, JointKind};
 use crate::kinematics::{EquationOwner, Problem, Twist};
+use crate::sparse::SparseRows;
 use crate::system::System;
 
 /// Below this slip (surface units) a direction is taken as zero: the
@@ -45,14 +46,16 @@ use crate::system::System;
 pub(crate) const SLIP_EPS: f64 = 1.0e-300;
 
 /// What the applied loads are evaluated against besides the state: the
-/// constraint multipliers joint friction reads, and the pose a static
-/// solve measures its stiction displacement from.
+/// constraint reaction joint friction reads, and the pose a static solve
+/// measures its stiction displacement from.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Loads<'a> {
-    /// The multipliers over [`Problem::rows`], once a solve has them;
-    /// `None` is "no reaction known", which leaves friction at its
-    /// preload.
-    pub(crate) lambda: Option<&'a [f64]>,
+    /// The reaction, once a solve has one: the multipliers over
+    /// [`Problem::rows`] and the constraint Jacobian at the pose being
+    /// evaluated, which the solver has built anyway and the multipliers
+    /// act through. `None` is "no reaction known", which leaves friction at
+    /// its preload.
+    pub(crate) reaction: Option<(&'a [f64], &'a SparseRows)>,
     /// The static-equilibrium stiction anchor: the pose the joint
     /// displacement is measured from. `None` in dynamics — the slip is
     /// then the joint's rate.
@@ -60,25 +63,26 @@ pub(crate) struct Loads<'a> {
 }
 
 impl<'a> Loads<'a> {
-    /// No multipliers and no anchor: every load-dependent friction reads a
+    /// No reaction and no anchor: every load-dependent friction reads a
     /// zero reaction.
     pub(crate) const NONE: Loads<'static> = Loads {
-        lambda: None,
+        reaction: None,
         anchor: None,
     };
 
-    /// The multipliers of a dynamic instant.
-    pub(crate) fn dynamic(lambda: &'a [f64]) -> Self {
+    /// The multipliers of a dynamic instant, with the Jacobian there.
+    pub(crate) fn dynamic(lambda: &'a [f64], jacobian: &'a SparseRows) -> Self {
         Loads {
-            lambda: Some(lambda),
+            reaction: Some((lambda, jacobian)),
             anchor: None,
         }
     }
 
-    /// A static solve: the multipliers and the stiction anchor.
-    pub(crate) fn static_at(lambda: &'a [f64], anchor: &'a [f64]) -> Self {
+    /// A static solve: the multipliers with the Jacobian, and the stiction
+    /// anchor.
+    pub(crate) fn static_at(lambda: &'a [f64], jacobian: &'a SparseRows, anchor: &'a [f64]) -> Self {
         Loads {
-            lambda: Some(lambda),
+            reaction: Some((lambda, jacobian)),
             anchor: Some(anchor),
         }
     }
@@ -242,12 +246,11 @@ fn evaluate(
 
     // The reaction this joint carries, in marker I's axes. An element with
     // no arms and no reaction-force term cannot use it — its load is the
-    // preload alone — so constant friction never forms the wrench, which
-    // is the most expensive part of an evaluation.
-    let r = match loads.lambda.filter(|_| element.reads_reactions()) {
-        Some(lambda) => {
+    // preload alone — so constant friction never forms the wrench.
+    let r = match loads.reaction.filter(|_| element.reads_reactions()) {
+        Some((lambda, jacobian)) => {
             debug_assert_eq!(lambda.len(), problem.rows.len());
-            let (force, torque) = problem.joint_wrench(params, *joint, lambda);
+            let (force, torque) = problem.joint_wrench(params, *joint, lambda, jacobian);
             let axis = problem.frame(params, vel, j.marker1).z.v;
             let f_axial = force.dot(axis);
             let m_axial = torque.dot(axis);

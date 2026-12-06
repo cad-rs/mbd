@@ -12,6 +12,28 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact)
 
+### Performance — joint friction and joint coordinates
+
+- Joint friction reads its joint's reaction off the constraint Jacobian
+  the solver has already built (`Loads` carries the multipliers with that
+  Jacobian) instead of re-deriving the joint's rows per evaluation.
+- Joint-coordinate gradients (joint spring-dampers, joint friction) place
+  the two marker frames once and move them along the six unit motions,
+  instead of reading and rotating the pose again per direction.
+- The instantaneous forward-dynamics solve factors its saddle-point
+  matrix once for every right side the load-dependent friction iteration
+  solves.
+- Measured on a 1 s pendulum at `error_tol = 1e-10` (release, best of
+  interleaved runs against the previous build): load-dependent pin
+  friction −25…−30 %, forward dynamics over 101 frames with it −60 % or
+  more, a joint spring or constant friction about −10 %. Outputs are
+  bit-identical (trajectories, statistics, reactions, statics, friction
+  and contact reports, Tier B/C exports, adapter CSV).
+- New benchmark: a drawer whose friction feeds itself through the bending
+  moment (gain `2·μ·offset/bending_arm`) is `friction_not_converged` above
+  gain 1 and settles at the closed form `μ·preload/(1 − gain)` below it
+  (125 tests).
+
 ### Code review of M5 — deduplication and simplification
 
 - Joint friction and contact dispatch per element in `applied_forces` and

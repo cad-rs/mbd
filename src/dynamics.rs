@@ -47,7 +47,8 @@ use crate::contact::{self, contact_report, ContactLoad};
 use crate::force::{Argument, ForceElement, Function};
 use crate::friction::{self, friction_report, reads_reactions, FrictionLoad, Loads};
 use crate::driver::DriverSlot;
-use crate::joint::JointId;
+use crate::jet::PlacedFrame;
+use crate::joint::{joint_coordinate, JointId};
 use crate::kinematics::{
     check_state, describe, joint_slots, position_ic, position_ic_from, read_pose, EquationRef,
     KinematicState, Problem, Twist, BODY_TWIST,
@@ -430,13 +431,16 @@ pub(crate) fn applied_forces(
 
 /// `∂q/∂(v, ω)` of a joint coordinate for each free body of the joint —
 /// the direction along which a generalized force on the coordinate acts.
+/// The two marker frames are placed once and moved along each unit motion.
 pub(crate) fn coordinate_gradient(
     problem: &Problem,
     params: &[f64],
     joint: JointId,
     slot: DriverSlot,
 ) -> Vec<(usize, Twist)> {
-    let mut motion = vec![Twist::default(); problem.n_bodies()];
+    let j = &problem.sys.joints[&joint];
+    let (s1, f1) = problem.placed_frame(params, j.marker1);
+    let (s2, f2) = problem.placed_frame(params, j.marker2);
     let mut out = Vec::new();
     for s in joint_slots(problem.sys, &problem.slot_of, joint) {
         if problem.col_of[s].is_none() {
@@ -444,10 +448,15 @@ pub(crate) fn coordinate_gradient(
         }
         let mut g = [0.0; BODY_TWIST];
         for (dir, d) in g.iter_mut().enumerate() {
-            motion[s] = Twist::unit(dir);
-            *d = problem.coordinate(params, &motion, joint, slot).d;
+            let unit = Twist::unit(dir);
+            let moving = |at: usize, f: &PlacedFrame| {
+                let u = if at == s { unit } else { Twist::default() };
+                f.moving(u.linear, u.angular)
+            };
+            *d = joint_coordinate(j.kind, slot, &moving(s1, &f1), &moving(s2, &f2))
+                .unwrap_or_default()
+                .d;
         }
-        motion[s] = Twist::default();
         out.push((s, Twist::from_slice(&g)));
     }
     out
@@ -555,12 +564,15 @@ pub fn power(
     let problem = Problem::new(sys, time, &state.angles);
     let vel = slot_twists(sys, velocity);
     // A friction load that follows the reactions needs them for the audit.
-    let lambda = if reads_reactions(sys) {
-        Some(accelerations(&problem, &state.params, &vel)?.lambda)
+    let reaction = if reads_reactions(sys) {
+        let lambda = accelerations(&problem, &state.params, &vel)?.lambda;
+        Some((lambda, problem.jacobian_sparse(&state.params)))
     } else {
         None
     };
-    let loads = lambda.as_deref().map_or(Loads::NONE, Loads::dynamic);
+    let loads = reaction
+        .as_ref()
+        .map_or(Loads::NONE, |(lambda, j)| Loads::dynamic(lambda, j));
     let q = flatten(&problem, &applied_forces(&problem, &state.params, &vel, loads)?);
     Ok(q.iter()
         .zip(flatten(&problem, &vel))
@@ -587,7 +599,22 @@ fn solve_saddle(
     bottom: &[f64],
     what: &str,
 ) -> Result<SaddleSolution, MbdError> {
-    if let Some(factor) = SaddleFactor::new(problem.n_cols, a, j) {
+    let factor = SaddleFactor::new(problem.n_cols, a, j);
+    solve_factored(problem, factor.as_ref(), a, j, top, bottom, what)
+}
+
+/// [`solve_saddle`] with the sparse factorization of `[A Jᵀ; J 0]` given
+/// (`None`: it declined), for several right sides of one matrix.
+fn solve_factored(
+    problem: &Problem,
+    factor: Option<&SaddleFactor>,
+    a: &[(usize, usize, f64)],
+    j: &SparseRows,
+    top: &[f64],
+    bottom: &[f64],
+    what: &str,
+) -> Result<SaddleSolution, MbdError> {
+    if let Some(factor) = factor {
         if let Some((x, mu)) = factor.solve(top, bottom) {
             return Ok(SaddleSolution {
                 x,
@@ -671,6 +698,8 @@ pub(crate) fn accelerations(
     let mass = mass_triplets(problem, &inertia);
     let j = problem.jacobian_sparse(params);
     let bottom = problem.acceleration_rhs(params, vel);
+    // One matrix for every right side the friction iteration below solves.
+    let factor = SaddleFactor::new(problem.n_cols, &mass, &j);
     let solve = |loads: Loads| -> Result<SaddleSolution, MbdError> {
         let q = applied_forces(problem, params, vel, loads)?;
         let mut top = vec![0.0; problem.n_cols];
@@ -685,7 +714,7 @@ pub(crate) fn accelerations(
             };
             top[b..b + BODY_TWIST].copy_from_slice(&f.to_array());
         }
-        solve_saddle(problem, &mass, &j, &top, &bottom, "forward dynamics")
+        solve_factored(problem, factor.as_ref(), &mass, &j, &top, &bottom, "forward dynamics")
     };
     let done = |solution: SaddleSolution| Accelerations {
         acc: problem.twists(&solution.x),
@@ -703,7 +732,7 @@ pub(crate) fn accelerations(
     let mut lambda = vec![0.0; problem.rows.len()];
     let mut change = f64::INFINITY;
     for _ in 0..FRICTION_MAX_ITER {
-        let solution = solve(Loads::dynamic(&lambda))?;
+        let solution = solve(Loads::dynamic(&lambda, &j))?;
         change = solution
             .mu
             .iter()
@@ -838,11 +867,12 @@ impl DynamicFrame {
         let problem = Problem::new(sys, self.time, &self.state.angles);
         let vel = slot_twists(sys, &self.velocity);
         let lambda: Vec<f64> = self.multipliers.iter().map(|(_, l)| *l).collect();
+        let jacobian = problem.jacobian_sparse(&self.state.params);
         Ok(friction_report(
             &problem,
             &self.state.params,
             &vel,
-            Loads::dynamic(&lambda),
+            Loads::dynamic(&lambda, &jacobian),
         ))
     }
 
@@ -890,11 +920,12 @@ fn static_imbalance(
     anchor: &[f64],
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), MbdError> {
     let rest = vec![Twist::default(); problem.n_bodies()];
+    let jacobian = problem.jacobian_sparse(params);
     let mut f = flatten(
         problem,
-        &applied_forces(problem, params, &rest, Loads::static_at(lambda, anchor))?,
+        &applied_forces(problem, params, &rest, Loads::static_at(lambda, &jacobian, anchor))?,
     );
-    let j = problem.jacobian(params);
+    let j = jacobian.to_dense();
     for (jr, l) in j.iter().zip(lambda) {
         for (fi, ji) in f.iter_mut().zip(jr) {
             *fi -= ji * l;
@@ -953,8 +984,13 @@ pub fn static_equilibrium(
         // apply anything, and a zero one would leave the direction it
         // resists with no stiffness at all. The minimum-norm multipliers
         // of the load balance at the start pose are that first estimate.
-        let j = problem.jacobian(&params);
-        lambda = min_norm_multipliers(&problem, &params, &j, Loads::static_at(&lambda, &anchor))?;
+        let j = problem.jacobian_sparse(&params);
+        lambda = min_norm_multipliers(
+            &problem,
+            &params,
+            &j.to_dense(),
+            Loads::static_at(&lambda, &j, &anchor),
+        )?;
     }
     let (f0, _) = static_imbalance(&problem, &params, &lambda, &anchor)?;
     let load_scale = inf_norm(&f0).max(1.0);
@@ -971,11 +1007,20 @@ pub fn static_equilibrium(
             state.normalize_quaternions();
             state.angles = problem.track_angles(&state.params);
             // Report the minimum-norm multipliers at the converged pose.
-            let lambda =
-                min_norm_multipliers(&problem, &state.params, &j, Loads::static_at(&lambda, &anchor))?;
+            let converged = problem.jacobian_sparse(&state.params);
+            let lambda = min_norm_multipliers(
+                &problem,
+                &state.params,
+                &j,
+                Loads::static_at(&lambda, &converged, &anchor),
+            )?;
             let rest = vec![Twist::default(); problem.n_bodies()];
-            let friction =
-                friction_report(&problem, &state.params, &rest, Loads::static_at(&lambda, &anchor));
+            let friction = friction_report(
+                &problem,
+                &state.params,
+                &rest,
+                Loads::static_at(&lambda, &converged, &anchor),
+            );
             return Ok(StaticEquilibrium {
                 time,
                 multipliers: problem.rows.iter().copied().zip(lambda).collect(),

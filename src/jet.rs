@@ -112,36 +112,60 @@ pub(crate) struct FrameJet {
 }
 
 impl BodyMotion {
-    /// A body-fixed direction: `a = R·local`, `ȧ = ω×a`, `ä = ω×(ω×a)`.
-    pub fn direction(&self, local: DVec3) -> Jet3 {
-        let a = self.r * local;
-        let wa = self.w.cross(a);
-        Jet3 {
-            v: a,
-            d: wa,
-            dd: self.w.cross(wa),
-        }
-    }
-
-    /// A body-fixed point: `p = t + R·local`, `ṗ = v + ω×r`, `p̈ = ω×(ω×r)`.
-    pub fn point(&self, local: DVec3) -> Jet3 {
-        let arm = self.r * local;
-        let wa = self.w.cross(arm);
-        Jet3 {
-            v: self.t + arm,
-            d: self.v + wa,
-            dd: self.w.cross(wa),
-        }
-    }
-
     /// The world frame of a marker at `(translation, rotation)` relative to
     /// the body frame.
     pub fn frame(&self, translation: DVec3, rotation: DQuat) -> FrameJet {
+        PlacedFrame::new(self.t, self.r, translation, rotation).moving(self.v, self.w)
+    }
+}
+
+/// A marker frame placed on a body at a pose, before any motion: the body
+/// origin, the arm from it to the marker origin and the marker's axes, all
+/// world. Placing once and moving along several motions differentiates in
+/// several directions without reading and rotating the pose again.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PlacedFrame {
+    t: DVec3,
+    arm: DVec3,
+    axes: [DVec3; 3],
+}
+
+impl PlacedFrame {
+    /// A marker at `(translation, rotation)` on a body at pose `(t, r)`.
+    pub fn new(t: DVec3, r: DQuat, translation: DVec3, rotation: DQuat) -> Self {
+        Self {
+            t,
+            arm: r * translation,
+            axes: [
+                r * (rotation * DVec3::X),
+                r * (rotation * DVec3::Y),
+                r * (rotation * DVec3::Z),
+            ],
+        }
+    }
+
+    /// The frame's jets with the body moving at `(v, w)` (no acceleration):
+    /// the origin `p = t + arm`, `ṗ = v + ω×arm`, `p̈ = ω×(ω×arm)`, and each
+    /// axis `a`, `ȧ = ω×a`, `ä = ω×(ω×a)`.
+    pub fn moving(&self, v: DVec3, w: DVec3) -> FrameJet {
+        let direction = |a: DVec3| {
+            let wa = w.cross(a);
+            Jet3 {
+                v: a,
+                d: wa,
+                dd: w.cross(wa),
+            }
+        };
+        let wa = w.cross(self.arm);
         FrameJet {
-            p: self.point(translation),
-            x: self.direction(rotation * DVec3::X),
-            y: self.direction(rotation * DVec3::Y),
-            z: self.direction(rotation * DVec3::Z),
+            p: Jet3 {
+                v: self.t + self.arm,
+                d: v + wa,
+                dd: w.cross(wa),
+            },
+            x: direction(self.axes[0]),
+            y: direction(self.axes[1]),
+            z: direction(self.axes[2]),
         }
     }
 }

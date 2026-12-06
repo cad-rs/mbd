@@ -333,7 +333,8 @@ impl Step<'_, '_> {
         let (params, v) = self.advance(x);
         let vel = problem.twists(&v);
         let acc = problem.twists(x);
-        let mut net = applied_forces(problem, &params, &vel, Loads::dynamic(lambda))?;
+        let j = problem.jacobian_sparse(&params);
+        let mut net = applied_forces(problem, &params, &vel, Loads::dynamic(lambda, &j))?;
         for ((slot, i), n) in inertias(problem.sys, &params)
             .iter()
             .enumerate()
@@ -347,7 +348,6 @@ impl Step<'_, '_> {
                 n.angular -= ma.angular + b.angular;
             }
         }
-        let j = problem.jacobian_sparse(&params);
         let jt_lambda = j.t_mul(lambda);
         let mut r: Vec<f64> = flatten(problem, &net)
             .iter()
@@ -424,7 +424,7 @@ impl Step<'_, '_> {
         let at = |l: &[f64]| -> Result<Vec<f64>, MbdError> {
             Ok(flatten(
                 problem,
-                &applied_forces(problem, &base.params, &vel, Loads::dynamic(l))?,
+                &applied_forces(problem, &base.params, &vel, Loads::dynamic(l, &base.j))?,
             ))
         };
         let q0 = at(lambda)?;

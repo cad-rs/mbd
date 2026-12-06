@@ -38,7 +38,7 @@ use rcad_gcs::numerics::{newton_solve, SolveResult as GcsSolveResult};
 
 use crate::body::{BodyId, MarkerId};
 use crate::error::{codes, MbdError};
-use crate::jet::{BodyMotion, FrameJet, Jet};
+use crate::jet::{BodyMotion, FrameJet, Jet, PlacedFrame};
 use crate::driver::DriverSlot;
 use crate::joint::{joint_coordinate, joint_rows, JointId};
 use crate::linalg::{inf_norm, RowFactor};
@@ -471,6 +471,22 @@ impl<'a> Problem<'a> {
         marker_frame(self.sys, &self.slot_of, params, motion, marker)
     }
 
+    /// A marker's frame placed at `params`, with its body slot: moved along
+    /// a motion of that slot it gives [`Problem::frame`].
+    pub(crate) fn placed_frame(&self, params: &[f64], marker: MarkerId) -> (usize, PlacedFrame) {
+        let m = &self.sys.markers[&marker];
+        let slot = self.slot_of[&m.body];
+        let (t, r) = read_pose(params, slot);
+        (slot, PlacedFrame::new(t, r, m.translation, m.rotation))
+    }
+
+    /// A marker's world origin at `params`.
+    pub(crate) fn marker_point(&self, params: &[f64], marker: MarkerId) -> DVec3 {
+        let marker = &self.sys.markers[&marker];
+        let (t, r) = read_pose(params, self.slot_of[&marker.body]);
+        t + r * marker.translation
+    }
+
     /// A marker's world orientation at `params`.
     pub(crate) fn marker_rotation(&self, params: &[f64], marker: MarkerId) -> DQuat {
         let marker = &self.sys.markers[&marker];
@@ -554,17 +570,18 @@ impl<'a> Problem<'a> {
     }
 
     /// The wrench one joint's own constraint rows carry for the
-    /// multipliers `lambda` (indexed over [`Problem::rows`]): the force on
-    /// marker I's body and the torque about marker I's origin, world frame
-    /// — that joint's share of `−Jᵀλ`, the convention
-    /// [`crate::reaction`] reports. Driver rows are not part of it: an
-    /// actuator effort is not a bearing load. A suppressed joint (no rows)
-    /// carries nothing.
+    /// multipliers `lambda` (indexed over [`Problem::rows`]), read off
+    /// the Jacobian `jacobian` at `params`: the force on marker I's body
+    /// and the torque about marker I's origin, world frame — that joint's
+    /// share of `−Jᵀλ`, the convention [`crate::reaction`] reports. Driver
+    /// rows are not part of it: an actuator effort is not a bearing load. A
+    /// suppressed joint (no rows) carries nothing.
     pub(crate) fn joint_wrench(
         &self,
         params: &[f64],
         joint: JointId,
         lambda: &[f64],
+        jacobian: &SparseRows,
     ) -> (DVec3, DVec3) {
         let owner = EquationOwner::Joint(joint);
         let Some(group) = self.groups.iter().find(|g| g.owner == owner) else {
@@ -580,25 +597,19 @@ impl<'a> Problem<'a> {
             let slot = self.slot_of[&self.sys.markers[&m].body];
             (slot, read_pose(params, slot).0)
         };
-        let rest = vec![Twist::default(); self.n_bodies()];
-        let p_i = self.frame(params, &rest, j.marker1).p.v;
-        let mut motion = rest.clone();
-        let mut buf = Vec::with_capacity(6);
+        let p_i = self.marker_point(params, j.marker1);
         // The wrench on one body at its own origin: `−Σ λ_k ∂Φ_k/∂(v, ω)`.
         let load = |slot: usize| -> Option<(DVec3, DVec3)> {
-            self.col_of[slot]?;
+            let base = self.col_of[slot]?;
             let mut w = [0.0; BODY_TWIST];
-            for (dir, wd) in w.iter_mut().enumerate() {
-                motion[slot] = Twist::unit(dir);
-                buf.clear();
-                self.owner_jets(params, &motion, owner, &mut buf);
-                *wd = -buf[..n_rows]
-                    .iter()
-                    .enumerate()
-                    .map(|(r, jet)| lambda[start + r] * jet.d)
-                    .sum::<f64>();
+            let rows = start..start + n_rows;
+            for (row, l) in jacobian.rows[rows.clone()].iter().zip(&lambda[rows]) {
+                for &(c, v) in row {
+                    if let Some(wd) = c.checked_sub(base).and_then(|d| w.get_mut(d)) {
+                        *wd -= l * v;
+                    }
+                }
             }
-            motion[slot] = Twist::default();
             Some((DVec3::new(w[0], w[1], w[2]), DVec3::new(w[3], w[4], w[5])))
         };
         reported_wrench(p_i, side(j.marker1), side(j.marker2), load)

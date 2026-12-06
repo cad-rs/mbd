@@ -483,6 +483,60 @@ fn stiction_holds_a_block_on_a_slope() {
     );
 }
 
+/// A drawer that jams: its centre of mass sits `offset` off the guide's
+/// axis, so the friction force on the axis needs a bending moment
+/// `F·offset` to decelerate it, and that moment presses the guide's ends
+/// with `2·F·offset/bending_arm` — friction feeding itself with gain
+/// `2·μ·offset/bending_arm`. Above 1 no friction load is consistent (the
+/// instantaneous solve says so); below 1 the same drawer slides.
+#[test]
+fn a_jamming_drawer_has_no_consistent_friction_load() {
+    let drawer = |bending_arm: f64| {
+        let axis = DQuat::from_rotation_arc(DVec3::Z, DVec3::X);
+        let mut sys = System::new("drawer");
+        sys.add_body(ground()).unwrap();
+        let mut body = part(
+            2,
+            M,
+            DVec3::new(0.0, 0.5, 0.0),
+            DVec3::splat(0.01),
+            DVec3::ZERO,
+            DQuat::IDENTITY,
+        );
+        body.velocity = DVec3::new(1.0, 0.0, 0.0);
+        sys.add_body(body).unwrap();
+        marker(&mut sys, 1, 1, DVec3::ZERO, axis);
+        marker(&mut sys, 2, 2, DVec3::ZERO, axis);
+        joint(&mut sys, 1, JointKind::Prismatic, 1, 2);
+        sys.add_force(
+            Fric {
+                mu_static: 0.5,
+                mu_dynamic: 0.5,
+                bending_arm,
+                preload: 1.0,
+                ..Fric::default()
+            }
+            .element(10, 1),
+        )
+        .unwrap();
+        sys
+    };
+    // Gain 2·0.5·0.5/0.05 = 10: jammed.
+    assert_eq!(
+        dynamic_ic(&drawer(0.05), 0.0).unwrap_err().code,
+        codes::FRICTION_NOT_CONVERGED
+    );
+    // Gain 0.25: the friction settles at μ·preload/(1 − gain).
+    let sys = drawer(2.0);
+    let frame = dynamic_ic(&sys, 0.0).unwrap();
+    close(
+        frame.friction(&sys).unwrap()[0].force,
+        0.5 * 1.0 / (1.0 - 0.25),
+        1.0e-9,
+        "the converged friction force",
+    );
+}
+
 /// Friction with no stiction deformation is Adams' "sliding only": static
 /// equilibrium ignores it (and then a block on a slope has no rest pose),
 /// while the dynamic run still rubs.
