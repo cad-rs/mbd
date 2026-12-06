@@ -428,6 +428,9 @@ pub struct ContactCase {
     pub measure: fn(&Track) -> Vec<(&'static str, f64)>,
     /// Allowed relative difference of each quantity.
     pub tolerance: f64,
+    /// For a Hertzian contact (`exponent ≠ 1`), the penetration at which
+    /// MuJoCo's linear spring is made energy-equivalent ([`mjcf`]).
+    pub linearize_at: Option<f64>,
 }
 
 /// Body-origin positions and orientations per output time (free bodies,
@@ -477,6 +480,7 @@ pub fn contact_cases() -> Vec<ContactCase> {
         spinning_ball(),
         capsule_on_box(),
         box_on_box(),
+        hertz_impact(),
     ]
 }
 
@@ -576,6 +580,7 @@ fn sphere_impact() -> ContactCase {
         },
         // MuJoCo 4.0.1: observed 4.8e-4 (restitution) and 1.6e-5 (duration).
         tolerance: 2e-3,
+        linearize_at: None,
     }
 }
 
@@ -607,6 +612,7 @@ fn sphere_collision() -> ContactCase {
         },
         // MuJoCo 4.0.1: observed 9.8e-4 and 2.9e-4.
         tolerance: 3e-3,
+        linearize_at: None,
     }
 }
 
@@ -650,6 +656,7 @@ fn rolling_sphere() -> ContactCase {
         },
         // MuJoCo 4.0.1: observed 4.8e-4 and 2.4e-4.
         tolerance: 1.5e-3,
+        linearize_at: None,
     }
 }
 
@@ -693,6 +700,7 @@ fn sliding_box() -> ContactCase {
         },
         // MuJoCo 4.0.1: observed 3.3e-4 and 7.9e-4.
         tolerance: 3e-3,
+        linearize_at: None,
     }
 }
 
@@ -744,6 +752,7 @@ fn rolling_resistance() -> ContactCase {
         },
         // MuJoCo 4.0.1: observed 4.7e-4 and 3.8e-4.
         tolerance: 1.5e-3,
+        linearize_at: None,
     }
 }
 
@@ -783,6 +792,7 @@ fn sphere_box_edge() -> ContactCase {
         },
         // MuJoCo 4.0.1: observed 2.0e-4 and 1.5e-4.
         tolerance: 1e-3,
+        linearize_at: None,
     }
 }
 
@@ -833,6 +843,7 @@ fn spinning_ball() -> ContactCase {
         },
         // MuJoCo 4.0.1: observed 2.6e-5 and 3.2e-6.
         tolerance: 1.5e-3,
+        linearize_at: None,
     }
 }
 
@@ -894,6 +905,7 @@ fn capsule_on_box() -> ContactCase {
         measure: |t| slide(t, 2),
         // MuJoCo 4.0.1: observed 1.0e-4 and 4.2e-4.
         tolerance: 2e-3,
+        linearize_at: None,
     }
 }
 
@@ -934,6 +946,57 @@ fn box_on_box() -> ContactCase {
         measure: |t| slide(t, 2),
         // MuJoCo 4.0.1: observed 3.3e-4 and 7.9e-4.
         tolerance: 3e-3,
+        linearize_at: None,
+    }
+}
+
+/// A ball meets a plane at 1 m/s through an undamped Hertzian contact
+/// (`e = 3/2`), no gravity. MuJoCo's contact is linear, so it is mapped
+/// energy-equivalently at the impact's peak penetration
+/// `((e + 1)·m·v²/(2k))^(1/(e + 1))`: both engines rebound at the arrival
+/// speed and reach the same peak; their contact durations differ by the
+/// shapes of the laws (not compared).
+fn hertz_impact() -> ContactCase {
+    let mut sys = System::new("hertz impact");
+    floor(&mut sys);
+    ball(&mut sys, 2, 1.0, DVec3::new(0.0, 0.0, RADIUS + 0.005), DVec3::new(0.0, 0.0, -1.0));
+    let (k, e) = (1.0e7, 1.5);
+    sys.add_force(ForceElement::Contact {
+        id: ForceId(10),
+        name: "contact".into(),
+        first: sphere(2),
+        second: ContactGeometry::Plane { marker: MarkerId(1) },
+        impact: Impact {
+            stiffness: k,
+            exponent: e,
+            damping: 0.0,
+            damping_depth: DAMPING_DEPTH,
+        },
+        friction: None,
+    })
+    .unwrap();
+    let peak = ((e + 1.0) * 1.0 / (2.0 * k)).powf(1.0 / (e + 1.0));
+    ContactCase {
+        name: "hertz_impact",
+        system: sys,
+        end: 0.02,
+        // MuJoCo's output step must be a multiple of its 0.1 ms step.
+        hout: 1.0e-4,
+        measure: |t| {
+            let n = t.times.len();
+            let v_in = -t.rate(2, 0, 50).z;
+            let v_out = t.rate(2, n - 51, n - 1).z;
+            // The deepest sample, refined by the parabola through it and
+            // its neighbours.
+            let z: Vec<f64> = t.bodies[&2].iter().map(|p| p.z - RADIUS).collect();
+            let k = (1..n - 1).min_by(|&a, &b| z[a].total_cmp(&z[b])).unwrap();
+            let (zm, z0, zp) = (z[k - 1], z[k], z[k + 1]);
+            let deepest = z0 - 0.125 * (zp - zm).powi(2) / (zp - 2.0 * z0 + zm);
+            vec![("restitution", v_out / v_in), ("peak penetration (m)", -deepest)]
+        },
+        // MuJoCo 4.0.1: observed 7.1e-5 and 2.7e-5.
+        tolerance: 5e-4,
+        linearize_at: Some(peak),
     }
 }
 
@@ -953,8 +1016,16 @@ fn box_on_box() -> ContactCase {
 ///   fast `solreffriction` MuJoCo's contact chatters while friction is
 ///   saturated, the body hopping by millimetres); with spin
 ///   friction `condim = 4` and with rolling resistance `condim = 6`, their
-///   levers as MuJoCo's torsional and rolling coefficients.
-pub fn mjcf(sys: &System) -> Result<String, String> {
+///   levers as MuJoCo's torsional and rolling coefficients;
+/// - a Hertzian contact `N = k·dᵉ` (`e ≠ 1`) approximately, as the linear
+///   spring that stores the same energy at the penetration `linearize_at`:
+///   `k_lin = 2·k·δᵉ⁻¹/(e + 1)`. MuJoCo has no power law to map it onto —
+///   its spring term is `K·d(r)²·r` with the impedance `d` a power of the
+///   penetration no lower than 1, so it reaches `rᵉ` only for `e ≥ 3`.
+///   Matched at an impact's peak penetration, both engines store the impact
+///   energy at the same depth; the contact durations then differ by the
+///   shapes of the two laws (Hertz `e = 3/2`: `2.943·δ/v` against `π·δ/v`).
+pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
     let contacts: Vec<&ForceElement> = sys
         .forces
         .values()
@@ -989,9 +1060,15 @@ pub fn mjcf(sys: &System) -> Result<String, String> {
         else {
             unreachable!()
         };
-        if impact.exponent != 1.0 {
-            return Err(format!("contact {}: only a linear contact maps onto MuJoCo's", id.0));
-        }
+        let stiffness = if impact.exponent == 1.0 {
+            impact.stiffness
+        } else {
+            let depth = linearize_at.ok_or(format!(
+                "contact {}: a Hertzian contact maps onto MuJoCo's only linearized at a penetration",
+                id.0
+            ))?;
+            2.0 * impact.stiffness * depth.powf(impact.exponent - 1.0) / (impact.exponent + 1.0)
+        };
         let mut inverse_mass = 0.0;
         for (k, g) in [first, second].into_iter().enumerate() {
             let name = format!("c{}_{}", id.0, k + 1);
@@ -1054,7 +1131,7 @@ pub fn mjcf(sys: &System) -> Result<String, String> {
             pairs,
             "    <pair geom1=\"c{0}_1\" geom2=\"c{0}_2\"{friction} solref=\"{1} {2}\" solimp=\"0.9999 0.9999 0.001 0.5 2\"/>",
             id.0,
-            -impact.stiffness / m,
+            -stiffness / m,
             -impact.damping / m
         );
     }

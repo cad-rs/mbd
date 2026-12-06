@@ -75,9 +75,19 @@ elliptic cones, the friction dimensions sharing the normal's spring-damper
 (a separate fast `solreffriction` made the contact chatter far more, see
 below); rolling resistance
 makes it `condim = 6` with the lever as MuJoCo's rolling coefficient, spin
-friction `condim = 4` with its lever as the torsional one. Only
-linear contacts (`exponent = 1`) map; a Hertzian law has no MuJoCo
-counterpart.
+friction `condim = 4` with its lever as the torsional one.
+
+A Hertzian contact (`k·dᵉ`, `e ≠ 1`) has no exact MuJoCo counterpart:
+MuJoCo's spring term is `K·d(r)²·r`, the impedance `d` a power of the
+penetration no lower than 1 (lower powers are raised to 1 — a probe fitted
+the force law at exponents 3.0 and 3.4 for powers 0.5 and 1.2), so it
+reaches `rᵉ` only for `e ≥ 3`. The mapping linearizes it instead, at a
+penetration `δ` the case names: `k_lin = 2·k·δᵉ⁻¹/(e + 1)` stores the
+same energy there. At an impact's peak penetration both engines then
+store the impact energy at the same depth and rebound alike; the contact
+durations differ by the shapes of the laws — `hertz_impact`: this crate
+5.100 ms (Hertz, `2.943·δ/v`), MuJoCo 5.444 ms (linear, `π·δ/v`), the
+predicted ratio 1.067 — and are not compared.
 
 | case | quantities | MuJoCo 4.0.1 vs this crate | tolerance |
 |---|---|---|---|
@@ -90,6 +100,7 @@ counterpart.
 | `spinning_ball` — spins at 20 rad/s on the ground against a 2 mm spin lever | angle turned in 0.5 s; spin at the end | 2.6e-5; 3.2e-6 | 1.5e-3 |
 | `capsule_on_box` — slides along its axis on a box's top from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 1.0e-4; 4.2e-4 | 2e-3 |
 | `box_on_box` — slides to rest on a bigger box's top from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 3.3e-4; 7.9e-4 | 3e-3 |
+| `hertz_impact` — a ball meets a plane at 1 m/s, undamped Hertz `e = 3/2` (linearized for MuJoCo) | restitution; peak penetration | 7.1e-5; 2.7e-5 | 5e-4 |
 
 The closed forms hold in both: contact duration `π/ω_d`, slide distance
 `v₀²/(2μg)`, rolling at about `5/7` of the launch speed. The rolling speed

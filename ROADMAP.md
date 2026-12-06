@@ -352,7 +352,10 @@ meaningful, as `rubbing_pendulum` already shows for friction.
   `<pair>`; a linear contact `k·d + c·ḋ` as MuJoCo's direct spring-damper
   `solref = (−k/m, −c/m)` (`m` the reduced mass) at impedance 0.9999, so
   both engines give the contact acceleration `−(k·d + c·ḋ)/m`; friction
-  as `condim 3` with elliptic cones.
+  as `condim 3` with elliptic cones. A Hertzian contact has no exact
+  counterpart (MuJoCo's spring is `K·d(r)²·r`, power-law only for
+  `e ≥ 3`) and maps as the energy-equivalent linear spring at a named
+  penetration.
 - **Cases** (`tests/tier_c.rs`, measured the same way on both tracks):
   a ball's impact on a plane (restitution, contact duration), a head-on
   impact of two balls (velocities after it), a ball spinning up from

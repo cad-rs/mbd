@@ -12,6 +12,19 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Tier C: Hertzian contact against MuJoCo
+
+- MuJoCo cannot express a power-law contact below `e = 3` (its spring
+  term is `K·d(r)²·r` and impedance powers below 1 are raised to 1; a
+  probe fitted the force law at exponents 3.0 and 3.4 for powers 0.5 and
+  1.2). The Tier C mapping now linearizes a Hertzian contact at a
+  penetration the case names (`ContactCase::linearize_at`), energy-
+  equivalently: `k_lin = 2·k·δᵉ⁻¹/(e + 1)`.
+- `hertz_impact` (undamped `e = 3/2`, linearized at the closed-form peak):
+  restitution and peak penetration agree to ≤ 7.1e-5; the contact
+  durations differ by the laws' shapes as predicted (5.100 against
+  5.444 ms, ratio 1.067) and are documented, not compared.
+
 ### Performance — capsule-box and box-box contact
 
 - Capsule against box: the axis's deepest point is found exactly — the

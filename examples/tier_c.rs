@@ -31,14 +31,14 @@ fn export(dir: &Path) -> Result<(), String> {
     let mut list = String::new();
     let all = cases::all()
         .into_iter()
-        .map(|c| (c.name, c.system, c.end, c.hout))
+        .map(|c| (c.name, c.system, c.end, c.hout, None))
         .chain(
             cases::contact_cases()
                 .into_iter()
-                .map(|c| (c.name, c.system, c.end, c.hout)),
+                .map(|c| (c.name, c.system, c.end, c.hout, c.linearize_at)),
         );
-    for (name, system, end, hout) in all {
-        let xml = cases::mjcf(&system).map_err(|e| format!("{name}: {e}"))?;
+    for (name, system, end, hout, linearize_at) in all {
+        let xml = cases::mjcf(&system, linearize_at).map_err(|e| format!("{name}: {e}"))?;
         let path = dir.join(format!("{name}.xml"));
         std::fs::write(&path, xml).map_err(|e| e.to_string())?;
         list.push_str(&format!("{name} {end} {hout}\n"));

@@ -187,7 +187,8 @@ fn tier_c_contact_matches_mujoco_macroscopically() {
 #[test]
 fn contact_cases_map_onto_mujoco() {
     for case in cases::contact_cases() {
-        let xml = cases::mjcf(&case.system).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        let xml = cases::mjcf(&case.system, case.linearize_at)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.name));
         assert!(xml.contains("<pair "), "{}", case.name);
         assert_eq!(
             write_mjcf(&case.system).unwrap_err().code,

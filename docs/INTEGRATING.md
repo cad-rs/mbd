@@ -221,7 +221,9 @@ An unmodelled pair is `contact_unsupported`.
 - Cross-check: on linear contacts mapped onto MuJoCo's soft contact
   (`tests/tier_c/README.md`), restitution, contact duration, impact
   velocities, the sliding-to-rolling transition and a slide distance agree
-  with MuJoCo to 1e-3 relative. One convention to know: the force acts in
+  with MuJoCo to 1e-3 relative (a Hertzian contact, which MuJoCo cannot
+  express, is compared through an energy-equivalent linear spring). One
+  convention to know: the force acts in
   the middle of the overlap, so a ball resting at penetration `δ` rolls on
   the radius `r − δ/2`.
 
