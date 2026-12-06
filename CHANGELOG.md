@@ -12,6 +12,38 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact)
 
+### Code review of M5 — deduplication and simplification
+
+- Joint friction and contact dispatch per element in `applied_forces` and
+  `energy`, like every other force element (no second pass over the
+  force table, no `has_friction` / `has_contact` guards). Their loads now
+  accumulate in element-id order with the rest, so a system with another
+  element after a friction or contact element differs from before at
+  rounding level only; everything else is bit-identical (Tier B/C exports,
+  adapter CSV, trajectories, statistics, reactions, statics, friction and
+  contact reports).
+- One copy of each shared piece: the `STEP` ramp, the slip floor and the
+  Stribeck parameter gate (`friction`), the point-load rule (`dynamics`),
+  a marker's world rotation (`Problem`), the reported reaction convention
+  (`reaction`, now also used by joint friction), the minimum-norm static
+  multipliers, and the rigid-body point velocity.
+- Joint friction: "no reaction known" is explicit (`Loads` with no
+  multipliers) instead of a slice of the wrong length; load-independent
+  friction no longer forms the joint wrench it would multiply by zero;
+  the MJCF `frictionloss` rule lives in `friction`.
+- Integrator: the dense fallback factors the non-symmetric friction `λ`
+  block directly; the Woodbury correction is kept for the sparse LDLᵀ,
+  where it is as accurate as that factorization (the docs no longer claim
+  exactness for both paths).
+- Validation: one pass over the force elements; two friction elements on
+  one joint are the new `duplicate_friction` (was `friction_unsupported`).
+- Removed the unused `contact::contact_points`; `energy()` documents the
+  contact penalty energy it already counted.
+- Tests: the stiction benchmark builds its slipping case instead of
+  patching it through an `if let` that could silently miss; Tier C names
+  its energy limit (`ENERGY_LIMIT`, `Case::energy_limit`); shared rigs and
+  a shared HHT step fixture instead of copies (124 tests).
+
 ### M5-2 — contact and impact
 
 - `ForceElement::Contact` (new `contact` module): penalty contact between
