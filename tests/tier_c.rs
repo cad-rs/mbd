@@ -123,3 +123,72 @@ fn mjcf_refuses_what_it_cannot_express() {
         codes::MJCF_UNSUPPORTED
     );
 }
+
+/// Contact (M5-3): this crate's penalty contact against MuJoCo's soft
+/// contact on the same scenes, mapped by `cases::mjcf`. The models differ,
+/// so the comparison is macroscopic — restitution, contact duration, the
+/// velocities after an impact, the sliding-to-rolling transition, a slide
+/// distance — each to its case's tolerance, measured the same way on both
+/// engines' tracks. This crate runs at a 1e-9 local tolerance (impact work
+/// wants it tight, `docs/INTEGRATING.md` §5b).
+#[test]
+fn tier_c_contact_matches_mujoco_macroscopically() {
+    let settings = HhtSettings {
+        error_tol: Some(1e-9),
+        ..HhtSettings::default()
+    };
+    let mut failures = Vec::new();
+    for case in cases::contact_cases() {
+        let reference = load(case.name);
+        let sim = simulate(&case.system, &reference.times, &settings).unwrap();
+        let ours = cases::Track {
+            times: reference.times.clone(),
+            bodies: case
+                .system
+                .bodies
+                .values()
+                .filter(|b| !b.grounded)
+                .map(|b| {
+                    let track = sim.frames.iter().map(|f| f.state.body_pose(b.id).unwrap().0);
+                    (b.id.0, track.collect())
+                })
+                .collect(),
+        };
+        let theirs = cases::Track {
+            times: reference.times.clone(),
+            bodies: reference
+                .bodies
+                .iter()
+                .map(|(name, samples)| {
+                    let track = samples.iter().map(|s| DVec3::new(s[0], s[1], s[2]));
+                    (name[1..].parse().unwrap(), track.collect())
+                })
+                .collect(),
+        };
+        for ((what, a), (_, b)) in (case.measure)(&ours).into_iter().zip((case.measure)(&theirs)) {
+            let relative = (a - b).abs() / b.abs();
+            println!(
+                "{}: {what}: ours {a:.6}, MuJoCo {b:.6} ({relative:.2e} relative; {})",
+                case.name, reference.source
+            );
+            if relative > case.tolerance {
+                failures.push(format!("{} {what}: {a} vs {b}", case.name));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The contact cases reach MuJoCo through the M5-3 mapping, and the
+/// exporter itself still refuses a contact (the models differ).
+#[test]
+fn contact_cases_map_onto_mujoco() {
+    for case in cases::contact_cases() {
+        let xml = cases::mjcf(&case.system).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        assert!(xml.contains("<pair "), "{}", case.name);
+        assert_eq!(
+            write_mjcf(&case.system).unwrap_err().code,
+            codes::MJCF_UNSUPPORTED
+        );
+    }
+}

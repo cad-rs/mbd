@@ -10,7 +10,25 @@
   validation gates; serde golden round-trip tests.
 - Dependency on `rcad-gcs` declared for the M1 position-level solver.
 
-## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact)
+## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
+
+### M5-3 — contact cross-checked against MuJoCo
+
+- Tier C gains four contact scenes compared with MuJoCo on macroscopic
+  quantities (the two contact models differ): a ball's impact on a plane
+  (restitution, contact duration), a head-on impact of two balls (the
+  velocities after it), a ball spinning up from sliding to rolling
+  (rolling speed, distance), a box sliding to rest (distance, time to 90 %
+  of it). MuJoCo 4.0.1 agrees to ≤ 1e-3 relative on every quantity.
+- The model mapping lives on the test side (`tests/tier_c/cases.rs::mjcf`,
+  documented in `tests/tier_c/README.md`): geoms with an explicit
+  `<pair>`, a linear contact as MuJoCo's direct spring-damper
+  `solref = (−k/m, −c/m)` at impedance 0.9999, friction as `condim 3` on
+  elliptic cones. `write_mjcf` still refuses contact.
+- New Tier A benchmark: a ball spinning up from sliding to rolling rolls
+  on `r − δ/2` (the penalty's force point is the middle of the overlap) at
+  `v₀/(1 + I/(m·ρ²))`, to 1e-6 — the one difference from MuJoCo that
+  shows (128 tests).
 
 ### Performance — joint friction and joint coordinates
 

@@ -52,3 +52,41 @@ RK4 holds the energy to 1e-14, so the remaining difference is this crate's
 integration error at 1e-10 — the practical floor of its index-3 scheme
 (tighter tolerances hit rounding, `ε/h` in the velocities). The limits in
 `cases.rs` keep ≥ 4x headroom.
+
+## Contact (M5-3)
+
+`tier_c_contact_matches_mujoco_macroscopically` runs four contact scenes
+(`cases::contact_cases`) in both engines. This crate's contact is a
+penalty force, MuJoCo's a soft constraint its solver resolves, so the
+comparison is macroscopic: each case measures a few quantities the same
+way on both engines' body tracks and compares them relatively.
+
+**Mapping** (`cases::mjcf`; `write_mjcf` itself still refuses contact):
+the system is exported without its contact elements, and each contact is
+added as MuJoCo geoms at its markers (sphere, capsule, box, plane;
+`contype = conaffinity = 0`) with an explicit `<pair>`. A linear contact
+`N = k·d + c·ḋ` becomes MuJoCo's direct spring-damper
+`solref = (−k/m, −c/m)`, `m` the reduced mass of the two bodies, at an
+impedance of 0.9999 (`solimp`): MuJoCo then enforces the contact
+acceleration `−(k·d + c·ḋ)/m` — the same law, without this crate's damping
+ramp at first touch (here 1 µm) and without a load-dependent resting
+penetration. Friction is `condim = 3` with the dynamic coefficient,
+elliptic cones and a 0.5 ms friction time constant. Only linear contacts
+(`exponent = 1`) map; a Hertzian law has no MuJoCo counterpart.
+
+| case | quantities | MuJoCo 4.0.1 vs this crate | tolerance |
+|---|---|---|---|
+| `sphere_impact` — a ball meets a plane at 1 m/s, no gravity, ζ ≈ 0.03 | restitution; contact duration | 4.8e-4; 1.6e-5 | 2e-3 |
+| `sphere_collision` — 1 kg ball hits a resting 3 kg ball | the two velocities after | 9.8e-4; 2.9e-4 | 3e-3 |
+| `rolling_sphere` — launched at 1 m/s without spin, μ = 0.3 | rolling speed; distance at 0.3 s | 3.5e-4; 1.6e-4 | 1.5e-3 |
+| `sliding_box` — slides to rest from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 1.3e-4; 9.4e-4 | 3e-3 |
+
+The closed forms hold in both: contact duration `π/ω_d`, slide distance
+`v₀²/(2μg)`, rolling at about `5/7` of the launch speed. The rolling speed
+shows the one convention that differs: this crate applies the contact
+force in the middle of the overlap, so a ball resting at penetration `δ`
+rolls on `r − δ/2` (0.713885 m/s here, against MuJoCo's 0.714137 on the
+full radius); `tests/contact_benchmarks.rs` pins that closed form to 1e-6.
+
+The regeneration commands above cover these cases too (`cases.txt` lists
+them; the runner is unchanged).

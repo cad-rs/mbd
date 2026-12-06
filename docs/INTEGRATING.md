@@ -188,6 +188,12 @@ An unmodelled pair is `contact_unsupported`.
 - Exports: contact has no MJCF counterpart in this crate's export (MuJoCo's
   soft contact is a different model), so a system with contact is
   `mjcf_unsupported`.
+- Cross-check: on linear contacts mapped onto MuJoCo's soft contact
+  (`tests/tier_c/README.md`), restitution, contact duration, impact
+  velocities, the sliding-to-rolling transition and a slide distance agree
+  with MuJoCo to 1e-3 relative. One convention to know: the force acts in
+  the middle of the overlap, so a ball resting at penetration `δ` rolls on
+  the radius `r − δ/2`.
 
 ## 6. Redundancy
 

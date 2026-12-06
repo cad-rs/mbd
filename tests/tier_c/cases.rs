@@ -5,6 +5,9 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
 use glam::{DMat3, DQuat, DVec3};
 use rcad_mbd::*;
 
@@ -407,6 +410,377 @@ fn rubbing_pendulum() -> Case {
         limits: (1e-6, 1e-2),
         energy_limit: 2e-3,
     }
+}
+
+// ── Contact (M5-3) ──────────────────────────────────────────────────────
+
+/// A contact case (roadmap M5-3). This crate's penalty contact and MuJoCo's
+/// soft contact constraint are different models, so only macroscopic
+/// quantities are compared ([`ContactCase::measure`], each to `tolerance`
+/// relative) — not trajectories. See `tests/tier_c/README.md`.
+pub struct ContactCase {
+    pub name: &'static str,
+    pub system: System,
+    pub end: f64,
+    pub hout: f64,
+    /// The quantities compared, measured the same way on either engine's
+    /// track.
+    pub measure: fn(&Track) -> Vec<(&'static str, f64)>,
+    /// Allowed relative difference of each quantity.
+    pub tolerance: f64,
+}
+
+/// Body-origin positions per output time (free bodies, by id), as either
+/// engine reports them.
+pub struct Track {
+    pub times: Vec<f64>,
+    pub bodies: BTreeMap<u64, Vec<DVec3>>,
+}
+
+impl Track {
+    /// The mean velocity of `body` between output samples `a` and `b`
+    /// (exact in free flight without gravity).
+    fn rate(&self, body: u64, a: usize, b: usize) -> DVec3 {
+        let p = &self.bodies[&body];
+        (p[b] - p[a]) / (self.times[b] - self.times[a])
+    }
+
+    /// When `f` of `body`'s position first goes negative and when it last
+    /// is, each linear between the samples around the crossing.
+    fn below(&self, body: u64, f: impl Fn(DVec3) -> f64) -> (f64, f64) {
+        let v: Vec<f64> = self.bodies[&body].iter().map(|p| f(*p)).collect();
+        let first = v.iter().position(|x| *x < 0.0).expect("it goes below");
+        let last = v.iter().rposition(|x| *x < 0.0).expect("it goes below");
+        let cross = |i: usize, j: usize| {
+            self.times[i] + (self.times[j] - self.times[i]) * v[i] / (v[i] - v[j])
+        };
+        (cross(first - 1, first), cross(last, last + 1))
+    }
+}
+
+pub fn contact_cases() -> Vec<ContactCase> {
+    vec![sphere_impact(), sphere_collision(), rolling_sphere(), sliding_box()]
+}
+
+/// The contact stiffness (N/m) and the sphere radius (m) of the cases.
+const CONTACT_K: f64 = 1.0e5;
+const RADIUS: f64 = 0.05;
+
+/// MuJoCo's damping acts from first touch; this crate ramps it in over the
+/// damping depth, here a micrometre (1 µs at the impact speeds used).
+const DAMPING_DEPTH: f64 = 1.0e-6;
+
+/// A linear (`e = 1`) contact element, with Coulomb friction `mu` if any.
+fn contact(
+    sys: &mut System,
+    first: ContactGeometry,
+    second: ContactGeometry,
+    damping: f64,
+    mu: Option<f64>,
+) {
+    sys.add_force(ForceElement::Contact {
+        id: ForceId(10),
+        name: "contact".into(),
+        first,
+        second,
+        impact: Impact {
+            stiffness: CONTACT_K,
+            exponent: 1.0,
+            damping,
+            damping_depth: DAMPING_DEPTH,
+        },
+        friction: mu.map(|mu| ContactFriction {
+            mu_static: mu,
+            mu_dynamic: mu,
+            stiction_velocity: 1.0e-3,
+            friction_velocity: 1.0e-3,
+        }),
+    })
+    .unwrap();
+}
+
+/// A solid ball of radius [`RADIUS`] with marker `id` at its centre.
+fn ball(sys: &mut System, id: u64, mass: f64, at: DVec3, velocity: DVec3) {
+    link(
+        sys,
+        id,
+        mass,
+        DVec3::ZERO,
+        DVec3::splat(0.4 * mass * RADIUS * RADIUS),
+        at,
+        DQuat::IDENTITY,
+    );
+    sys.bodies.get_mut(&BodyId(id)).unwrap().velocity = velocity;
+    marker(sys, id, id, DVec3::ZERO, DQuat::IDENTITY);
+}
+
+fn sphere(marker: u64) -> ContactGeometry {
+    ContactGeometry::Sphere {
+        marker: MarkerId(marker),
+        radius: RADIUS,
+    }
+}
+
+/// The ground plane: world XY, marker 1.
+fn floor(sys: &mut System) {
+    ground(sys);
+    marker(sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+}
+
+/// A ball meets a plane at 1 m/s with no gravity: the restitution and the
+/// contact duration of a lightly damped linear contact (ζ ≈ 0.03).
+fn sphere_impact() -> ContactCase {
+    let mut sys = System::new("sphere impact");
+    floor(&mut sys);
+    ball(
+        &mut sys,
+        2,
+        1.0,
+        DVec3::new(0.0, 0.0, RADIUS + 0.01),
+        DVec3::new(0.0, 0.0, -1.0),
+    );
+    contact(&mut sys, sphere(2), ContactGeometry::Plane { marker: MarkerId(1) }, 20.0, None);
+    ContactCase {
+        name: "sphere_impact",
+        system: sys,
+        end: 0.035,
+        hout: 1.0e-4,
+        measure: |t| {
+            let n = t.times.len();
+            let v_in = -t.rate(2, 0, 50).z;
+            let v_out = t.rate(2, n - 51, n - 1).z;
+            let (touch, leave) = t.below(2, |p| p.z - RADIUS);
+            vec![("restitution", v_out / v_in), ("contact duration (s)", leave - touch)]
+        },
+        // MuJoCo 4.0.1: observed 4.8e-4 (restitution) and 1.6e-5 (duration).
+        tolerance: 2e-3,
+    }
+}
+
+/// A 1 kg ball hits a resting 3 kg ball head-on at 1 m/s, no gravity: the
+/// velocities after the impact (the reduced mass sets the contact's
+/// dynamics in both engines).
+fn sphere_collision() -> ContactCase {
+    let mut sys = System::new("sphere collision");
+    ball(
+        &mut sys,
+        1,
+        1.0,
+        DVec3::new(-RADIUS - 0.01, 0.0, 0.0),
+        DVec3::new(1.0, 0.0, 0.0),
+    );
+    ball(&mut sys, 2, 3.0, DVec3::new(RADIUS + 0.01, 0.0, 0.0), DVec3::ZERO);
+    contact(&mut sys, sphere(1), sphere(2), 20.0, None);
+    ContactCase {
+        name: "sphere_collision",
+        system: sys,
+        end: 0.05,
+        hout: 1.0e-4,
+        measure: |t| {
+            let n = t.times.len();
+            vec![
+                ("first ball after (m/s)", t.rate(1, n - 51, n - 1).x),
+                ("second ball after (m/s)", t.rate(2, n - 51, n - 1).x),
+            ]
+        },
+        // MuJoCo 4.0.1: observed 9.8e-4 and 2.9e-4.
+        tolerance: 3e-3,
+    }
+}
+
+/// A ball launched along the ground at 1 m/s without spin (μ = 0.3): it
+/// slides until friction has spun it up to rolling, at `5/7` of the launch
+/// speed after `2·v₀/(7·μ·g)` — independent of the contact stiffness.
+fn rolling_sphere() -> ContactCase {
+    let mut sys = System::new("rolling sphere");
+    gravity(&mut sys, -DVec3::Z);
+    floor(&mut sys);
+    // Resting at the static penetration `m·g/k`, so it does not bounce.
+    let sag = STANDARD_GRAVITY / CONTACT_K;
+    ball(
+        &mut sys,
+        2,
+        1.0,
+        DVec3::new(0.0, 0.0, RADIUS - sag),
+        DVec3::new(1.0, 0.0, 0.0),
+    );
+    let critical = 2.0 * CONTACT_K.sqrt();
+    contact(
+        &mut sys,
+        sphere(2),
+        ContactGeometry::Plane { marker: MarkerId(1) },
+        0.5 * critical,
+        Some(0.3),
+    );
+    ContactCase {
+        name: "rolling_sphere",
+        system: sys,
+        end: 0.3,
+        hout: 1.0e-3,
+        measure: |t| {
+            let n = t.times.len();
+            let p = &t.bodies[&2];
+            vec![
+                ("rolling speed (m/s)", t.rate(2, n - 101, n - 1).x),
+                ("distance at 0.3 s (m)", p[n - 1].x - p[0].x),
+            ]
+        },
+        // MuJoCo 4.0.1: observed 3.5e-4 and 1.6e-4.
+        tolerance: 1.5e-3,
+    }
+}
+
+/// A box slides to rest at 1 m/s (μ = 0.3): its corners carry it, and it
+/// stops after `v₀²/(2·μ·g)`.
+fn sliding_box() -> ContactCase {
+    let mut sys = System::new("sliding box");
+    gravity(&mut sys, -DVec3::Z);
+    floor(&mut sys);
+    let (h, m) = (DVec3::new(0.1, 0.1, 0.05), 1.0);
+    let inertia = DVec3::new(h.y * h.y + h.z * h.z, h.x * h.x + h.z * h.z, h.x * h.x + h.y * h.y) * m / 3.0;
+    // Four corners share the weight at rest.
+    let sag = m * STANDARD_GRAVITY / (4.0 * CONTACT_K);
+    link(&mut sys, 2, m, DVec3::ZERO, inertia, DVec3::new(0.0, 0.0, h.z - sag), DQuat::IDENTITY);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(1.0, 0.0, 0.0);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    let critical = 2.0 * (CONTACT_K * m / 4.0).sqrt();
+    contact(
+        &mut sys,
+        ContactGeometry::Box {
+            marker: MarkerId(2),
+            half_extents: h,
+        },
+        ContactGeometry::Plane { marker: MarkerId(1) },
+        0.5 * critical,
+        Some(0.3),
+    );
+    ContactCase {
+        name: "sliding_box",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| {
+            let x: Vec<f64> = t.bodies[&2].iter().map(|p| p.x - t.bodies[&2][0].x).collect();
+            let distance = *x.last().unwrap();
+            let k = x.iter().position(|v| *v >= 0.9 * distance).unwrap();
+            let t90 = t.times[k - 1]
+                + (t.times[k] - t.times[k - 1]) * (0.9 * distance - x[k - 1]) / (x[k] - x[k - 1]);
+            vec![("slide distance (m)", distance), ("time to 90 % of it (s)", t90)]
+        },
+        // MuJoCo 4.0.1: observed 1.3e-4 (distance) and 9.4e-4 (its soft
+        // friction decelerates a little more slowly at first).
+        tolerance: 3e-3,
+    }
+}
+
+/// The MJCF of a Tier C system. Without contact elements, exactly
+/// [`write_mjcf`]. With them — which the exporter refuses, the two contact
+/// models being different — the system without its contacts, plus the
+/// M5-3 model mapping:
+/// - each geometry a MuJoCo geom at its marker (sphere, capsule, box,
+///   plane), colliding only through its explicit `<pair>`;
+/// - a linear contact `N = k·d + c·ḋ` as MuJoCo's direct spring-damper
+///   `solref = (−k/m, −c/m)`, `m` the reduced mass of the two bodies, at
+///   impedance 0.9999 (`solimp`): the contact acceleration `−(k·d + c·ḋ)/m`
+///   in both engines, MuJoCo's without the damping ramp at first touch and
+///   without a load-dependent resting penetration;
+/// - friction as `condim = 3` with the dynamic coefficient, elliptic cones
+///   and a fast friction time constant (`solreffriction`).
+pub fn mjcf(sys: &System) -> Result<String, String> {
+    let contacts: Vec<&ForceElement> = sys
+        .forces
+        .values()
+        .filter(|f| f.contact_pair().is_some())
+        .collect();
+    let mut bare = sys.clone();
+    bare.forces.retain(|_, f| f.contact_pair().is_none());
+    let mut xml = write_mjcf(&bare).map_err(|e| e.to_string())?;
+    if contacts.is_empty() {
+        return Ok(xml);
+    }
+    let replace = |xml: &mut String, from: &str, to: &str| -> Result<(), String> {
+        if xml.matches(from).count() != 1 {
+            return Err(format!("the export has no single `{from}`"));
+        }
+        *xml = xml.replacen(from, to, 1);
+        Ok(())
+    };
+    replace(&mut xml, "<flag contact=\"disable\" energy=\"enable\"/>", "<flag energy=\"enable\"/>")?;
+    replace(&mut xml, "<option timestep=", "<option cone=\"elliptic\" timestep=")?;
+    let state = position_ic(sys, 0.0).map_err(|e| e.to_string())?;
+    let mut pairs = String::new();
+    for element in contacts {
+        let ForceElement::Contact {
+            id,
+            first,
+            second,
+            impact,
+            friction,
+            ..
+        } = element
+        else {
+            unreachable!()
+        };
+        if impact.exponent != 1.0 {
+            return Err(format!("contact {}: only a linear contact maps onto MuJoCo's", id.0));
+        }
+        let mut inverse_mass = 0.0;
+        for (k, g) in [first, second].into_iter().enumerate() {
+            let name = format!("c{}_{}", id.0, k + 1);
+            let marker = &sys.markers[&g.marker()];
+            let body = &sys.bodies[&marker.body];
+            let shape = match g {
+                ContactGeometry::Sphere { radius, .. } => format!("type=\"sphere\" size=\"{radius}\""),
+                ContactGeometry::Capsule {
+                    radius,
+                    half_length,
+                    ..
+                } => format!("type=\"capsule\" size=\"{radius} {half_length}\""),
+                ContactGeometry::Box { half_extents: e, .. } => {
+                    format!("type=\"box\" size=\"{} {} {}\"", e.x, e.y, e.z)
+                }
+                ContactGeometry::Plane { .. } => "type=\"plane\" size=\"0 0 1\"".to_string(),
+                ContactGeometry::Point { .. } => {
+                    return Err(format!("contact {}: a point has no MuJoCo geom", id.0))
+                }
+            };
+            // The marker in its body's frame; a grounded body is the world.
+            let (pos, quat, parent) = if body.grounded {
+                let (t, r) = state.body_pose(body.id).unwrap();
+                (t + r * marker.translation, r * marker.rotation, "  <worldbody>\n".to_string())
+            } else {
+                inverse_mass += 1.0 / body.mass_kg;
+                let open = xml
+                    .lines()
+                    .find(|l| l.trim_start().starts_with(&format!("<body name=\"b{}\" ", body.id.0)))
+                    .ok_or(format!("body {} is not in the export", body.id.0))?;
+                (marker.translation, marker.rotation, format!("{open}\n"))
+            };
+            let indent = " ".repeat(parent.len() - parent.trim_start().len() + 2);
+            let geom = format!(
+                "{indent}<geom name=\"{name}\" {shape} pos=\"{} {} {}\" quat=\"{} {} {} {}\" contype=\"0\" conaffinity=\"0\"/>\n",
+                pos.x, pos.y, pos.z, quat.w, quat.x, quat.y, quat.z
+            );
+            replace(&mut xml, &parent, &format!("{parent}{geom}"))?;
+        }
+        let m = 1.0 / inverse_mass;
+        let friction = match friction {
+            Some(f) => format!(
+                " condim=\"3\" friction=\"{0} {0} 0 0 0\" solreffriction=\"0.0005 1\"",
+                f.mu_dynamic
+            ),
+            None => " condim=\"1\"".to_string(),
+        };
+        let _ = writeln!(
+            pairs,
+            "    <pair geom1=\"c{0}_1\" geom2=\"c{0}_2\"{friction} solref=\"{1} {2}\" solimp=\"0.9999 0.9999 0.001 0.5 2\"/>",
+            id.0,
+            -impact.stiffness / m,
+            -impact.damping / m
+        );
+    }
+    replace(&mut xml, "</mujoco>", &format!("  <contact>\n{pairs}  </contact>\n</mujoco>"))?;
+    Ok(xml)
 }
 
 /// A MuJoCo reference: per body `b{id}`, per output time

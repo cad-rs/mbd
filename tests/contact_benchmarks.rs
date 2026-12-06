@@ -396,6 +396,56 @@ fn a_sliding_box_slows_at_the_coulomb_rate() {
     close(friction.x, -mu * M * G, 5.0e-3, "friction force");
 }
 
+/// A ball launched along the ground without spin slides until friction has
+/// spun it up to rolling. The penalty's contact point is the middle of the
+/// overlap, so the ball rolls on the radius `ρ = r − δ/2` (`δ = m·g/k` its
+/// resting penetration): it rolls on at `v₀/(1 + I/(m·ρ²))` — `5/7·v₀` for
+/// a rigid ball — after sliding for `(v₀ − v)/(μ·g)` at the Coulomb rate.
+/// (MuJoCo's contact rolls on the full radius: Tier C's `rolling_sphere`.)
+#[test]
+fn a_sliding_ball_spins_up_to_rolling() {
+    let (r, k, mu, v0) = (0.05, 1.0e5, 0.3, 1.0);
+    let inertia = 0.4 * M * r * r;
+    let delta = M * G / k;
+    let mut sys = on_the_ground(
+        true,
+        DVec3::new(0.0, 0.0, r - delta),
+        DQuat::IDENTITY,
+        DVec3::splat(inertia),
+    );
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(v0, 0.0, 0.0);
+    let impact = Impact {
+        stiffness: k,
+        exponent: 1.0,
+        // Half the critical damping of the ball on its contact spring.
+        damping: (k * M).sqrt(),
+        damping_depth: 1.0e-5,
+    };
+    sys.add_force(contact(10, sphere(2, r), plane(), impact, rubbing(mu)))
+        .unwrap();
+    let settings = HhtSettings {
+        error_tol: Some(1.0e-9),
+        ..HhtSettings::default()
+    };
+    let end = 0.3;
+    let run = simulate(&sys, &grid(end, 0.01), &settings).unwrap();
+
+    let rho = r - 0.5 * delta;
+    let rolling = v0 / (1.0 + inertia / (M * rho * rho));
+    let slide = (v0 - rolling) / (mu * G);
+    let last = run.frames.last().unwrap();
+    let twist = last.velocity[&BodyId(2)];
+    close(twist.linear.x, rolling, 1.0e-6, "rolling speed");
+    close(twist.angular.y * rho, rolling, 1.0e-6, "no slip at the contact point");
+    let distance = v0 * slide - 0.5 * mu * G * slide * slide + rolling * (end - slide);
+    close(
+        last.state.body_pose(BodyId(2)).unwrap().0.x,
+        distance,
+        1.0e-5,
+        "distance covered",
+    );
+}
+
 /// A capsule lying on a plane rests on both end spheres (half the weight
 /// each); tilted, only the lower end carries anything.
 #[test]

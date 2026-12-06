@@ -29,12 +29,19 @@ fn main() {
 fn export(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut list = String::new();
-    for case in cases::all() {
-        let xml = rcad_mbd::write_mjcf(&case.system)
-            .map_err(|e| format!("{}: {e}", case.name))?;
-        let path = dir.join(format!("{}.xml", case.name));
+    let all = cases::all()
+        .into_iter()
+        .map(|c| (c.name, c.system, c.end, c.hout))
+        .chain(
+            cases::contact_cases()
+                .into_iter()
+                .map(|c| (c.name, c.system, c.end, c.hout)),
+        );
+    for (name, system, end, hout) in all {
+        let xml = cases::mjcf(&system).map_err(|e| format!("{name}: {e}"))?;
+        let path = dir.join(format!("{name}.xml"));
         std::fs::write(&path, xml).map_err(|e| e.to_string())?;
-        list.push_str(&format!("{} {} {}\n", case.name, case.end, case.hout));
+        list.push_str(&format!("{name} {end} {hout}\n"));
         println!("wrote {}", path.display());
     }
     std::fs::write(dir.join("cases.txt"), list).map_err(|e| e.to_string())

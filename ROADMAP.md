@@ -48,7 +48,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | **Joint reactions** (bearing loads — the commercial headline feature) | M2 | λ recovery |
 | Result trajectories / energy / momentum audit | M2 | |
 | Joint friction | M5-1 **done** | Commercial staple but mathematically dirty (Stribeck); load-dependent, so after reactions |
-| Contact/impact | M5-2 **done** | Penalty contact on primitives (kernel-neutral); mesh / B-rep contact is the consumer's |
+| Contact/impact | M5-2 **done**, M5-3 cross-check **done** | Penalty contact on primitives (kernel-neutral); mesh / B-rep contact is the consumer's |
 | Flexible bodies / control co-simulation | excluded | Different order of magnitude |
 
 **Red line**: no M5 field is pre-seeded in M0–M4 models.
@@ -335,11 +335,26 @@ Kernel-neutral penalty contact between primitives, as
 - Not exported to MJCF (MuJoCo's soft contact is a different model):
   `mjcf_unsupported`.
 
-#### M5-3 (optional) Second-engine contact cross-check
-Chrono (SMC penalty contact) or MuJoCo at matched macroscopic quantities
-(restitution, contact duration, slide distance) — the models differ, so
-only macroscopic agreement is meaningful, as `rubbing_pendulum` already
-shows for friction.
+#### M5-3 Second-engine contact cross-check — **done**
+MuJoCo at matched macroscopic quantities — the models differ (penalty
+against a soft contact constraint), so only macroscopic agreement is
+meaningful, as `rubbing_pendulum` already shows for friction.
+- **Mapping** (test side, `tests/tier_c/cases.rs::mjcf`; the exporter
+  keeps refusing contact): geometries as MuJoCo geoms with an explicit
+  `<pair>`; a linear contact `k·d + c·ḋ` as MuJoCo's direct spring-damper
+  `solref = (−k/m, −c/m)` (`m` the reduced mass) at impedance 0.9999, so
+  both engines give the contact acceleration `−(k·d + c·ḋ)/m`; friction
+  as `condim 3` with elliptic cones.
+- **Cases** (`tests/tier_c.rs`, measured the same way on both tracks):
+  a ball's impact on a plane (restitution, contact duration), a head-on
+  impact of two balls (velocities after it), a ball spinning up from
+  sliding to rolling (rolling speed, distance), a box sliding to rest
+  (distance, time to 90 % of it). MuJoCo 4.0.1 agrees to ≤ 1e-3 relative
+  on every quantity.
+- The one model difference that shows: the penalty's force point is the
+  middle of the overlap, so a resting ball rolls on `r − δ/2` (`δ` its
+  penetration) — a Tier A benchmark pins that closed form to 1e-6.
+- Chrono (SMC penalty contact) was not added; it remains an option.
 
 ## 5. Module layout
 
@@ -371,7 +386,7 @@ src/
 |---|---|---|
 | **A Analytic closed form** | mathematical truth | free fall a=g; small-angle pendulum period 2π√(l/g) + energy conservation; spring-mass ω=√(k/m); damped oscillation three-regime closed form; crank-slider x=r·cosθ+√(l²−r²sin²θ); four-bar Freudenstein; gear ratio and torque balance ω₁T₁=ω₂T₂; **long-run angular-momentum drift with no external force** (integrator quality metric) |
 | **B OndselSolver reference poses + reactions** | `.asmt` samples → independent exe → reference JSON | position/velocity/acceleration levels (all three complete) + joint/motion reaction series (inverse dynamics, with gravity; M2). The gap doc Phase 5 methodology; OndselSolver is local |
-| **C Open-source MBD cross-check** | MuJoCo (Python via uv; `write_mjcf` export, `tests/tier_c/`) — Project Chrono optional later | tolerance-level sanity (minimal coordinates, RK4; soft loop equalities); cross-check only, no alignment |
+| **C Open-source MBD cross-check** | MuJoCo (Python via uv; `write_mjcf` export, `tests/tier_c/`) — Project Chrono optional later | tolerance-level sanity (minimal coordinates, RK4; soft loop equalities); contact on macroscopic quantities only (M5-3); cross-check only, no alignment |
 
 Plus: crate-level golden (system serialization bytes stable) and
 determinism tests (same input → same trajectory).
