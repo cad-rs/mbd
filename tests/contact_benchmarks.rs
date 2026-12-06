@@ -44,6 +44,7 @@ fn rubbing(mu: f64) -> Option<ContactFriction> {
         mu_dynamic: mu,
         stiction_velocity: 1.0e-4,
         friction_velocity: 1.0e-4,
+        rolling: None,
     })
 }
 
@@ -446,6 +447,60 @@ fn a_sliding_ball_spins_up_to_rolling() {
     );
 }
 
+/// Rolling resistance: a ball rolling on the ground feels the couple
+/// `e·N` against its rolling and decelerates, still rolling, at
+/// `e·g / (ρ·(1 + I/(m·ρ²)))` (`ρ = r − δ/2` its rolling radius, as above);
+/// the reported couple is `e·m·g`.
+#[test]
+fn rolling_resistance_brakes_a_rolling_ball() {
+    let (r, k, lever, v0) = (0.05, 1.0e5, 2.0e-3, 1.0);
+    let inertia = 0.4 * M * r * r;
+    let delta = M * G / k;
+    let rho = r - 0.5 * delta;
+    let mut sys = on_the_ground(
+        true,
+        DVec3::new(0.0, 0.0, r - delta),
+        DQuat::IDENTITY,
+        DVec3::splat(inertia),
+    );
+    let ball = sys.bodies.get_mut(&BodyId(2)).unwrap();
+    ball.velocity = DVec3::new(v0, 0.0, 0.0);
+    ball.angular_velocity = DVec3::new(0.0, v0 / rho, 0.0);
+    let impact = Impact {
+        stiffness: k,
+        exponent: 1.0,
+        damping: (k * M).sqrt(),
+        damping_depth: 1.0e-5,
+    };
+    let friction = ContactFriction {
+        rolling: Some(RollingResistance {
+            lever,
+            transition: 1.0e-2,
+        }),
+        ..rubbing(0.5).unwrap()
+    };
+    sys.add_force(contact(10, sphere(2, r), plane(), impact, Some(friction)))
+        .unwrap();
+    let settings = HhtSettings {
+        error_tol: Some(1.0e-9),
+        ..HhtSettings::default()
+    };
+    let end = 0.5;
+    let run = simulate(&sys, &grid(end, 0.05), &settings).unwrap();
+
+    let a = lever * G / (rho * (1.0 + inertia / (M * rho * rho)));
+    let last = run.frames.last().unwrap();
+    close(last.velocity[&BodyId(2)].linear.x, v0 - a * end, 1.0e-5, "speed");
+    close(
+        last.state.body_pose(BodyId(2)).unwrap().0.x,
+        v0 * end - 0.5 * a * end * end,
+        1.0e-5,
+        "distance",
+    );
+    let couple = last.contacts(&sys).unwrap()[0].rolling_torque;
+    close(couple.y, -lever * M * G, 1.0e-6, "rolling-resistance couple");
+}
+
 /// A capsule lying on a plane rests on both end spheres (half the weight
 /// each); tilted, only the lower end carries anything.
 #[test]
@@ -687,6 +742,20 @@ fn contact_validation_names_its_codes() {
                 mu_dynamic: 0.4,
                 stiction_velocity: 1.0e-3,
                 friction_velocity: 1.0e-2,
+                rolling: None,
+            }),
+        ),
+        contact(
+            10,
+            sphere(2, 0.05),
+            plane(),
+            hertz(1.0e6),
+            Some(ContactFriction {
+                rolling: Some(RollingResistance {
+                    lever: 1.0e-3,
+                    transition: 0.0,
+                }),
+                ..rubbing(0.3).unwrap()
             }),
         ),
     ] {
@@ -740,6 +809,28 @@ fn contact_serializes_with_defaults() {
     };
     assert_eq!(friction, None, "frictionless unless the document says so");
     assert_eq!(impact, Impact::default(), "the Adams IMPACT defaults");
+    // Rolling resistance round-trips, and a friction document from before
+    // it (M5-2) reads as having none.
+    let rolling = contact(
+        10,
+        sphere(2, 0.05),
+        plane(),
+        Impact::default(),
+        Some(ContactFriction {
+            rolling: Some(RollingResistance {
+                lever: 1.0e-3,
+                transition: 1.0e-2,
+            }),
+            ..rubbing(0.3).unwrap()
+        }),
+    );
+    let text = serde_json::to_string(&rolling).unwrap();
+    assert_eq!(serde_json::from_str::<ForceElement>(&text).unwrap(), rolling);
+    let before: ContactFriction = serde_json::from_str(
+        r#"{"mu_static":0.3,"mu_dynamic":0.3,"stiction_velocity":0.0001,"friction_velocity":0.0001}"#,
+    )
+    .unwrap();
+    assert_eq!(Some(before), rubbing(0.3));
 }
 
 /// The integrator through real impact events: a ball bouncing on a plane

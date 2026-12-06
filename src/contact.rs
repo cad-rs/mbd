@@ -25,6 +25,11 @@
 //! contact plane, `μ(|v_t|)·N`, with the same Stribeck curve joint
 //! friction uses ([`crate::friction`]).
 //!
+//! **Rolling resistance** (optional, [`RollingResistance`]): a couple
+//! `lever·N` opposing the two geometries' relative angular velocity in the
+//! contact plane — MuJoCo's rolling friction, RecurDyn's rolling friction —
+//! ramped in over a transition angular speed.
+//!
 //! **Step size.** A penalty contact is a stiff spring that switches on,
 //! and the integrator pays for it in step size: on a bouncing ball with
 //! `k = 1e8 N/m^1.5` the worst energy error over three bounces is 1.3e-2
@@ -211,6 +216,25 @@ pub struct ContactFriction {
     pub stiction_velocity: f64,
     /// Slip at and beyond which it is `mu_dynamic` (m/s).
     pub friction_velocity: f64,
+    /// Rolling resistance, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolling: Option<RollingResistance>,
+}
+
+/// Rolling resistance: the deformation of a rolling contact moves the
+/// normal force ahead of the contact point by `lever`, which resists the
+/// rolling with a couple `lever·N` — opposing the two geometries' relative
+/// angular velocity in the contact plane, on the first geometry, and
+/// equal and opposite on the second. `lever` is the rolling resistance
+/// coefficient times the rolling radius (MuJoCo's rolling friction
+/// coefficient). Like the sliding friction it is regularized: the couple
+/// ramps in (`STEP`) up to the relative angular speed `transition`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RollingResistance {
+    /// The lever (m).
+    pub lever: f64,
+    /// The relative angular speed at which the couple is full (rad/s).
+    pub transition: f64,
 }
 
 impl ContactFriction {
@@ -220,7 +244,16 @@ impl ContactFriction {
             self.mu_dynamic,
             self.stiction_velocity,
             self.friction_velocity,
-        )
+        )?;
+        match self.rolling {
+            Some(r) if !(r.lever.is_finite() && r.lever >= 0.0) => {
+                Err("rolling resistance needs a finite lever ≥ 0")
+            }
+            Some(r) if !(r.transition.is_finite() && r.transition > 0.0) => {
+                Err("rolling resistance needs a positive transition speed")
+            }
+            _ => Ok(()),
+        }
     }
 
     fn coefficient(&self, slip: f64) -> f64 {
@@ -257,6 +290,10 @@ pub struct ContactLoad {
     pub slip: f64,
     /// Friction force on the first geometry (N, world).
     pub friction_force: DVec3,
+    /// Rolling-resistance couple on the first geometry (N·m, world); the
+    /// second takes the opposite.
+    #[serde(default)]
+    pub rolling_torque: DVec3,
 }
 
 /// A geometry placed in the world: the solver's two shapes.
@@ -499,6 +536,8 @@ fn evaluate(
             "separate the geometries, or lower the stiffness so they cannot pass through each other",
         ));
     };
+    let spin = |m: MarkerId| vel[problem.slot_of[&problem.sys.markers[&m].body]].angular;
+    let relative_spin = spin(first.marker()) - spin(second.marker());
     let mut out = Vec::new();
     for (index, candidate) in candidates.into_iter().enumerate() {
         let relative = point_velocity(problem, params, vel, first.marker(), candidate.point)
@@ -514,6 +553,19 @@ fn evaluate(
             }
             _ => DVec3::ZERO,
         };
+        let rolling_torque = match friction.as_ref().and_then(|f| f.rolling) {
+            Some(r) if normal_force > 0.0 => {
+                let n = candidate.normal;
+                let rolling = relative_spin - relative_spin.dot(n) * n;
+                let speed = rolling.length();
+                if speed > SLIP_EPS {
+                    -r.lever * normal_force * smooth_step(speed / r.transition) * rolling / speed
+                } else {
+                    DVec3::ZERO
+                }
+            }
+            _ => DVec3::ZERO,
+        };
         out.push(ContactLoad {
             force_element: *id,
             index,
@@ -524,6 +576,7 @@ fn evaluate(
             normal_force,
             slip,
             friction_force,
+            rolling_torque,
         });
     }
     Ok(out)
@@ -550,6 +603,11 @@ pub(crate) fn apply(
         }
         point_force(problem, params, q, first.marker(), load.point, force);
         point_force(problem, params, q, second.marker(), load.point, -force);
+        if load.rolling_torque != DVec3::ZERO {
+            let slot = |m: MarkerId| problem.slot_of[&problem.sys.markers[&m].body];
+            q[slot(first.marker())].angular += load.rolling_torque;
+            q[slot(second.marker())].angular -= load.rolling_torque;
+        }
     }
     Ok(())
 }

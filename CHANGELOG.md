@@ -12,6 +12,25 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Rolling resistance
+
+- `ContactFriction::rolling: Option<RollingResistance>` (`lever`,
+  `transition`): a couple `lever·N` opposing the two geometries' relative
+  angular velocity in the contact plane, ramped in (`STEP`) over the
+  transition speed, on the first geometry and equal and opposite on the
+  second — MuJoCo's rolling friction, RecurDyn's rolling friction.
+  Independent of the sliding friction. `ContactLoad::rolling_torque`
+  reports it. Serde-default: earlier documents read unchanged, and
+  contacts without it compute exactly as before.
+- Tier A: a rolling ball decelerates at `lever·g/(ρ·(1 + I/(m·ρ²)))`, to
+  1e-5; a zero transition speed is `bad_force_element`.
+- Tier C `rolling_resistance` (MuJoCo `condim 6`): speed and distance
+  agree to ≤ 3.6e-4. MuJoCo shares one elliptic cone between sliding and
+  rolling friction, so the case uses μ = 2; at μ = 0.5 MuJoCo's ball creeps
+  and decelerates 1.2 % less (`tests/tier_c/README.md`). The README also
+  records that MuJoCo's contact chatters under the mapping while friction
+  is saturated, without moving the macroscopic quantities (131 tests).
+
 ### Studies report friction and contact
 
 - `ResultFrame::friction` / `contacts`: every joint friction element's

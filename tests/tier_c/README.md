@@ -71,8 +71,10 @@ impedance of 0.9999 (`solimp`): MuJoCo then enforces the contact
 acceleration `−(k·d + c·ḋ)/m` — the same law, without this crate's damping
 ramp at first touch (here 1 µm) and without a load-dependent resting
 penetration. Friction is `condim = 3` with the dynamic coefficient,
-elliptic cones and a 0.5 ms friction time constant. Only linear contacts
-(`exponent = 1`) map; a Hertzian law has no MuJoCo counterpart.
+elliptic cones and a 0.5 ms friction time constant; rolling resistance
+makes it `condim = 6` with the lever as MuJoCo's rolling coefficient. Only
+linear contacts (`exponent = 1`) map; a Hertzian law has no MuJoCo
+counterpart.
 
 | case | quantities | MuJoCo 4.0.1 vs this crate | tolerance |
 |---|---|---|---|
@@ -80,6 +82,7 @@ elliptic cones and a 0.5 ms friction time constant. Only linear contacts
 | `sphere_collision` — 1 kg ball hits a resting 3 kg ball | the two velocities after | 9.8e-4; 2.9e-4 | 3e-3 |
 | `rolling_sphere` — launched at 1 m/s without spin, μ = 0.3 | rolling speed; distance at 0.3 s | 3.5e-4; 1.6e-4 | 1.5e-3 |
 | `sliding_box` — slides to rest from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 1.3e-4; 9.4e-4 | 3e-3 |
+| `rolling_resistance` — rolls at 1 m/s against a 2 mm lever, μ = 2 | speed after 0.5 s; distance | 3.9e-5; 3.6e-4 | 1.5e-3 |
 
 The closed forms hold in both: contact duration `π/ω_d`, slide distance
 `v₀²/(2μg)`, rolling at about `5/7` of the launch speed. The rolling speed
@@ -87,6 +90,23 @@ shows the one convention that differs: this crate applies the contact
 force in the middle of the overlap, so a ball resting at penetration `δ`
 rolls on `r − δ/2` (0.713885 m/s here, against MuJoCo's 0.714137 on the
 full radius); `tests/contact_benchmarks.rs` pins that closed form to 1e-6.
+
+Two MuJoCo behaviours to know when reading these cases:
+- MuJoCo shares **one elliptic friction cone** between sliding and rolling
+  friction. With the rolling torque saturated at `lever·N`, little sliding
+  friction is left, and at μ = 0.5 the ball cannot be kept rolling: it
+  creeps (`v/(ω·r)` reaches 1.0046 in 0.5 s) and decelerates 1.2 % less
+  than rolling resistance alone gives. This crate's sliding friction and
+  rolling resistance are two independent laws (as in RecurDyn and the
+  textbooks), so `rolling_resistance` uses μ = 2, where MuJoCo's coupling
+  is down to 0.1 %, and compares the rolling resistance itself.
+- Under this mapping MuJoCo's contact **chatters while friction is
+  saturated** — the sliding phase of `rolling_sphere`, all of
+  `rolling_resistance` — the ball hopping by up to about a millimetre
+  and touching a few percent of the time. The impulses average out, which
+  is why the macroscopic quantities still agree; softer MuJoCo settings
+  (a time-constant `solref`, a lower impedance) reduce the hops but leave
+  the deceleration unchanged.
 
 The regeneration commands above cover these cases too (`cases.txt` lists
 them; the runner is unchanged).

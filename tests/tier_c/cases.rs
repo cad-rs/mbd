@@ -459,7 +459,13 @@ impl Track {
 }
 
 pub fn contact_cases() -> Vec<ContactCase> {
-    vec![sphere_impact(), sphere_collision(), rolling_sphere(), sliding_box()]
+    vec![
+        sphere_impact(),
+        sphere_collision(),
+        rolling_sphere(),
+        sliding_box(),
+        rolling_resistance(),
+    ]
 }
 
 /// The contact stiffness (N/m) and the sphere radius (m) of the cases.
@@ -470,13 +476,15 @@ const RADIUS: f64 = 0.05;
 /// damping depth, here a micrometre (1 µs at the impact speeds used).
 const DAMPING_DEPTH: f64 = 1.0e-6;
 
-/// A linear (`e = 1`) contact element, with Coulomb friction `mu` if any.
+/// A linear (`e = 1`) contact element, with Coulomb friction `mu` if any
+/// (and rolling resistance on it if any).
 fn contact(
     sys: &mut System,
     first: ContactGeometry,
     second: ContactGeometry,
     damping: f64,
     mu: Option<f64>,
+    rolling: Option<RollingResistance>,
 ) {
     sys.add_force(ForceElement::Contact {
         id: ForceId(10),
@@ -494,6 +502,7 @@ fn contact(
             mu_dynamic: mu,
             stiction_velocity: 1.0e-3,
             friction_velocity: 1.0e-3,
+            rolling,
         }),
     })
     .unwrap();
@@ -539,7 +548,7 @@ fn sphere_impact() -> ContactCase {
         DVec3::new(0.0, 0.0, RADIUS + 0.01),
         DVec3::new(0.0, 0.0, -1.0),
     );
-    contact(&mut sys, sphere(2), ContactGeometry::Plane { marker: MarkerId(1) }, 20.0, None);
+    contact(&mut sys, sphere(2), ContactGeometry::Plane { marker: MarkerId(1) }, 20.0, None, None);
     ContactCase {
         name: "sphere_impact",
         system: sys,
@@ -570,7 +579,7 @@ fn sphere_collision() -> ContactCase {
         DVec3::new(1.0, 0.0, 0.0),
     );
     ball(&mut sys, 2, 3.0, DVec3::new(RADIUS + 0.01, 0.0, 0.0), DVec3::ZERO);
-    contact(&mut sys, sphere(1), sphere(2), 20.0, None);
+    contact(&mut sys, sphere(1), sphere(2), 20.0, None, None);
     ContactCase {
         name: "sphere_collision",
         system: sys,
@@ -611,6 +620,7 @@ fn rolling_sphere() -> ContactCase {
         ContactGeometry::Plane { marker: MarkerId(1) },
         0.5 * critical,
         Some(0.3),
+        None,
     );
     ContactCase {
         name: "rolling_sphere",
@@ -653,6 +663,7 @@ fn sliding_box() -> ContactCase {
         ContactGeometry::Plane { marker: MarkerId(1) },
         0.5 * critical,
         Some(0.3),
+        None,
     );
     ContactCase {
         name: "sliding_box",
@@ -673,6 +684,57 @@ fn sliding_box() -> ContactCase {
     }
 }
 
+/// A ball rolling at 1 m/s against a rolling resistance of lever 2 mm: it
+/// decelerates at `e·g/(r·(1 + I/(m·r²)))`, still rolling. The sliding
+/// friction is high (μ = 2) because MuJoCo shares one elliptic friction cone
+/// between sliding and rolling: at μ = 0.5 the saturated rolling torque
+/// leaves it too little sliding friction to keep the ball rolling, and it
+/// creeps (1.2 % less deceleration); this crate's two laws are
+/// independent, so the case compares the rolling resistance alone.
+fn rolling_resistance() -> ContactCase {
+    let mut sys = System::new("rolling resistance");
+    gravity(&mut sys, -DVec3::Z);
+    floor(&mut sys);
+    let sag = STANDARD_GRAVITY / CONTACT_K;
+    ball(
+        &mut sys,
+        2,
+        1.0,
+        DVec3::new(0.0, 0.0, RADIUS - sag),
+        DVec3::new(1.0, 0.0, 0.0),
+    );
+    sys.bodies.get_mut(&BodyId(2)).unwrap().angular_velocity =
+        DVec3::new(0.0, 1.0 / (RADIUS - 0.5 * sag), 0.0);
+    let critical = 2.0 * CONTACT_K.sqrt();
+    contact(
+        &mut sys,
+        sphere(2),
+        ContactGeometry::Plane { marker: MarkerId(1) },
+        0.5 * critical,
+        Some(2.0),
+        Some(RollingResistance {
+            lever: 2.0e-3,
+            transition: 1.0e-2,
+        }),
+    );
+    ContactCase {
+        name: "rolling_resistance",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| {
+            let n = t.times.len();
+            let p = &t.bodies[&2];
+            vec![
+                ("speed at the end (m/s)", t.rate(2, n - 2, n - 1).x),
+                ("distance at 0.5 s (m)", p[n - 1].x - p[0].x),
+            ]
+        },
+        // MuJoCo 4.0.1: observed 3.9e-5 and 3.6e-4.
+        tolerance: 1.5e-3,
+    }
+}
+
 /// The MJCF of a Tier C system. Without contact elements, exactly
 /// [`write_mjcf`]. With them — which the exporter refuses, the two contact
 /// models being different — the system without its contacts, plus the
@@ -685,7 +747,8 @@ fn sliding_box() -> ContactCase {
 ///   in both engines, MuJoCo's without the damping ramp at first touch and
 ///   without a load-dependent resting penetration;
 /// - friction as `condim = 3` with the dynamic coefficient, elliptic cones
-///   and a fast friction time constant (`solreffriction`).
+///   and a fast friction time constant (`solreffriction`); with rolling
+///   resistance `condim = 6`, its lever as MuJoCo's rolling coefficient.
 pub fn mjcf(sys: &System) -> Result<String, String> {
     let contacts: Vec<&ForceElement> = sys
         .forces
@@ -765,10 +828,13 @@ pub fn mjcf(sys: &System) -> Result<String, String> {
         }
         let m = 1.0 / inverse_mass;
         let friction = match friction {
-            Some(f) => format!(
-                " condim=\"3\" friction=\"{0} {0} 0 0 0\" solreffriction=\"0.0005 1\"",
-                f.mu_dynamic
-            ),
+            Some(f) => {
+                let (condim, roll) = f.rolling.map_or((3, 0.0), |r| (6, r.lever));
+                format!(
+                    " condim=\"{condim}\" friction=\"{0} {0} 0 {roll} {roll}\" solreffriction=\"0.0005 1\"",
+                    f.mu_dynamic
+                )
+            }
             None => " condim=\"1\"".to_string(),
         };
         let _ = writeln!(
