@@ -79,7 +79,7 @@ fn tier_c_matches_mujoco() {
             "{}: worst |Δ| position {worst_p:.2e} m, rotation {worst_r:.2e} rad, energy {worst_e:.2e} J; energy drift ours {drift_ours:.1e} / MuJoCo {drift_theirs:.1e} J ({})",
             case.name, reference.source
         );
-        if worst_p >= case.limits.0 || worst_r >= case.limits.1 || worst_e >= case.limits.2 {
+        if worst_p >= case.limits.0 || worst_r >= case.limits.1 || worst_e >= case.energy_limit {
             failures.push(format!(
                 "{}: position {worst_p:e}, rotation {worst_r:e}, energy {worst_e:e}",
                 case.name

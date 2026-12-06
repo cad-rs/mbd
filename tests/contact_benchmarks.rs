@@ -95,7 +95,9 @@ fn hertzian_impact_has_its_closed_form_peak_and_restitution() {
         ..HhtSettings::default()
     };
     let sys = impact_rig(r, v0, hertz(k));
-    let times = grid(0.012, 1.0e-5);
+    // The output step is also the impulse quadrature's.
+    let h = 1.0e-5;
+    let times = grid(0.012, h);
     let run = simulate(&sys, &times, &settings).unwrap();
 
     let expected_peak = ((e + 1.0) * M * v0 * v0 / (2.0 * k)).powf(1.0 / (e + 1.0));
@@ -108,7 +110,7 @@ fn hertzian_impact_has_its_closed_form_peak_and_restitution() {
         assert_eq!(loads.len(), 1, "a sphere on a plane touches at one point");
         let load = loads[0];
         peak = peak.max(load.depth);
-        impulse += load.normal_force * 1.0e-5;
+        impulse += load.normal_force * h;
         if load.normal_force > 0.0 {
             first.get_or_insert(step);
             last = Some(step);
@@ -519,19 +521,12 @@ fn a_point_touches_like_a_zero_radius_sphere() {
 
     // Point against a sphere: the gap is the sphere's radius.
     let r = 0.05;
-    let mut pair = System::new("point-sphere");
-    pair.add_body(ground()).unwrap();
-    pair.add_body(part(
-        2,
-        M,
-        DVec3::ZERO,
-        DVec3::splat(0.01),
+    let mut pair = on_the_ground(
+        false,
         DVec3::new(0.0, 0.0, r - depth),
         DQuat::IDENTITY,
-    ))
-    .unwrap();
-    marker(&mut pair, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
-    marker(&mut pair, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+        DVec3::splat(0.01),
+    );
     pair.add_force(contact(
         10,
         sphere(2, r),

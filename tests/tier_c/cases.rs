@@ -13,12 +13,16 @@ pub struct Case {
     pub system: System,
     pub end: f64,
     pub hout: f64,
-    /// Worst deviation allowed: position (m), rotation (rad) and energy
-    /// (J). The energy limit is the same for every case whose only
-    /// difference is integration error; a case whose two engines model the
-    /// same physics differently says so where it is set.
-    pub limits: (f64, f64, f64),
+    /// Worst deviation allowed: position (m) and rotation (rad).
+    pub limits: (f64, f64),
+    /// Worst energy deviation allowed (J): [`ENERGY_LIMIT`] for every case
+    /// whose only difference is integration error; a case whose two engines
+    /// model the same physics differently says so where it is set.
+    pub energy_limit: f64,
 }
+
+/// Energy agreement (J) when both engines evaluate the same potentials.
+pub const ENERGY_LIMIT: f64 = 1e-5;
 
 pub fn all() -> Vec<Case> {
     vec![
@@ -134,7 +138,8 @@ fn double_pendulum() -> Case {
         system: sys,
         end: 2.0,
         hout: 0.01,
-        limits: (1e-6, 5e-6, 1e-5),
+        limits: (1e-6, 5e-6),
+        energy_limit: ENERGY_LIMIT,
     }
 }
 
@@ -208,7 +213,8 @@ fn spatial_chain() -> Case {
         system: sys,
         end: 1.5,
         hout: 0.01,
-        limits: (1e-5, 5e-4, 1e-5),
+        limits: (1e-5, 5e-4),
+        energy_limit: ENERGY_LIMIT,
     }
 }
 
@@ -234,7 +240,8 @@ fn tumbler() -> Case {
         system: sys,
         end: 3.0,
         hout: 0.01,
-        limits: (1e-5, 1e-5, 1e-5),
+        limits: (1e-5, 1e-5),
+        energy_limit: ENERGY_LIMIT,
     }
 }
 
@@ -299,7 +306,8 @@ fn cart_pendulum() -> Case {
         system: sys,
         end: 2.0,
         hout: 0.01,
-        limits: (1e-5, 1e-5, 1e-5),
+        limits: (1e-5, 1e-5),
+        energy_limit: ENERGY_LIMIT,
     }
 }
 
@@ -344,7 +352,8 @@ fn four_bar() -> Case {
         system: sys,
         end: 1.0,
         hout: 0.01,
-        limits: (2e-6, 2e-5, 1e-5),
+        limits: (2e-6, 2e-5),
+        energy_limit: ENERGY_LIMIT,
     }
 }
 
@@ -395,7 +404,8 @@ fn rubbing_pendulum() -> Case {
         // The friction regularizations differ, so this case is limited by
         // the models, not by integration error: observed 3.6e-3 rad and
         // 5.4e-4 J of the 0.3 J the friction takes out over the second.
-        limits: (1e-6, 1e-2, 2e-3),
+        limits: (1e-6, 1e-2),
+        energy_limit: 2e-3,
     }
 }
 

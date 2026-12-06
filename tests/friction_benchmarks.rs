@@ -220,22 +220,15 @@ fn coulomb_pendulum_decays_by_the_friction_torque() {
     }
     // Friction only ever removes energy (to the integrator's own energy
     // wobble, which is far below the friction's loss per step).
+    let total = |f: &DynamicFrame| energy(&sys, &f.state, &f.velocity).unwrap().total();
+    let first = total(&run.frames[0]);
     let mut previous = f64::INFINITY;
     for f in &run.frames {
-        let e = energy(&sys, &f.state, &f.velocity).unwrap().total();
+        let e = total(f);
         assert!(e <= previous + 1.0e-5, "energy grew at t = {}", f.time);
         previous = e;
     }
-    assert!(
-        energy(&sys, &run.frames.last().unwrap().state, &run.frames.last().unwrap().velocity)
-            .unwrap()
-            .total()
-            < energy(&sys, &run.frames[0].state, &run.frames[0].velocity)
-                .unwrap()
-                .total()
-                - 0.5,
-        "the run should have lost real energy"
-    );
+    assert!(previous < first - 0.5, "the run should have lost real energy");
 }
 
 /// A driven hinge with a loaded pin: the mechanism is fully prescribed, so
@@ -434,19 +427,16 @@ fn spherical_friction_brakes_a_spin() {
 #[test]
 fn stiction_holds_a_block_on_a_slope() {
     let (mu_s, deformation) = (0.8, 1.0e-4);
+    let holding = Fric {
+        mu_static: mu_s,
+        mu_dynamic: 0.5,
+        stiction_velocity: 1.0e-3,
+        friction_velocity: 1.0e-2,
+        max_stiction_deformation: deformation,
+        ..Fric::default()
+    };
     let (mut sys, down) = incline(SLOPE);
-    sys.add_force(
-        Fric {
-            mu_static: mu_s,
-            mu_dynamic: 0.5,
-            stiction_velocity: 1.0e-3,
-            friction_velocity: 1.0e-2,
-            max_stiction_deformation: deformation,
-            ..Fric::default()
-        }
-        .element(10, 1),
-    )
-    .unwrap();
+    sys.add_force(holding.element(10, 1)).unwrap();
     assert!(SLOPE.tan() < mu_s, "the slope must be holdable");
 
     let rest = static_equilibrium(&sys, 0.0, None).unwrap();
@@ -475,16 +465,17 @@ fn stiction_holds_a_block_on_a_slope() {
 
     // Beyond what stiction can hold, the block cannot rest on the slope:
     // the same solve with a coefficient below the slope does not converge.
-    let mut slipping = sys.clone();
-    if let Some(ForceElement::JointFriction {
-        mu_static,
-        mu_dynamic,
-        ..
-    }) = slipping.forces.get_mut(&ForceId(10))
-    {
-        *mu_static = 0.2;
-        *mu_dynamic = 0.2;
-    }
+    let (mut slipping, _) = incline(SLOPE);
+    slipping
+        .add_force(
+            Fric {
+                mu_static: 0.2,
+                mu_dynamic: 0.2,
+                ..holding
+            }
+            .element(10, 1),
+        )
+        .unwrap();
     let err = static_equilibrium(&slipping, 0.0, None).unwrap_err();
     assert!(
         err.code == codes::STATIC_NOT_CONVERGED || err.code == codes::DYNAMICS_SINGULAR,
@@ -660,7 +651,6 @@ fn friction_does_not_cost_the_integrator_its_convergence() {
                 stiction_velocity: 1.0e-3,
                 friction_velocity: 1.0e-2,
                 pin_radius: 0.08,
-                bending_arm: 0.0,
                 ..Fric::default()
             }
             .element(10, 1),
