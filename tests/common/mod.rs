@@ -79,23 +79,37 @@ pub fn joint(sys: &mut System, id: u64, kind: JointKind, m1: u64, m2: u64) {
     .unwrap();
 }
 
+/// One body jointed to the ground: `body` (id 2) on joint 1 of `kind`,
+/// between marker 1 on the ground and marker 2 on the body, both at their
+/// body's origin with the frames `frames`; `gravity` if any.
+pub fn jointed(
+    name: &str,
+    kind: JointKind,
+    gravity: Option<DVec3>,
+    body: Body,
+    frames: (DQuat, DQuat),
+) -> System {
+    let mut sys = System::new(name);
+    sys.gravity = gravity;
+    sys.add_body(ground()).unwrap();
+    sys.add_body(body).unwrap();
+    marker(&mut sys, 1, 1, DVec3::ZERO, frames.0);
+    marker(&mut sys, 2, 2, DVec3::ZERO, frames.1);
+    joint(&mut sys, 1, kind, 1, 2);
+    sys
+}
+
+/// Gravity −Y, the benchmark pendulums' and blocks'.
+pub fn down() -> Option<DVec3> {
+    Some(DVec3::new(0.0, -G, 0.0))
+}
+
 /// A compound pendulum: hinge (revolute 1 about world Z, markers 1 / 2) at
 /// the origin, center of mass `L` below the hinge in the body frame,
 /// gravity −Y, the link authored at hinge angle `theta`.
 pub fn pendulum(theta: f64) -> System {
-    let mut sys = System::new("pendulum");
-    sys.gravity = Some(DVec3::new(0.0, -G, 0.0));
-    sys.add_body(ground()).unwrap();
-    sys.add_body(link(
-        DVec3::new(0.0, -L, 0.0),
-        DVec3::ZERO,
-        DQuat::from_rotation_z(theta),
-    ))
-    .unwrap();
-    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
-    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
-    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
-    sys
+    let rod = link(DVec3::new(0.0, -L, 0.0), DVec3::ZERO, DQuat::from_rotation_z(theta));
+    jointed("pendulum", JointKind::Revolute, down(), rod, (DQuat::IDENTITY, DQuat::IDENTITY))
 }
 
 /// `0, step, …, end`.

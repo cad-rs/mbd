@@ -18,15 +18,9 @@ const SLOPE: f64 = 20.0_f64.to_radians();
 fn incline(slope: f64) -> (System, DVec3) {
     let down = DVec3::new(slope.cos(), -slope.sin(), 0.0);
     let frame = DQuat::from_rotation_arc(DVec3::Z, down);
-    let mut sys = System::new("incline");
-    sys.gravity = Some(DVec3::new(0.0, -G, 0.0));
-    sys.add_body(ground()).unwrap();
-    sys.add_body(part(2, M, DVec3::ZERO, DVec3::splat(0.01), DVec3::ZERO, frame))
-        .unwrap();
-    marker(&mut sys, 1, 1, DVec3::ZERO, frame);
-    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
-    joint(&mut sys, 1, JointKind::Prismatic, 1, 2);
-    (sys, down)
+    let block = part(2, M, DVec3::ZERO, DVec3::splat(0.01), DVec3::ZERO, frame);
+    let frames = (frame, DQuat::IDENTITY);
+    (jointed("incline", JointKind::Prismatic, common::down(), block, frames), down)
 }
 
 /// The friction parameters, so a benchmark can vary one of them: no
@@ -309,16 +303,11 @@ fn cylindrical_friction_shares_one_cone() {
     let (slide, spin) = (0.4, 7.0);
     let axis = DVec3::X;
     let frame = DQuat::from_rotation_arc(DVec3::Z, axis);
-    let mut sys = System::new("shaft");
-    sys.gravity = Some(DVec3::new(0.0, -G, 0.0));
-    sys.add_body(ground()).unwrap();
     let mut shaft = part(2, M, DVec3::ZERO, DVec3::splat(0.02), DVec3::ZERO, frame);
     shaft.velocity = slide * axis;
     shaft.angular_velocity = spin * axis;
-    sys.add_body(shaft).unwrap();
-    marker(&mut sys, 1, 1, DVec3::ZERO, frame);
-    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
-    joint(&mut sys, 1, JointKind::Cylindrical, 1, 2);
+    let frames = (frame, DQuat::IDENTITY);
+    let mut sys = jointed("shaft", JointKind::Cylindrical, down(), shaft, frames);
     sys.add_force(pin_friction(10, 1, mu, radius)).unwrap();
 
     let frame = dynamic_ic(&sys, 0.0).unwrap();
@@ -359,9 +348,6 @@ fn cylindrical_friction_shares_one_cone() {
 fn spherical_friction_brakes_a_spin() {
     let (mu, radius) = (0.3, 0.05);
     let (spin, izz) = (5.0, 0.02);
-    let mut sys = System::new("socket");
-    sys.gravity = Some(DVec3::new(0.0, -G, 0.0));
-    sys.add_body(ground()).unwrap();
     let mut ball = part(
         2,
         M,
@@ -371,10 +357,8 @@ fn spherical_friction_brakes_a_spin() {
         DQuat::IDENTITY,
     );
     ball.angular_velocity = DVec3::new(0.0, 0.0, spin);
-    sys.add_body(ball).unwrap();
-    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
-    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
-    joint(&mut sys, 1, JointKind::Spherical, 1, 2);
+    let frames = (DQuat::IDENTITY, DQuat::IDENTITY);
+    let mut sys = jointed("socket", JointKind::Spherical, down(), ball, frames);
     sys.add_force(pin_friction(10, 1, mu, radius)).unwrap();
 
     let frame = dynamic_ic(&sys, 0.0).unwrap();
@@ -493,8 +477,6 @@ fn stiction_holds_a_block_on_a_slope() {
 fn a_jamming_drawer_has_no_consistent_friction_load() {
     let drawer = |bending_arm: f64| {
         let axis = DQuat::from_rotation_arc(DVec3::Z, DVec3::X);
-        let mut sys = System::new("drawer");
-        sys.add_body(ground()).unwrap();
         let mut body = part(
             2,
             M,
@@ -504,10 +486,7 @@ fn a_jamming_drawer_has_no_consistent_friction_load() {
             DQuat::IDENTITY,
         );
         body.velocity = DVec3::new(1.0, 0.0, 0.0);
-        sys.add_body(body).unwrap();
-        marker(&mut sys, 1, 1, DVec3::ZERO, axis);
-        marker(&mut sys, 2, 2, DVec3::ZERO, axis);
-        joint(&mut sys, 1, JointKind::Prismatic, 1, 2);
+        let mut sys = jointed("drawer", JointKind::Prismatic, None, body, (axis, axis));
         sys.add_force(
             Fric {
                 mu_static: 0.5,
@@ -581,21 +560,9 @@ fn friction_validation_names_its_codes() {
         codes::DUPLICATE_FRICTION
     );
     // A kind with no friction model.
-    let mut planar = System::new("planar");
-    planar.add_body(ground()).unwrap();
-    planar
-        .add_body(part(
-            2,
-            M,
-            DVec3::ZERO,
-            DVec3::splat(0.01),
-            DVec3::ZERO,
-            DQuat::IDENTITY,
-        ))
-        .unwrap();
-    marker(&mut planar, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
-    marker(&mut planar, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
-    joint(&mut planar, 1, JointKind::Planar, 1, 2);
+    let plate = part(2, M, DVec3::ZERO, DVec3::splat(0.01), DVec3::ZERO, DQuat::IDENTITY);
+    let frames = (DQuat::IDENTITY, DQuat::IDENTITY);
+    let mut planar = jointed("planar", JointKind::Planar, None, plate, frames);
     planar.add_force(constant_friction(10, 1, 0.1, 1.0)).unwrap();
     assert_eq!(
         dynamic_ic(&planar, 0.0).unwrap_err().code,
