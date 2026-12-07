@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-07)
+
+The first release under the name `multibody`.
+
+- **Breaking**: the package is `multibody`. Depend on
+  `multibody = { git = "https://github.com/cad-rs/mbd", tag = "v0.3.0" }`
+  and `use multibody::*`. The API is otherwise 0.2.0's plus the
+  additions below.
+- **Modal analysis** (Adams/Linear): `modal_analysis` / `linearize` about
+  a static equilibrium, and `Analysis::Modal`. The results are checked
+  against closed forms, and against MuJoCo's linearization to ≤ 2.3e-11
+  of the spectral radius.
+- **Sensors** (Adams `SENSOR`): a run stops where a measure crosses a
+  value, in all three analyses.
 
 ### The package is `multibody`
 
