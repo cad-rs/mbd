@@ -1,16 +1,33 @@
 # Changelog
 
-## 0.1.0 (2026-11-14)
+## 0.2.0 (2026-12-07)
 
-- Extracted from the rcad kernel repository into a standalone library
-  (same shape as `rcad-gcs`): own repository, own license, `[workspace]`
-  root, consumed by rcad as a git dependency.
-- M0 data model: `Body` / `Marker` / `Joint` / `Driver` / `ForceElement` /
-  `System` with deterministic `BTreeMap` tables and `{code,detail,hint}`
-  validation gates; serde golden round-trip tests.
-- Dependency on `rcad-gcs` declared for the M1 position-level solver.
+The first full release: 0.1.0's data model grows into the whole library.
 
-## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
+- **Kinematics** (M1, M1.5): position, velocity and acceleration levels on
+  twelve joint kinds; drivers; gear, rack-and-pinion and screw couplers;
+  redundancy diagnosis; rigid-group merging; measures.
+- **Dynamics** (M2): index-3 HHT-α with error control, static
+  equilibrium, joint and driver reactions, energy, power and momentum
+  audits.
+- **Forces** (M3, M5): function forces, springs, dampers, bushings, joint
+  spring-dampers, load-dependent joint friction (Stribeck), penalty
+  contact on primitives with sliding, rolling and spin friction, and
+  joint end stops (Adams `BISTOP`). The step control locates contact
+  events.
+- **Integration surface** (M4): `Study` / `run_study`, result tables
+  (serde and CSV), `docs/INTEGRATING.md` and a sample adapter.
+- **Verification**:
+  - Tier A: closed forms.
+  - Tier B: OndselSolver references for poses and reactions.
+  - Tier C: cross-checks against MuJoCo and Project Chrono.
+- **Boundary**: constraint solving stays with `rcad-gcs` (ROADMAP §1).
+  This crate adds the time domain.
+- **Breaking against 0.1.0**: `DriverProfile::Keyframes(Vec<_>)` is
+  serialized as `Keyframes { points }`.
+
+The entries below are the changes since 0.1.0, newest first.
+
 
 ### Tier C: joint limits against MuJoCo and Chrono
 
@@ -878,7 +895,12 @@ the linear solver).
   fixed), the driver equations, and the position initial condition as a
   damped Newton-Raphson solve on `rcad-gcs::numerics::newton_solve`.
 
-### Next
+## 0.1.0 (2026-11-14)
 
-- Open: M5 (friction, contact) as its own card; Project Chrono as a second
-  Tier C engine if wanted (since added for contact).
+- Extracted from the rcad kernel repository into a standalone library
+  (same shape as `rcad-gcs`): own repository, own license, `[workspace]`
+  root, consumed by rcad as a git dependency.
+- M0 data model: `Body` / `Marker` / `Joint` / `Driver` / `ForceElement` /
+  `System` with deterministic `BTreeMap` tables and `{code,detail,hint}`
+  validation gates; serde golden round-trip tests.
+- Dependency on `rcad-gcs` declared for the M1 position-level solver.

@@ -41,6 +41,13 @@ line.
 
 ## Quick start
 
+The crate is used as a git dependency, pinned to a release tag:
+
+```toml
+[dependencies]
+rcad-mbd = { git = "https://github.com/cad-rs/mbd", tag = "v0.2.0" }
+```
+
 ```rust
 use rcad_mbd::*;
 use glam::{DMat3, DQuat, DVec3};
