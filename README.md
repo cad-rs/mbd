@@ -45,7 +45,7 @@ The crate is used as a git dependency, pinned to a release tag:
 
 ```toml
 [dependencies]
-multibody = { git = "https://github.com/cad-rs/mbd", tag = "v0.3.0" }
+multibody = { git = "https://github.com/cad-rs/mbd", tag = "v0.4.0" }
 ```
 
 ```rust

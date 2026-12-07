@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-08)
+
+Modal analysis in motion, cams, and static solves that settle onto their
+contacts.
+
+- **Modal analysis in motion** (Adams' `LINEAR` at an instant of a run):
+  `modal_analysis_in_motion` covers rotor whirl and the Campbell diagram.
+  Perturbations are measured in the world or in a frame turning with a
+  body. A dynamic study can carry the modes on every frame.
+- **Cam contact**: closed outlines of gcs sketch curves against
+  knife-edge, roller and flat-faced followers. They are checked against
+  closed forms, and against Chrono's 2D paths to ≤ 1.3e-5.
+- **Static equilibrium settles** where Newton stalls: a part clear of the
+  contact that will hold it, or an overshoot into a stiff one.
+- **gcs 0.2.0** under its own name, re-exported as `multibody::gcs`.
+- **Breaking (Rust only)**:
+  - `Analysis::Dynamic` has a `modes` field (`None` keeps 0.3.0's
+    behaviour).
+  - `ContactGeometry` is no longer `Copy`.
+  - `multibody::gcs` is gcs 0.2.0.
+  - Study and system documents read as before.
 
 ### The constraint solver dependency is `gcs` 0.2.0
 
