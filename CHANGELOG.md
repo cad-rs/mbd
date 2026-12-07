@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Static equilibrium settles where Newton stalls
+
+- `static_equilibrium` used to fail where Newton stalls. It now settles
+  instead, in the manner of Adams' static `STABILITY` and dynamic
+  settling. Newton stalls in two ways:
+  - its stiffness is singular, as for a part hanging clear of the contact
+    that will hold it (`dynamics_singular` before);
+  - no step along its direction lowers the force imbalance, as when it
+    overshoots into a stiff contact (`static_not_converged` before).
+- Each settling step solves `(K + M/h)·Δ = F`:
+  - A part nothing resists yet moves as under its loads for a while
+    `√h`.
+  - The first step travels 1 µm, and `h` grows fourfold after every step
+    kept, so a gap of any width is crossed in a few steps and the
+    iteration turns back into Newton's once the stiffness takes over.
+  - A step that makes the imbalance a hundredfold worse is refused and
+    tried again sixteen times shorter.
+- A load that nothing resists at all is still `dynamics_singular`, the
+  error Newton stalled on. Every solve Newton finishes is unchanged.
+- Tier A:
+  - A sphere released a millimetre and half a metre above a plane
+    settles at `(mg/k)^(1/e)`, to 1e-9.
+  - A static study of the tangent cam seeded from each last pose follows
+    the cam down as well as up, to 3.8e-15 m. Where the cam falls away,
+    the follower starts clear of it.
+
 ### Cams against Chrono
 
 - Two cam cases run against Chrono 10.0.0, which has the only 2D

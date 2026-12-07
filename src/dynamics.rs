@@ -77,6 +77,17 @@ const STIFFNESS_STEP: f64 = 1.0e-6;
 /// body.
 const MAX_STEP_ROTATION: f64 = 0.5;
 
+/// Settling (the static solve's fallback): the travel (m / rad) of its
+/// first step, how much the force imbalance may grow on a step it keeps,
+/// how much `h` grows after a kept step and shrinks after a refused one,
+/// the refusals per step and the steps it takes at most.
+const SETTLE_FIRST: f64 = 1.0e-6;
+const SETTLE_GROWTH: f64 = 100.0;
+const SETTLE_LONGER: f64 = 4.0;
+const SETTLE_SHORTER: f64 = 16.0;
+const SETTLE_RETRIES: usize = 20;
+const SETTLE_MAX_ITER: usize = 60;
+
 /// Load-dependent friction: how many times an instantaneous solve may
 /// re-solve for the fixed point of the multipliers.
 const FRICTION_MAX_ITER: usize = 60;
@@ -1015,8 +1026,24 @@ pub(crate) fn min_norm_multipliers(
 /// Newton iteration from the position IC (from `seed`, or the authored
 /// poses) on the tangent stiffness by central differences, with a
 /// backtracking line search. Like the commercial solvers it finds the
-/// equilibrium nearest the start, stable or not. A load along a direction
-/// nothing resists is [`codes::DYNAMICS_SINGULAR`]; no convergence is
+/// equilibrium nearest the start, stable or not.
+///
+/// Where Newton stalls it settles instead, in the manner of Adams' static
+/// `STABILITY` and dynamic settling. This happens when the tangent
+/// stiffness is singular, as for a part hanging clear of the contact that
+/// will hold it, or when no step along Newton's direction lowers the force
+/// imbalance, as when it overshoots into a stiff contact. Each settling
+/// step solves `(K + M/h)·Δ = F`:
+/// - A part that nothing yet resists moves as under its loads for a while
+///   `√h`.
+/// - `h` grows fourfold after every step kept, so a gap of any width is
+///   crossed in a few steps and the iteration turns back into Newton's once
+///   the stiffness takes over.
+/// - A step that makes the imbalance a hundredfold worse is refused and
+///   tried again shorter.
+///
+/// A load along a direction nothing resists, ever, is still
+/// [`codes::DYNAMICS_SINGULAR`]; no convergence is
 /// [`codes::STATIC_NOT_CONVERGED`].
 pub fn static_equilibrium(
     sys: &System,
@@ -1055,6 +1082,11 @@ pub fn static_equilibrium(
         let a = f.iter().map(|v| v * v).sum::<f64>() / (load_scale * load_scale);
         a + phi.iter().map(|v| v * v).sum::<f64>()
     };
+    // Once Newton stalls: the settling step's `h` (see above), the settling
+    // steps taken, and the singular-stiffness error Newton stalled on.
+    let mut settling: Option<f64> = None;
+    let mut settled = 0;
+    let mut stalled: Option<MbdError> = None;
     for iteration in 0..STATIC_MAX_ITER {
         let (f, j) = static_imbalance(&problem, &params, &lambda, &anchor)?;
         problem.constraint_residuals(&params, &mut phi);
@@ -1101,51 +1133,97 @@ pub fn static_equilibrium(
             }
         }
         let neg_phi: Vec<f64> = phi.iter().map(|v| -v).collect();
-        let solution = solve_saddle(
-            &problem,
-            &triplets_from_dense(&k),
-            &SparseRows::from_dense(&j, n),
-            &f,
-            &neg_phi,
-            "static equilibrium",
-        )?;
-        let (mut step, mut dl) = (solution.x, solution.mu);
-        // Limit the per-body rotation of one step.
-        let mut biggest: f64 = 0.0;
-        for b in problem.col_of.iter().flatten() {
-            biggest = biggest.max(DVec3::new(step[b + 3], step[b + 4], step[b + 5]).length());
-        }
-        if biggest > MAX_STEP_ROTATION {
-            let s = MAX_STEP_ROTATION / biggest;
-            step.iter_mut().for_each(|v| *v *= s);
-            dl.iter_mut().for_each(|v| *v *= s);
-        }
+        let jacobian = SparseRows::from_dense(&j, n);
         let current = merit(&f, &phi);
-        let mut accepted = false;
-        let mut scale = 1.0;
-        for _ in 0..12 {
+        // A step tried: the pose, multipliers and merit it leads to.
+        let trial = |step: &[f64], dl: &[f64], scale: f64| -> Result<(Vec<f64>, Vec<f64>, f64), MbdError> {
             let trial_step: Vec<f64> = step.iter().map(|v| v * scale).collect();
-            let trial = problem.retract(&params, &trial_step);
-            let trial_lambda: Vec<f64> =
-                lambda.iter().zip(&dl).map(|(l, d)| l + scale * d).collect();
-            let (tf, _) = static_imbalance(&problem, &trial, &trial_lambda, &anchor)?;
+            let pose = problem.retract(&params, &trial_step);
+            let trial_lambda: Vec<f64> = lambda.iter().zip(dl).map(|(l, d)| l + scale * d).collect();
+            let (tf, _) = static_imbalance(&problem, &pose, &trial_lambda, &anchor)?;
             let mut tphi = vec![0.0; m];
-            problem.constraint_residuals(&trial, &mut tphi);
-            if merit(&tf, &tphi) < current {
-                params = trial;
-                lambda = trial_lambda;
-                accepted = true;
-                // Re-anchor the angle unwrapping on the new pose, so a joint
-                // spring may wind past half a turn on the way.
-                let refs = problem.track_angles(&params);
-                problem = Problem::new(sys, time, &refs);
-                break;
+            problem.constraint_residuals(&pose, &mut tphi);
+            Ok((pose, trial_lambda, merit(&tf, &tphi)))
+        };
+        let mut next = None;
+        match settling {
+            None => {
+                // Newton, with a backtracking line search.
+                match solve_saddle(&problem, &triplets_from_dense(&k), &jacobian, &f, &neg_phi, "static equilibrium") {
+                    Ok(solution) => {
+                        let (step, dl) = limit_rotation(&problem, solution);
+                        let mut scale = 1.0;
+                        for _ in 0..12 {
+                            let (pose, l, value) = trial(&step, &dl, scale)?;
+                            if value < current {
+                                next = Some((pose, l));
+                                break;
+                            }
+                            scale *= 0.5;
+                        }
+                    }
+                    Err(e) => stalled = Some(e),
+                }
+                if next.is_none() {
+                    // Settle from here: the first step travels SETTLE_FIRST
+                    // at the acceleration the imbalance gives.
+                    let mass = mass_triplets(&problem, &inertias(sys, &params));
+                    let zero = vec![0.0; m];
+                    let drift = solve_saddle(&problem, &mass, &jacobian, &f, &zero, "static settling")
+                        .map(|a| inf_norm(&a.x))
+                        .unwrap_or(0.0);
+                    settling = Some(if drift > 0.0 { SETTLE_FIRST / drift } else { SETTLE_FIRST * SETTLE_FIRST });
+                    continue;
+                }
             }
-            scale *= 0.5;
+            Some(h) => {
+                settled += 1;
+                if settled > SETTLE_MAX_ITER {
+                    break;
+                }
+                let mass = mass_triplets(&problem, &inertias(sys, &params));
+                let mut h = h;
+                for _ in 0..SETTLE_RETRIES {
+                    let mut regularized = k.clone();
+                    for &(r, c, v) in &mass {
+                        regularized[r][c] += v / h;
+                    }
+                    let solved = solve_saddle(
+                        &problem,
+                        &triplets_from_dense(&regularized),
+                        &jacobian,
+                        &f,
+                        &neg_phi,
+                        "static settling",
+                    );
+                    if let Ok(solution) = solved {
+                        let (step, dl) = limit_rotation(&problem, solution);
+                        let (pose, l, value) = trial(&step, &dl, 1.0)?;
+                        if value <= SETTLE_GROWTH * current {
+                            next = Some((pose, l));
+                            h *= SETTLE_LONGER;
+                            break;
+                        }
+                    }
+                    h /= SETTLE_SHORTER;
+                }
+                settling = Some(h);
+            }
         }
-        if !accepted {
+        let Some((pose, l)) = next else {
             break;
-        }
+        };
+        params = pose;
+        lambda = l;
+        // Re-anchor the angle unwrapping on the new pose, so a joint spring
+        // may wind past half a turn on the way.
+        let refs = problem.track_angles(&params);
+        problem = Problem::new(sys, time, &refs);
+    }
+    if let Some(e) = stalled {
+        // Newton found the stiffness singular and settling found nothing
+        // to rest on either: a load nothing resists.
+        return Err(e);
     }
     let (f, _) = static_imbalance(&problem, &params, &lambda, &anchor)?;
     problem.constraint_residuals(&params, &mut phi);
@@ -1158,6 +1236,22 @@ pub fn static_equilibrium(
         ),
         "seed closer to the expected equilibrium, or check for a mechanism with no stable rest pose",
     ))
+}
+
+/// A static step from its saddle solution, scaled down so no body turns
+/// more than [`MAX_STEP_ROTATION`].
+fn limit_rotation(problem: &Problem, solution: SaddleSolution) -> (Vec<f64>, Vec<f64>) {
+    let (mut step, mut dl) = (solution.x, solution.mu);
+    let mut biggest: f64 = 0.0;
+    for b in problem.col_of.iter().flatten() {
+        biggest = biggest.max(DVec3::new(step[b + 3], step[b + 4], step[b + 5]).length());
+    }
+    if biggest > MAX_STEP_ROTATION {
+        let s = MAX_STEP_ROTATION / biggest;
+        step.iter_mut().for_each(|v| *v *= s);
+        dl.iter_mut().for_each(|v| *v *= s);
+    }
+    (step, dl)
 }
 
 /// The energy of a state: kinetic `½·vᵀMv`, gravitational `−m·g·x_com`,

@@ -113,7 +113,13 @@ let result = run_study(&sys, &Study {
   With `modes: Some(frame)`, every output frame also carries the modes
   of the motion linearized there (§5d).
 - **Static**: equilibrium at every output time with drivers held — a
-  quasi-static sweep.
+  quasi-static sweep. Each solve is Newton's. Where Newton stalls, it
+  settles onto what will hold the load, in the manner of Adams' static
+  `STABILITY`. That happens when its stiffness is singular (a part
+  hanging clear of the contact under it, or a follower above a cam
+  falling away) or when it overshoots into a stiff contact. So a sweep
+  seeded from the last pose follows a contact that opens and closes. A
+  load nothing resists at all is still `dynamics_singular`.
 - **Modal**: the static sweep, and at every equilibrium the natural
   frequencies, damping ratios and mode shapes of the motion linearized
   about it (§5d).
@@ -281,9 +287,9 @@ face box-box (its face contact spreads over the clipped overlap).
     twice, a roller in a concave notch presses on both flanks, and a face
     rests on the outline's lowest points.
   - Friction, rolling and spin act as on any contact.
-  - A static solve seeded clear of the cam has nothing to hold the
-    follower until it touches. Seed it in contact, as for any penalty
-    contact.
+  - A static sweep follows the cam down as well as up. Where the cam
+    falls away, the solve starts with the follower clear of it and
+    settles back onto it (§4).
 - **Step size**: a stiff contact is what sizes the step. With error
   control the integrator locates contact events: every contact begins and
   ends on a step boundary to within `error_tol`, and a closing contact

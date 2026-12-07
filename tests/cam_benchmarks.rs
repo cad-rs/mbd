@@ -173,10 +173,10 @@ fn an_eccentric_cam_drives_a_roller_and_a_knife_edge() {
 /// two circles, so a flat face above it rests at the hull's support
 /// `h = max(R_b, d·sin θ + R_n)`, less the contact's `mg/k`, as the cam
 /// turns. That takes the dwell on the base arc, the rise on a flank, the
-/// nose and every smooth join between them. Each angle is solved on its
-/// own from the face pressed 1 mm into the base circle. A solve seeded from
-/// the last pose would start clear of a falling cam, where nothing resists
-/// the weight.
+/// nose and every smooth join between them. The sweep is a static study,
+/// each solve seeded from the last pose. Where the cam falls away, that
+/// seed starts clear of it with nothing resisting the weight, and the
+/// solve settles back onto the contact.
 #[test]
 fn a_tangent_cam_from_a_gcs_sketch_lifts_by_its_hull() {
     let (rb, rn, d, k): (f64, f64, f64, f64) = (0.04, 0.015, 0.05, 1.0e7);
@@ -198,14 +198,25 @@ fn a_tangent_cam_from_a_gcs_sketch_lifts_by_its_hull() {
         segments,
         |m| ContactGeometry::Plane { marker: m },
         face_down(),
-        (rb - 1.0e-3, 0.0),
+        (rb - sag, 0.0),
         linear(k, 0.0),
     );
+    let study = Study {
+        name: "lift".into(),
+        analysis: Analysis::Static,
+        output: TimeGrid::Uniform {
+            start: 0.0,
+            end: 2.0 * PI / RATE,
+            step: 0.002,
+        },
+        measures: Vec::new(),
+        reactions: false,
+    };
+    let result = run_study(&sys, &study).unwrap();
     let mut worst: f64 = 0.0;
-    for t in grid(2.0 * PI / RATE, 0.002) {
-        let eq = static_equilibrium(&sys, t, None).unwrap_or_else(|e| panic!("t = {t}: {e}"));
-        let expected = rb.max(d * (RATE * t).sin() + rn) - sag;
-        worst = worst.max((eq.state.body_pose(BodyId(3)).unwrap().0.y - expected).abs());
+    for frame in &result.frames {
+        let expected = rb.max(d * (RATE * frame.time).sin() + rn) - sag;
+        worst = worst.max((frame.bodies[&BodyId(3)].position.y - expected).abs());
     }
     println!("tangent cam: worst {worst:.2e} m");
     assert!(worst < 1e-11, "worst {worst:e} m");

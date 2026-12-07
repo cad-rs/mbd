@@ -232,6 +232,28 @@ fn a_resting_sphere_penetrates_by_its_weight() {
 }
 
 /// The contact loads at a given pose, at rest.
+/// A static solve that starts with the sphere clear of the plane: nothing
+/// resists its weight until it touches, so Newton's stiffness is singular
+/// there. The solve settles onto the contact instead and rests at the
+/// same `(mg/k)^(1/e)`, from a millimetre above and from half a metre.
+/// A sphere with no plane under it still has nothing to rest on.
+#[test]
+fn a_static_solve_settles_onto_a_contact_from_above() {
+    let (r, k, e) = (0.05, 1.0e7, 1.5);
+    let expected = (M * G / k).powf(1.0 / e);
+    for gap in [1.0e-3, 0.5] {
+        let mut sys = on_the_ground(true, DVec3::new(0.0, 0.0, r + gap), DQuat::IDENTITY, DVec3::splat(0.01));
+        sys.add_force(contact(10, sphere(2, r), plane(), hertz(k), None))
+            .unwrap();
+        let rest = static_equilibrium(&sys, 0.0, None).unwrap();
+        let height = rest.state.body_pose(BodyId(2)).unwrap().0.z;
+        close(r - height, expected, 1.0e-9, &format!("settled from {gap} m"));
+    }
+    let falling = on_the_ground(true, DVec3::new(0.0, 0.0, r), DQuat::IDENTITY, DVec3::splat(0.01));
+    let err = static_equilibrium(&falling, 0.0, None).unwrap_err();
+    assert_eq!(err.code, codes::DYNAMICS_SINGULAR, "{err}");
+}
+
 fn loads_at(sys: &System, state: &KinematicState) -> Vec<ContactLoad> {
     let at_rest = std::collections::BTreeMap::new();
     let frame = forward_dynamics(sys, 0.0, state, &at_rest).unwrap();
