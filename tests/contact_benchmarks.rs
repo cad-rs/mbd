@@ -999,10 +999,9 @@ fn contact_validation_names_its_codes() {
             None,
         ))
         .unwrap();
-    assert_eq!(
-        dynamic_ic(&planes, 0.0).unwrap_err().code,
-        codes::CONTACT_UNSUPPORTED
-    );
+    let refused = dynamic_ic(&planes, 0.0).unwrap_err();
+    assert_eq!(refused.code, codes::CONTACT_UNSUPPORTED);
+    assert!(refused.detail.contains("half-spaces") && refused.hint.contains("Box"), "{refused:?}");
     for bad in [
         contact(10, sphere(2, -0.1), plane(), hertz(1.0e6), None),
         contact(

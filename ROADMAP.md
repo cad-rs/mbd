@@ -320,7 +320,10 @@ Kernel-neutral penalty contact between primitives, as
   against a box (added after M5-3): one point, the box's closest; a
   capsule against a box: its two ends and its axis's deepest point; a
   box against a box: the separating-axis test and the clipped face (up to
-  eight points) or one edge-pair point. Only two planes have no model.
+  eight points) or one edge-pair point. Only two planes have no model,
+  by design: two unbounded half-spaces overlap without bound unless
+  parallel (MuJoCo has no plane-plane pair either); the refusal names a
+  box as the flat part with an extent.
 - The penalty's stored deformation `k·d^(e+1)/(e+1)` joins
   `Energy::elastic`, so the audit balances through an impact;
   `DynamicFrame::contacts` reports penetration, normal force, slip and

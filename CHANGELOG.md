@@ -12,6 +12,18 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Contact: two planes stay refused, now with the reason and the substitute
+
+- A plane is an unbounded half-space, and two of them overlap without
+  bound unless they are parallel, so there is no penetration to push
+  back. That makes the plane-plane pair ill-posed rather than missing.
+  MuJoCo has no plane-plane pair either.
+- `contact_unsupported` now says so, and its hint names the substitute:
+  model a flat part as a `Box`. A plate on a plane is box-plane, and two
+  plates face to face are box-box, whose face contact spreads over the
+  clipped overlap. The same is documented in the `contact` module,
+  `docs/INTEGRATING.md` §5b and the roadmap. No behaviour change.
+
 ### Tier C: contact against Project Chrono
 
 - A second engine for the contact cases: Project Chrono 10.0.0's SMC

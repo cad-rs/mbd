@@ -60,6 +60,10 @@
 //! face's four corners 1 each, as a box on a plane), so the face contact's
 //! stiffness follows the overlap continuously instead of jumping with the
 //! number of corners. A candidate with no penetration carries no force.
+//! Two planes are refused: two half-spaces overlap without bound unless
+//! they are parallel, so there is no penetration to push back (MuJoCo has
+//! no plane-plane pair either); a flat part with an extent is a
+//! [`ContactGeometry::Box`].
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -965,7 +969,9 @@ pub(crate) fn supported(
 ) -> Result<(), &'static str> {
     use Class::*;
     match (first.class(), second.class()) {
-        (Plane, Plane) => Err("two planes (half-spaces) have no contact model"),
+        (Plane, Plane) => Err(
+            "two planes are unbounded half-spaces: unless parallel they overlap without bound, so there is no penetration to push back",
+        ),
         _ => Ok(()),
     }
 }

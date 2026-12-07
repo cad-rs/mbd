@@ -166,7 +166,7 @@ impl System {
                             force.id().0,
                             force.name()
                         ),
-                        "every pair but two planes is modelled: give one of them another shape",
+                        "model a flat part as a Box: a plate on a plane is box-plane, two plates face to face box-box",
                     ));
                 }
             }

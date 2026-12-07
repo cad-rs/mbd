@@ -168,7 +168,11 @@ markers (`ContactGeometry`): a point, a sphere, a capsule, a box or a
 plane. Every pair is modelled except two planes — mesh and B-rep
 contact belong in your code, which can map its geometry onto these
 primitives (a ball to a sphere, a shaft to a capsule, a table to a plane).
-An unmodelled pair is `contact_unsupported`.
+Two planes are refused (`contact_unsupported`): a plane is an unbounded
+half-space, and two of them overlap without bound unless they are
+parallel, so there is no penetration to push back. A flat part with an
+extent is a box — a plate on the floor is box-plane, two plates face to
+face box-box (its face contact spreads over the clipped overlap).
 
 - **Normal force** (`Impact`, Adams' `IMPACT`):
   `max(0, k·dᵉ + c·ḋ·STEP(d, 0, 0, d_damp, 1))` per contact point of
