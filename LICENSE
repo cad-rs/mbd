@@ -1,6 +1,6 @@
-rcad-mbd — multibody dynamics
+multibody — rigid multibody dynamics
 
-Copyright (c) 2025 RCAD Contributors
+Copyright (c) 2025 cad-rs contributors
 
 This project is dual-licensed under the MIT License or the Apache License,
 Version 2.0, at your option:

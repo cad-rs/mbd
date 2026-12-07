@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use glam::{DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 /// The benchmark pendulum at 0.6 rad with a marker at the tip.
 fn swing() -> System {

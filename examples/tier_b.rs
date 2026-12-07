@@ -39,7 +39,7 @@ fn main() {
 fn export(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     for case in cases::all() {
-        let text = rcad_mbd::write_asmt(&case.system, &case.sim).map_err(|e| e.to_string())?;
+        let text = multibody::write_asmt(&case.system, &case.sim).map_err(|e| e.to_string())?;
         let path = dir.join(format!("{}.asmt", case.name));
         std::fs::write(&path, text).map_err(|e| e.to_string())?;
         println!("wrote {}", path.display());

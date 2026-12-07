@@ -12,7 +12,7 @@
 //! **Equations.** Per joint, the joint equations; per driver, the
 //! prescribed joint coordinate. The position IC is a minimum-norm Newton on
 //! the tangent space (rotations retracted, so no unit-norm equations), with
-//! the dense `rcad-gcs` Newton as the fallback. The velocity and
+//! the dense `gcs` Newton as the fallback. The velocity and
 //! acceleration levels are linear solves
 //! against the analytic tangent-space Jacobian, which comes from the same
 //! residual code evaluated on second-order jets (`jet` module), so the
@@ -302,7 +302,7 @@ pub struct KinematicFrame {
     pub redundant: Vec<EquationRef>,
 }
 
-/// The number of equations of the dense position solve (the `rcad-gcs`
+/// The number of equations of the dense position solve (the `gcs`
 /// fallback): one unit-norm equation per body, the joint equations, one per
 /// coupler and one per driver (suppressed joints drop out with their
 /// couplers and drivers).
@@ -860,7 +860,7 @@ pub(crate) fn check_state(sys: &System, state: &KinematicState) -> Result<(), Mb
 /// system's authored poses.
 ///
 /// The solve is a minimum-norm Newton on the tangent space through the
-/// sparse saddle factorization, with the dense `rcad-gcs` Newton as the
+/// sparse saddle factorization, with the dense `gcs` Newton as the
 /// fallback. Failure to converge is data ([`codes::KINEMATICS_NOT_CONVERGED`],
 /// naming the conflicting equations when the linearization shows any),
 /// never a panic. Free degrees of freedom are allowed (an assembly solve).
@@ -901,7 +901,7 @@ fn min_norm_factor(j: &SparseRows) -> Option<SaddleFactor> {
 /// `J·Δ = −Φ` for the minimum-norm `Δ` (a least-squares step where
 /// redundant rows disagree off the solution) and retracts it, with
 /// backtracking on `|Φ|∞`. `false` when it cannot (the caller falls back to
-/// the dense `rcad-gcs` Newton).
+/// the dense `gcs` Newton).
 fn sparse_position(problem: &Problem, params: &mut Vec<f64>) -> bool {
     let n = problem.n_cols;
     let m = problem.rows.len();

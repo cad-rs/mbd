@@ -17,7 +17,7 @@ use std::f64::consts::{PI, TAU};
 
 use common::*;
 use glam::{DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 /// The modes about the static equilibrium found from the authored pose.
 fn modes_at_rest(sys: &System) -> ModalAnalysis {

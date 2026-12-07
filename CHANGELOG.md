@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### The package is `multibody`
+
+- The crate is an independent library for anyone who needs multibody
+  dynamics, and its name now says only what it does: the package is
+  `multibody` (`use multibody::*`), still at
+  `https://github.com/cad-rs/mbd`. Dependents change their dependency's
+  key and their `use` paths; nothing else changes.
+- The copyright holder is the cad-rs contributors.
+- The constraint solver this crate builds on is called gcs
+  (`https://github.com/cad-rs/gcs`) in the documentation. The dependency
+  keeps that crate's current package name until it is renamed.
+
 ### Modal analysis: natural frequencies, damping, mode shapes
 
 - `modal_analysis(sys, time, state)` is Adams/Linear's
@@ -116,7 +128,7 @@ The first full release: 0.1.0's data model grows into the whole library.
   - Tier A: closed forms.
   - Tier B: OndselSolver references for poses and reactions.
   - Tier C: cross-checks against MuJoCo and Project Chrono.
-- **Boundary**: constraint solving stays with `rcad-gcs` (ROADMAP §1).
+- **Boundary**: constraint solving stays with `gcs` (ROADMAP §1).
   This crate adds the time domain.
 - **Breaking against 0.1.0**: `DriverProfile::Keyframes(Vec<_>)` is
   serialized as `Keyframes { points }`.
@@ -163,7 +175,7 @@ The entries below are the changes since 0.1.0, newest first.
   or torque along the coordinate that pushes it back. Rotation is
   unwrapped, so a stop may lie past ±π.
 - It is a force element, not a constraint: kinematic ranges are
-  `rcad-gcs`'s (ROADMAP §1). Its energy joins `Energy::elastic`, its
+  `gcs`'s (ROADMAP §1). Its energy joins `Energy::elastic`, its
   damping is audited through `power`, and with error control the
   integrator watches the stops as it watches contact points.
 - The loads are reported every frame (`ResultFrame::limits`,
@@ -188,9 +200,9 @@ The entries below are the changes since 0.1.0, newest first.
 
 ### Docs: no second constraint solver
 
-- The boundary with `rcad-gcs` is now written down in ROADMAP §1,
+- The boundary with `gcs` is now written down in ROADMAP §1,
   `docs/INTEGRATING.md` §1 and the README. Constraint solving belongs to
-  `rcad-gcs`: placing parts by mates, dragging, kinematic ranges. This
+  `gcs`: placing parts by mates, dragging, kinematic ranges. This
   crate adds the time domain and no constraint types beyond its joint
   set.
   - A mate with no joint counterpart stays a placement constraint.
@@ -199,7 +211,7 @@ The entries below are the changes since 0.1.0, newest first.
     kinematic limit.
 - The distance-between-points primitive once listed for later is dropped
   for that reason.
-- ROADMAP §0 now says what the crate takes from `rcad-gcs`: the Newton
+- ROADMAP §0 now says what the crate takes from `gcs`: the Newton
   core, not its rigid-pose family.
 - The README's milestone table gains M5 and the Chrono cross-check.
 
@@ -740,7 +752,7 @@ the linear solver).
   offending equations. Used by forward dynamics, the velocity IC, output
   projection, the integrator, the kinematic velocity / acceleration levels
   (minimum-norm solves with `A = I`) and a new sparse minimum-norm position
-  Newton (backtracking; the `rcad-gcs` dense Newton remains the fallback).
+  Newton (backtracking; the `gcs` dense Newton remains the fallback).
 - Still dense: `diagnose`, `static_equilibrium`, `reactions` (null-space
   analysis) — one-off analyses, not per-step work.
 
@@ -988,14 +1000,14 @@ the linear solver).
   quaternion), the joint constraint residuals for all seven joint kinds
   (revolute / prismatic / cylindrical / spherical / planar / universal /
   fixed), the driver equations, and the position initial condition as a
-  damped Newton-Raphson solve on `rcad-gcs::numerics::newton_solve`.
+  damped Newton-Raphson solve on `gcs::numerics::newton_solve`.
 
 ## 0.1.0 (2026-11-14)
 
-- Extracted from the rcad kernel repository into a standalone library
-  (same shape as `rcad-gcs`): own repository, own license, `[workspace]`
-  root, consumed by rcad as a git dependency.
+- Extracted from a CAD kernel repository into a standalone library
+  (same shape as `gcs`): own repository, own license, `[workspace]`
+  root, consumed as a git dependency.
 - M0 data model: `Body` / `Marker` / `Joint` / `Driver` / `ForceElement` /
   `System` with deterministic `BTreeMap` tables and `{code,detail,hint}`
   validation gates; serde golden round-trip tests.
-- Dependency on `rcad-gcs` declared for the M1 position-level solver.
+- Dependency on `gcs` declared for the M1 position-level solver.

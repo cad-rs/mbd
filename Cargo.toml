@@ -1,5 +1,5 @@
 [package]
-name = "rcad-mbd"
+name = "multibody"
 version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -7,7 +7,7 @@ description = "Standalone multibody-dynamics backend: rigid bodies, joints, driv
 readme = "README.md"
 repository = "https://github.com/cad-rs/mbd"
 homepage = "https://github.com/cad-rs/mbd"
-documentation = "https://docs.rs/rcad-mbd"
+documentation = "https://docs.rs/multibody"
 keywords = ["multibody-dynamics", "kinematics", "simulation", "rigid-body", "cad"]
 categories = ["mathematics", "science"]
 # Library crate: ship the sources, the test corpus and the license texts.
@@ -26,8 +26,9 @@ include = [
 glam = { version = "0.29", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
-# Position-level initial-condition solving (M1) reuses the standalone
-# geometric constraint solver's rigid-pose family.
+# Position-level initial-condition solving (M1) reuses the rigid-pose
+# family of gcs, the standalone geometric constraint solver
+# (https://github.com/cad-rs/gcs), under its current package name.
 rcad-gcs = { git = "https://github.com/cad-rs/gcs", tag = "v0.1.0" }
 
 [dev-dependencies]

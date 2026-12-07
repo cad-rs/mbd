@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use glam::{DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 /// The slope of the sliding-block benchmarks (rad).
 const SLOPE: f64 = 20.0_f64.to_radians();

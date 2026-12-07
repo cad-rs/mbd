@@ -1,4 +1,4 @@
-// Reference runner for rcad-mbd Tier B: for each (input, output) pair,
+// Reference runner for multibody Tier B: for each (input, output) pair,
 // parse the .asmt, run the kinematic analysis, write the result with its
 // time series.
 //

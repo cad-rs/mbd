@@ -13,7 +13,7 @@
 //! A stop is a force element, not a constraint: it is as stiff as its
 //! `impact` says. A kinematic range, which holds a coordinate inside its
 //! stops while parts are placed or dragged, is a placement constraint and
-//! belongs to `rcad-gcs` (ROADMAP §1). The stored energy `k·d^(e+1)/(e+1)`
+//! belongs to `gcs` (ROADMAP §1). The stored energy `k·d^(e+1)/(e+1)`
 //! joins `Energy::elastic`, and the damping's work is audited through
 //! [`crate::power`]. With error control the integrator watches both stops
 //! as it watches contact points: first touch and release

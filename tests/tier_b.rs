@@ -10,7 +10,7 @@ mod cases;
 use std::path::PathBuf;
 
 use glam::{DQuat, DVec3, EulerRot};
-use rcad_mbd::*;
+use multibody::*;
 
 use cases::Reference;
 

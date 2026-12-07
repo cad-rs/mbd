@@ -9,7 +9,7 @@ mod common;
 
 use common::{grid, joint, marker};
 use glam::{DMat3, DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 fn body(id: u64, name: &str, at: DVec3, grounded: bool) -> Body {
     Body {

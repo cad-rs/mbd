@@ -13,7 +13,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use common::*;
 use glam::{DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 const STOP: ForceId = ForceId(10);
 

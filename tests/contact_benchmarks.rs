@@ -8,7 +8,7 @@ mod common;
 
 use common::*;
 use glam::{DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 /// A frictionless Hertzian contact (`e = 3/2`, no damping) of stiffness
 /// `k`: conservative, so the closed forms are exact.

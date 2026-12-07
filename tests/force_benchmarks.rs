@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use glam::{DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 const K: f64 = 400.0;
 const FREE: f64 = 0.25;

@@ -10,7 +10,7 @@ mod common;
 
 use common::*;
 use glam::{DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 const TOL: f64 = 1.0e-10;
 

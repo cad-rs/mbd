@@ -9,7 +9,7 @@ mod tier_c;
 use common::*;
 use tier_c::FOUR_BAR;
 use glam::{DMat3, DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 fn multiplier(frame: &[(EquationRef, f64)], owner: EquationOwner) -> Vec<f64> {
     frame

@@ -4,7 +4,7 @@
 #[path = "../examples/adapter.rs"]
 mod adapter;
 
-use rcad_mbd::*;
+use multibody::*;
 
 /// The adapted crank-slider (mm / rpm on the CAD side) solves one
 /// revolution: the stroke follows `r·cos θ + √(l² − r²·sin²θ)` in metres,

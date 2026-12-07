@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use glam::{DMat3, DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 pub struct Case {
     pub name: &'static str,

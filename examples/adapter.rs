@@ -14,7 +14,7 @@
 #![allow(dead_code)]
 
 use glam::{DMat3, DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 // ── the consumer's own model (stands in for a CAD kernel's export) ──────
 

@@ -1,4 +1,4 @@
-# rcad-mbd — multibody dynamics
+# multibody — rigid multibody dynamics
 
 A standalone, kernel-neutral multibody-dynamics library: rigid bodies,
 markers, joints, drivers and force elements in, state trajectories and joint
@@ -8,7 +8,7 @@ own assembly model to a `System` (and the presentation of the results) is
 the consumer's code.
 
 Constraint solving — placing parts by mates, dragging an assembly,
-kinematic ranges — is [`rcad-gcs`](https://github.com/cad-rs/gcs)'s. This
+kinematic ranges — is [`gcs`](https://github.com/cad-rs/gcs)'s. This
 crate takes an assembled pose and adds the time domain: velocities,
 accelerations, reactions, forces, contact, integration. It adds no
 constraint solver of its own; [`ROADMAP.md`](ROADMAP.md) §1 draws the
@@ -17,7 +17,7 @@ line.
 | Milestone | What it is | State |
 |-----------|------------|-------|
 | M0 | Data model: `Body` / `Marker` / `Joint` / `Driver` / `ForceElement` / `System`, deterministic tables, `{code,detail,hint}` gates | **done** |
-| M1 | Kinematic three levels: position IC on the `rcad-gcs` Newton core, velocity and acceleration linear solves on the analytic Jacobian, redundancy diagnosis, smooth driver profiles, time sweep | **done** (Tier A closed forms + Tier B OndselSolver references, ≤ 4e-10) |
+| M1 | Kinematic three levels: position IC on the `gcs` Newton core, velocity and acceleration linear solves on the analytic Jacobian, redundancy diagnosis, smooth driver profiles, time sweep | **done** (Tier A closed forms + Tier B OndselSolver references, ≤ 4e-10) |
 | M1.5 | CAD-grade kinematics: joint primitives (mate vocabulary), gear / rack-pinion / screw couplers, rigid-group merging, measures | **done** |
 | M2 | Forward dynamics, index-3 HHT-α with error control, static equilibrium, joint reactions | **done** (Tier A closed forms, momentum audit; Tier B reactions vs OndselSolver ≤ 1.4e-10 N) |
 | M3 | Force library: function forces (time / state curves), follower loads, line forces, preloaded springs, joint spring-dampers, bushings, work audit | **done** |
@@ -41,15 +41,16 @@ line.
 
 ## Quick start
 
-The crate is used as a git dependency, pinned to a release tag:
+The crate is used as a git dependency (pin a `tag` or `rev` for
+reproducible builds):
 
 ```toml
 [dependencies]
-rcad-mbd = { git = "https://github.com/cad-rs/mbd", tag = "v0.2.0" }
+multibody = { git = "https://github.com/cad-rs/mbd", branch = "main" }
 ```
 
 ```rust
-use rcad_mbd::*;
+use multibody::*;
 use glam::{DMat3, DQuat, DVec3};
 
 let mut sys = System::new("pendulum").with_standard_gravity();

@@ -98,7 +98,7 @@ pub fn write_asmt(sys: &System, sim: &AsmtSimulation) -> Result<String, MbdError
         w,
         2,
         &format!(
-            "(Text string: 'rcad-mbd export: {}' runs: (Core.RunArray runs: #() values: #()))",
+            "(Text string: 'multibody export: {}' runs: (Core.RunArray runs: #() values: #()))",
             sys.name.replace('\'', "")
         ),
     );

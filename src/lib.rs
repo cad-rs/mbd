@@ -1,4 +1,4 @@
-//! `rcad-mbd`: a standalone, kernel-neutral multibody-dynamics library.
+//! `multibody`: a standalone, kernel-neutral multibody-dynamics library.
 //!
 //! Rigid bodies (mass properties as numbers, SI), markers, joints, drivers
 //! and force elements in ([`System`]); kinematic sweeps, forward dynamics,

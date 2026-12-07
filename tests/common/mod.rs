@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use glam::{DMat3, DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 pub const G: f64 = STANDARD_GRAVITY;
 

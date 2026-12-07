@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use glam::{DMat3, DQuat, DVec3};
-use rcad_mbd::*;
+use multibody::*;
 
 /// N links of length 0.2 m hanging in a line along −Y from a grounded
 /// pivot, each hinged about world Z, released from a 30° tilt.

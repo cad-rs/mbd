@@ -219,7 +219,7 @@ pub enum ForceElement {
     ///
     /// A force element, not a constraint: the stop is as stiff as `impact`
     /// says. A kinematic range is a placement constraint, which belongs to
-    /// `rcad-gcs` (ROADMAP §1). With error control the integrator puts
+    /// `gcs` (ROADMAP §1). With error control the integrator puts
     /// first touch and release on step boundaries, as for contact.
     JointLimit {
         id: ForceId,

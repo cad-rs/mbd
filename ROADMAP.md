@@ -1,20 +1,20 @@
-# rcad-mbd — roadmap
+# multibody — roadmap
 
-The milestone plan for the standalone multibody-dynamics library. Extracted
-from the kernel repository's route card (`rcad-pro/docs/rcad-mbd-route-card.md`)
-when the crate became an independent library (2026-11-14).
+The milestone plan for the standalone multibody-dynamics library, kept
+since the crate became an independent library (2026-11-14).
 
 ## 0. One line
 
 **A standalone crate: maximal-coordinate multibody dynamics — rigid bodies
 (mass / inertia / frame) + joints + drivers + force elements in, per-time
 state trajectories and joint reactions out. Position-level solving runs on
-`rcad-gcs`'s Newton core; velocity/acceleration levels and time
+the Newton core of `gcs`, the standalone geometric constraint solver
+(<https://github.com/cad-rs/gcs>); velocity/acceleration levels and time
 integration are homegrown (index-3 HHT-α). Constraint solving — placing
-parts by mates, dragging, kinematic ranges — is `rcad-gcs`'s, not this
+parts by mates, dragging, kinematic ranges — is `gcs`'s, not this
 crate's (§1).** Kernel-neutral: any CAD kernel
 or application can drive it; adapters live with the consumer. The benchmark tier is SolidWorks Motion
-(Adams kernel, the Inventor Dynamic Simulation lineage); like `rcad-gcs`:
+(Adams kernel, the Inventor Dynamic Simulation lineage); like `gcs`:
 pure math, zero OCCT dependency, consumes numbers not B-rep, deterministic
 output.
 
@@ -22,22 +22,22 @@ output.
 
 | Dimension | Decision |
 |---|---|
-| Dependencies | glam / serde / thiserror / **rcad-gcs** (position-level IC). Zero OCCT, zero rcad-kernel/B-rep |
+| Dependencies | glam / serde / thiserror / **gcs** (position-level IC). Zero OCCT, zero CAD kernel / B-rep |
 | Input | Numbers and frames: bodies (mass, com, inertia about com), markers, joints, driver curves, force parameters. Mass properties arrive as numbers (whatever mass-property tool the consumer uses, converted to SI by the caller) |
 | Output | Per-time state (per-body position/pose/velocity/acceleration) + **joint reactions (λ)** + energy/momentum audit |
 | Determinism | Entities numbered by stable key order (OndselSolver's lesson: name-dictionary order → reproducible equation numbering); no parallelism; same input → same output |
 | Errors | `{code, detail, hint}` data, never a panic at the boundary |
-| Constraint solving | **`rcad-gcs`'s** (its `rigid3d` family: mates, distance/angle/concentric/point-on-plane, joints, drives, gears, kinematic limits, drag). This crate adds the time domain on top — velocity and acceleration levels, reactions, forces, contact, integration — and **no constraint types of its own** beyond the joint set it simulates (see "No second constraint solver" below) |
+| Constraint solving | **`gcs`'s** (its `rigid3d` family: mates, distance/angle/concentric/point-on-plane, joints, drives, gears, kinematic limits, drag). This crate adds the time domain on top — velocity and acceleration levels, reactions, forces, contact, integration — and **no constraint types of its own** beyond the joint set it simulates (see "No second constraint solver" below) |
 | Consumers | **Kernel-neutral library.** Any CAD kernel or application may use it; every adapter (assembly → `System` conversion, mate mapping, units, result presentation) is the consumer's and lives in the consumer's code. This crate ships no kernel-specific code and no kernel dependency |
-| File discipline | single file < 2000 lines; English comments; `cargo check -p rcad-mbd` after each edit |
+| File discipline | single file < 2000 lines; English comments; `cargo check -p multibody` after each edit |
 
 **No kernel in the dependency graph**: the crate depends on math crates and
-`rcad-gcs` only; it never depends on a CAD kernel, B-rep or document model,
+`gcs` only; it never depends on a CAD kernel, B-rep or document model,
 and no kernel is assumed by its API.
 
 **No second constraint solver** (decided 2026-12-07): constraint solving
-lives in `rcad-gcs`, and this crate does not duplicate it. The boundary:
-- `rcad-gcs` handles position-level geometry: placing parts by mates
+lives in `gcs`, and this crate does not duplicate it. The boundary:
+- `gcs` handles position-level geometry: placing parts by mates
   (distance, angle, parallel, concentric, point on plane, face mates),
   dragging and driving an assembly, and holding a joint coordinate inside
   a kinematic range.
@@ -48,20 +48,20 @@ lives in `rcad-gcs`, and this crate does not duplicate it. The boundary:
 New features are checked against that line:
 - **No new constraint types.** A mate with no joint here (a point-point
   distance, say) is either mapped by the consumer's adapter onto the
-  joint set, or it stays a placement constraint solved by `rcad-gcs`. The
+  joint set, or it stays a placement constraint solved by `gcs`. The
   distance-between-points primitive once listed for later is dropped for
   that reason.
 - **A dynamic effect of a geometric idea is a force element, not a
   constraint.** A joint's end stops in a dynamic run are an impact force
   on the joint coordinate (Adams `BISTOP`), not a kinematic limit.
-- **Curves stay in `rcad-gcs`.** A cam or curve contact, if one comes,
-  would be a force-based contact reusing `rcad-gcs`'s curve types.
+- **Curves stay in `gcs`.** A cam or curve contact, if one comes,
+  would be a force-based contact reusing `gcs`'s curve types.
 
 The joint equations this crate already carries (M1/M1.5) overlap
-`rcad-gcs`'s at the position level. They stay, because the time domain
-needs what `rcad-gcs` does not have: velocity- and acceleration-level
+`gcs`'s at the position level. They stay, because the time domain
+needs what `gcs` does not have: velocity- and acceleration-level
 terms, second derivatives and reactions. Merging the position level is
-possible but would first have to align the conventions: `rcad-gcs`
+possible but would first have to align the conventions: `gcs`
 measures joint angles in (−π, π] while this crate unwraps them across
 turns, and the two frame orders differ. It is not planned.
 
@@ -83,7 +83,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Joint friction | M5-1 **done** | Commercial staple but mathematically dirty (Stribeck); load-dependent, so after reactions |
 | Contact/impact | M5-2 **done**, M5-3 cross-check **done** | Penalty contact on primitives (kernel-neutral); mesh / B-rep contact is the consumer's |
 | Sensors (stop a run when a measure crosses a value) | after M5 **done** | Adams `SENSOR`, SolidWorks Motion / Inventor sensors: a force function's `Argument` against a threshold, located in the dynamic step control and in the kinematic and static sweeps |
-| Joint limits (end stops) | after M5 **done** | Adams `BISTOP`: the `IMPACT` law on a joint coordinate's overshoot, a force element (`JointLimit`); kinematic ranges are `rcad-gcs`'s. Tier C against MuJoCo's joint range and Chrono's lock-joint limit |
+| Joint limits (end stops) | after M5 **done** | Adams `BISTOP`: the `IMPACT` law on a joint coordinate's overshoot, a force element (`JointLimit`); kinematic ranges are `gcs`'s. Tier C against MuJoCo's joint range and Chrono's lock-joint limit |
 | Modal analysis (natural frequencies, damping, mode shapes) | after M5 **done** | Adams/Linear `LINEAR/EIGENSOL`: the motion linearized about a static equilibrium in the joints' null space, constraint forces as geometric stiffness, eigenvalues by Francis QR |
 | Flexible bodies / control co-simulation | excluded | Different order of magnitude |
 
@@ -98,7 +98,7 @@ engines), hybrid. **Maximal coordinates chosen**, because:
 
 1. Closed loops are free — real CAD assemblies almost always have loops;
    minimal coordinates need constraint cutting.
-2. Isomorphic to `rcad-gcs::rigid3d` (6N unknowns + constraint residuals /
+2. Isomorphic to `gcs::rigid3d` (6N unknowns + constraint residuals /
    Jacobians) — the position-level IC reuses the existing solver; M1's
    foundation is ready.
 3. OndselSolver uses the same route and its position level is proven
@@ -127,11 +127,11 @@ equations only at the position level; the tangent-space levels have none.
 ### M0 Data model + skeleton (small card) — **done**
 `Body` / `Marker` / `Joint` / `Driver` / `ForceElement` / `System`
 (BTreeMap stable order) + serde + golden. Gates: golden bytes stable +
-`cargo test -p rcad-mbd`.
+`cargo test -p multibody`.
 
 ### M1 Kinematic three levels (= the full OndselSolver tier, the real body of closed-loop Tier 1) — **done**
 - Position-level IC: the joint residuals (own formulation, every row a dot
-  product) on the `rcad-gcs` damped Newton core; seedable
+  product) on the `gcs` damped Newton core; seedable
   (`position_ic_from`) so a sweep stays on one assembly branch; rotation
   drivers wrap their residual so a motor may run any number of turns.
   **Done.**
@@ -141,10 +141,10 @@ equations only at the position level; the tangent-space levels have none.
   side) + driver acceleration. **Done.**
 - The Jacobian and `γ` are analytic: the residuals are evaluated on
   second-order jets (forward mode), so the three levels share one
-  formulation. `rcad-gcs` exposes only its finite-difference Newton
+  formulation. `gcs` exposes only its finite-difference Newton
   publicly; its analytic Jacobian, pivoted QR and diagnosis are
   `pub(crate)`, so the crate carries its own dense rank-revealing QR
-  (`linalg.rs`) — a candidate to move into `rcad-gcs` once it exports one.
+  (`linalg.rs`) — a candidate to move into `gcs` once it exports one.
 - Redundancy (Risk 3): rank-revealing QR of `Φ_qᵀ` → DOF, mobility,
   redundant and conflicting equations (`diagnose`); redundant rows are
   skipped by the linear solves and listed per frame. **Done.**
@@ -196,8 +196,8 @@ Onshape / Fusion / CATIA DMU):
   expressed in a reference marker, joint coordinates with rate and
   acceleration. **Done** — Tier A against the crank-slider closed form.
 - Not here: a distance-between-points primitive (Ondsel `SphSphJoint`)
-  is a placement constraint, so it stays with `rcad-gcs` (§1, no second
-  constraint solver). Mate-level conversion from `rcad-gcs::rigid3d`
+  is a placement constraint, so it stays with `gcs` (§1, no second
+  constraint solver). Mate-level conversion from `gcs::rigid3d`
   constraints is the consumer's adapter.
 
 ### M2 review — decided (2026-11-14)
@@ -273,7 +273,7 @@ Cards:
 
 ### M4 Integration surface (kernel-neutral) — **done**
 *Re-scoped 2026-11-15: the crate is a standalone, kernel-neutral library;
-wiring it into any particular CAD kernel or application (rcad included)
+wiring it into any particular CAD kernel or application
 is that consumer's work, in that consumer's repository.* What this crate
 owes every consumer instead:
 - a **study API**: an analysis described as data (kinematic sweep, dynamic
@@ -459,11 +459,11 @@ determinism tests (same input → same trajectory).
 
 ## 7. Relationship to existing assets
 
-- `rcad-gcs`: depended on (position-level IC); the four upgrade mechanisms
+- `gcs`: depended on (position-level IC); the four upgrade mechanisms
   the gap doc names (weighted-least-squares IC / redundant-constraint
-  reporting / sparse ladder / analytic derivatives) enter `rcad-gcs`'s own
+  reporting / sparse ladder / analytic derivatives) enter `gcs`'s own
   ledger on demand, not as a prerequisite of this card.
-- Consumers (rcad or any other kernel / application): they build `System`s
+- Consumers (any CAD kernel or application): they build `System`s
   from their own assembly models and present the results; their adapters
   and any legacy special-case solvers they retire are their own business.
 - OndselSolver gap doc: this card is the crate-ization of its Phase 4 plus
