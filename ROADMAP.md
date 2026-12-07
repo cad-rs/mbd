@@ -84,7 +84,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Contact/impact | M5-2 **done**, M5-3 cross-check **done** | Penalty contact on primitives (kernel-neutral); mesh / B-rep contact is the consumer's |
 | Sensors (stop a run when a measure crosses a value) | after M5 **done** | Adams `SENSOR`, SolidWorks Motion / Inventor sensors: a force function's `Argument` against a threshold, located in the dynamic step control and in the kinematic and static sweeps |
 | Joint limits (end stops) | after M5 **done** | Adams `BISTOP`: the `IMPACT` law on a joint coordinate's overshoot, a force element (`JointLimit`); kinematic ranges are `gcs`'s. Tier C against MuJoCo's joint range and Chrono's lock-joint limit |
-| Modal analysis (natural frequencies, damping, mode shapes) | after M5 **done** | Adams/Linear `LINEAR/EIGENSOL`: the motion linearized about a static equilibrium in the joints' null space, constraint forces as geometric stiffness, eigenvalues by Francis QR |
+| Modal analysis (natural frequencies, damping, mode shapes) | after M5 **done** | Adams/Linear `LINEAR/EIGENSOL`: the motion linearized about a static equilibrium in the joints' null space, constraint forces as geometric stiffness, eigenvalues by Francis QR; in motion too (rotor whirl, Campbell diagram), in the world frame or one turning with a body |
 | Flexible bodies / control co-simulation | excluded | Different order of magnitude |
 
 **Red line**: no M5 field is pre-seeded in M0–M4 models.

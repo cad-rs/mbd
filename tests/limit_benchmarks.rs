@@ -303,6 +303,7 @@ fn joint_limits_name_their_codes() {
         name: "bounce".into(),
         analysis: Analysis::Dynamic {
             integrator: Integrator::default(),
+            modes: None,
         },
         output: TimeGrid::Uniform {
             start: 0.0,

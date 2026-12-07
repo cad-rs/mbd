@@ -110,6 +110,8 @@ let result = run_study(&sys, &Study {
 - **Dynamic**: index-3 HHT-α (α = −0.3, error-controlled steps by
   default; `Integrator` exposes the settings). Initial velocities come
   from `Body::velocity` / `angular_velocity`, projected onto the joints.
+  With `modes: Some(frame)`, every output frame also carries the modes
+  of the motion linearized there (§5d).
 - **Static**: equilibrium at every output time with drivers held — a
   quasi-static sweep.
 - **Modal**: the static sweep, and at every equilibrium the natural
@@ -373,6 +375,28 @@ loads do not balance, is `not_in_equilibrium`.
 - **Results**: `ResultFrame::modes` on every frame of a modal study. The
   CSV columns are `mode{k}.hz` and `mode{k}.zeta`, as many as the frame
   with the most modes has, `NaN` past a frame's own.
+
+**In motion** (`modal_analysis_in_motion(sys, frame, reference)`): Adams'
+`LINEAR` at an instant of a run. Rotor whirl and the Campbell diagram
+need this.
+- Pass a moving `DynamicFrame`, from `simulate`, `dynamic_ic` or
+  `forward_dynamics`. A dynamic study with `modes: Some(reference)` does
+  this at every output frame, so a run-up gives frequency against speed.
+- The linearization includes what motion adds: the gyroscopic coupling
+  (in the damping matrix) and centrifugal stiffening or softening (in the
+  stiffness). A displacement also carries the velocity change the joints
+  impose with it.
+- **The reference frame**: the eigenvalues are the motion's own when the
+  motion is steady in the frame its perturbations are measured in.
+  - `ReferenceFrame::Inertial` suits a rotor spinning about a fixed axis or
+    a sleeping top, giving forward and backward whirl in the world.
+  - `ReferenceFrame::Body { body }` measures in a frame turning with that
+    body. Use it for a mechanism carried round by a driven shaft. A
+    pendulum on the shaft then shows its centrifugal stiffening and its
+    Coriolis-split frequencies.
+  - At an arbitrary instant of a transient the result is the instantaneous
+    linearization, as in Adams.
+- There is no equilibrium gate in motion. Friction is left out, as at rest.
 
 ## 6. Redundancy
 

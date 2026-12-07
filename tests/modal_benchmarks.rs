@@ -1,5 +1,6 @@
 //! Tier A benchmarks of the modal analysis (Adams/Linear): closed forms
-//! for linearizations about static equilibria, as follows.
+//! for linearizations about static equilibria and steady motions, as
+//! follows.
 //! - A compound pendulum's `ω² = mgc/I_O`, with a damped torsion spring.
 //! - An overdamped slider's two real eigenvalues.
 //! - A spherical pendulum's repeated swing and its free spin.
@@ -10,6 +11,15 @@
 //! - A pendulum resting on a joint stop.
 //! - An inverted pendulum's growing mode.
 //! - The gates and the study.
+//! - In motion:
+//!   - A spinning pendulum's forward and backward whirl (the Campbell
+//!     diagram), and a top that sleeps above its critical spin and falls
+//!     below it.
+//!   - A pendulum on a driven shaft, below and above its critical speed,
+//!     in the shaft's frame.
+//!   - A spherical pendulum carried by the shaft, in either frame.
+//!   - The static linearization recovered at rest.
+//!   - A dynamic study with modes on every frame.
 
 mod common;
 
@@ -425,3 +435,259 @@ fn gates_and_the_modal_study() {
     assert_eq!(again, study);
 }
 
+
+// ---------------------------------------------------------------------
+// In motion: linearizations about steady motions.
+
+/// The top's inertia about its centre of mass: across and about its axis.
+const I_ACROSS: f64 = 0.05;
+const I_AXIAL: f64 = 0.08;
+
+/// An axisymmetric top on a spherical joint at the origin, its centre of
+/// mass `l` along its axis (world Z; above the pivot when `l > 0`),
+/// spinning at `spin` about that axis, gravity −Z.
+fn top(l: f64, spin: f64) -> System {
+    let mut body = part(
+        2,
+        M,
+        DVec3::new(0.0, 0.0, l),
+        DVec3::new(I_ACROSS, I_ACROSS, I_AXIAL),
+        DVec3::ZERO,
+        DQuat::IDENTITY,
+    );
+    body.angular_velocity = DVec3::new(0.0, 0.0, spin);
+    jointed(
+        "top",
+        JointKind::Spherical,
+        Some(DVec3::new(0.0, 0.0, -G)),
+        body,
+        (DQuat::IDENTITY, DQuat::IDENTITY),
+    )
+}
+
+fn spinning(sys: &System, reference: ReferenceFrame) -> ModalAnalysis {
+    let frame = dynamic_ic(sys, 0.0).unwrap();
+    modal_analysis_in_motion(sys, &frame, reference).unwrap()
+}
+
+/// A top hanging below its pivot and spinning at Ω whirls forward and
+/// backward at `ω = [I_aΩ ± √(I_a²Ω² + 4·I_t·mgl)]/(2·I_t)` (`I_t` across
+/// the axis about the pivot): the Campbell diagram's two branches, split
+/// by the gyroscopic coupling, meeting the pendulum's `√(mgl/I_t)` at
+/// Ω = 0. The spin itself is unrestrained: two modes at 0 Hz.
+#[test]
+fn a_spinning_pendulum_whirls_forward_and_backward() {
+    let l = 0.3;
+    let i_t = I_ACROSS + M * l * l;
+    for spin in [0.0, 10.0, 40.0, 150.0] {
+        let modal = spinning(&top(-l, spin), ReferenceFrame::Inertial);
+        assert_eq!(modal.modes.len(), 4, "Ω = {spin}: {:?}", modal.modes);
+        let root = (I_AXIAL * I_AXIAL * spin * spin + 4.0 * i_t * M * G * l).sqrt();
+        let backward = (root - I_AXIAL * spin) / (2.0 * i_t);
+        let forward = (root + I_AXIAL * spin) / (2.0 * i_t);
+        assert_eq!((modal.modes[0].frequency_hz, modal.modes[1].frequency_hz), (0.0, 0.0));
+        for (mode, w) in modal.modes[2..].iter().zip([backward, forward]) {
+            close(omega(mode), w, 1e-9, &format!("Ω = {spin}: whirl"));
+            assert!(mode.damping_ratio.abs() < 1e-9, "Ω = {spin}: {mode:?}");
+        }
+    }
+}
+
+/// A top balanced on its pivot sleeps when `I_a²Ω² > 4·I_t·mgl`, with
+/// nutation and precession at `[I_aΩ ± √(I_a²Ω² − 4·I_t·mgl)]/(2·I_t)`.
+/// Below that speed it falls: `s = ±r + i·I_aΩ/(2·I_t)` with
+/// `r = √(4·I_t·mgl − I_a²Ω²)/(2·I_t)`.
+#[test]
+fn a_top_sleeps_above_its_critical_spin() {
+    let l = 0.2;
+    let i_t = I_ACROSS + M * l * l;
+    let critical = (4.0 * i_t * M * G * l).sqrt() / I_AXIAL;
+    let fast = 1.5 * critical;
+    let modal = spinning(&top(l, fast), ReferenceFrame::Inertial);
+    let root = (I_AXIAL * I_AXIAL * fast * fast - 4.0 * i_t * M * G * l).sqrt();
+    let precession = (I_AXIAL * fast - root) / (2.0 * i_t);
+    let nutation = (I_AXIAL * fast + root) / (2.0 * i_t);
+    for (mode, w) in modal.modes[2..].iter().zip([precession, nutation]) {
+        close(mode.imag, w, 1e-9, "sleeping");
+        assert!(mode.real.abs() < 1e-9 * w, "{mode:?}");
+    }
+    let slow = 0.6 * critical;
+    let modal = spinning(&top(l, slow), ReferenceFrame::Inertial);
+    let r = (4.0 * i_t * M * G * l - I_AXIAL * I_AXIAL * slow * slow).sqrt() / (2.0 * i_t);
+    let b = I_AXIAL * slow / (2.0 * i_t);
+    let (falling, settling) = (&modal.modes[3], &modal.modes[2]);
+    close(falling.real, r, 1e-9, "growing");
+    close(settling.real, -r, 1e-9, "decaying");
+    close(falling.imag, b, 1e-9, "precessing");
+    assert!(falling.damping_ratio < 0.0, "unstable: {falling:?}");
+}
+
+/// The pendulum's inertia about its centre of mass (hinge axis X, then Y, Z).
+const PENDULUM_INERTIA: DVec3 = DVec3::new(0.03, 0.02, 0.006);
+
+/// A vertical shaft (body 2) driven about world Z at `rate`, carrying a
+/// pendulum (body 3) hinged on the shaft's axis about X, its centre of
+/// mass `L` along its −Z, authored at hinge angle `theta` and turning
+/// with the shaft; gravity −Z.
+fn shaft_pendulum(rate: f64, theta: f64) -> System {
+    let mut sys = System::new("shaft pendulum");
+    sys.gravity = Some(DVec3::new(0.0, 0.0, -G));
+    sys.add_body(ground()).unwrap();
+    let mut shaft = part(2, 1.0, DVec3::ZERO, DVec3::new(0.01, 0.01, 0.02), DVec3::ZERO, DQuat::IDENTITY);
+    shaft.angular_velocity = DVec3::new(0.0, 0.0, rate);
+    sys.add_body(shaft).unwrap();
+    let mut bob = part(3, M, DVec3::new(0.0, 0.0, -L), PENDULUM_INERTIA, DVec3::ZERO, DQuat::from_rotation_x(theta));
+    bob.angular_velocity = DVec3::new(0.0, 0.0, rate);
+    sys.add_body(bob).unwrap();
+    let z_to_x = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 3, 2, DVec3::ZERO, z_to_x);
+    marker(&mut sys, 4, 3, DVec3::ZERO, z_to_x);
+    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+    joint(&mut sys, 2, JointKind::Revolute, 3, 4);
+    sys.add_driver(Driver {
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+        profile: DriverProfile::Constant { start: 0.0, rate },
+    });
+    sys
+}
+
+/// In the frame turning with a driven shaft, a pendulum hinged on it sees
+/// `V = −mgL·cos θ − ½Ω²·(κ·sin²θ + I_z)` with `κ = I_y − I_z + mL²`.
+/// Below `Ω²κ = mgL` it hangs and swings at `ω² = (mgL − Ω²κ)/I_h`. Above,
+/// it rides out at `cos θ₀ = mgL/(Ω²κ)` and swings at
+/// `ω² = Ω²κ·sin²θ₀/I_h` (`I_h = I_x + mL²`). The shaft is driven, so the
+/// pendulum's swing is the only mode. A later instant of the same steady
+/// motion gives the same frequency.
+#[test]
+fn a_pendulum_on_a_driven_shaft_in_the_shaft_frame() {
+    let kappa = PENDULUM_INERTIA.y - PENDULUM_INERTIA.z + M * L * L;
+    let i_h = PENDULUM_INERTIA.x + M * L * L;
+    let critical = (M * G * L / kappa).sqrt();
+    let shaft = ReferenceFrame::Body { body: BodyId(2) };
+
+    let slow = 0.7 * critical;
+    let modal = spinning(&shaft_pendulum(slow, 0.0), shaft);
+    assert_eq!(modal.modes.len(), 1, "{:?}", modal.modes);
+    close(omega(&modal.modes[0]), ((M * G * L - slow * slow * kappa) / i_h).sqrt(), 1e-9, "hanging");
+
+    let fast = 1.8 * critical;
+    let cos0 = M * G * L / (fast * fast * kappa);
+    let theta0 = cos0.acos();
+    let sys = shaft_pendulum(fast, theta0);
+    let w = (fast * fast * kappa * (1.0 - cos0 * cos0) / i_h).sqrt();
+    close(omega(&spinning(&sys, shaft).modes[0]), w, 1e-9, "riding out");
+    let run = simulate(
+        &sys,
+        &[0.0, 0.25],
+        &HhtSettings {
+            error_tol: Some(1e-10),
+            ..HhtSettings::default()
+        },
+    )
+    .unwrap();
+    let later = modal_analysis_in_motion(&sys, &run.frames[1], shaft).unwrap();
+    close(omega(&later.modes[0]), w, 1e-6, "a quarter second on");
+}
+
+/// At rest, the linearization in motion is the static one: the same modes
+/// through the forward dynamics instead of the loads. A reference frame on
+/// a body the system lacks is refused.
+#[test]
+fn in_motion_at_rest_is_the_static_linearization() {
+    let mut sys = pendulum(0.0);
+    sys.add_force(spring(5, 1, DriverSlot::Rotation, 30.0, 0.4)).unwrap();
+    let eq = static_equilibrium(&sys, 0.0, None).unwrap();
+    let rest: std::collections::BTreeMap<BodyId, Twist> =
+        eq.state.order().iter().map(|id| (*id, Twist::default())).collect();
+    let frame = forward_dynamics(&sys, 0.0, &eq.state, &rest).unwrap();
+    let moving = modal_analysis_in_motion(&sys, &frame, ReferenceFrame::Inertial).unwrap();
+    let still = modal_analysis(&sys, 0.0, &eq.state).unwrap();
+    close(moving.modes[0].real, still.modes[0].real, 1e-9, "decay");
+    close(moving.modes[0].imag, still.modes[0].imag, 1e-9, "frequency");
+    let err = modal_analysis_in_motion(&sys, &frame, ReferenceFrame::Body { body: BodyId(9) }).unwrap_err();
+    assert_eq!(err.code, codes::DANGLING_BODY);
+}
+
+/// A dynamic study with modes linearizes every output frame: the hanging
+/// top's whirl stays put along its steady spin, and the study document
+/// round-trips.
+#[test]
+fn a_dynamic_study_reports_the_whirl_on_every_frame() {
+    let sys = top(-0.3, 40.0);
+    let study = Study {
+        name: "whirl".into(),
+        analysis: Analysis::Dynamic {
+            integrator: Integrator {
+                error_tol: Some(1e-9),
+                ..Integrator::default()
+            },
+            modes: Some(ReferenceFrame::Inertial),
+        },
+        output: TimeGrid::Uniform { start: 0.0, end: 0.2, step: 0.05 },
+        measures: Vec::new(),
+        reactions: false,
+    };
+    let result = run_study(&sys, &study).unwrap();
+    let first: Vec<f64> = result.frames[0].modes.iter().map(|m| m.frequency_hz).collect();
+    assert_eq!(first.len(), 4);
+    for frame in &result.frames {
+        for (mode, f) in frame.modes.iter().zip(&first) {
+            close(mode.frequency_hz, *f, 1e-8, "steady whirl");
+        }
+    }
+    assert!(result.to_csv().lines().next().unwrap().contains("mode4.hz"));
+    let back: Study = serde_json::from_str(&serde_json::to_string(&study).unwrap()).unwrap();
+    assert_eq!(back, study);
+}
+
+
+/// A point mass hung from a driven shaft by a universal joint (cross axes
+/// along the shaft's X and the pendulum's Y) is a spherical pendulum the
+/// shaft carries round. Two linearizations of the same steady motion are
+/// both exact here:
+/// - In the world frame, it swings at `ω₀ = √(g/L)` both ways, as if the
+///   shaft were still. That takes the spin and carried-velocity terms.
+/// - In the shaft's frame, Coriolis splits the swing to `|ω₀ − Ω|` and
+///   `ω₀ + Ω`, still stable above `Ω = ω₀`, where the planar pendulum
+///   above rides out. That takes the frame's rotation out.
+#[test]
+fn a_carried_spherical_pendulum_in_either_frame() {
+    let w0 = (G / L).sqrt();
+    for rate in [0.6 * w0, 1.7 * w0] {
+        let mut sys = System::new("carried pendulum");
+        sys.gravity = Some(DVec3::new(0.0, 0.0, -G));
+        sys.add_body(ground()).unwrap();
+        let mut shaft = part(2, 1.0, DVec3::ZERO, DVec3::new(0.01, 0.01, 0.02), DVec3::ZERO, DQuat::IDENTITY);
+        shaft.angular_velocity = DVec3::new(0.0, 0.0, rate);
+        sys.add_body(shaft).unwrap();
+        let mut bob = part(3, M, DVec3::new(0.0, 0.0, -L), DVec3::ZERO, DVec3::ZERO, DQuat::IDENTITY);
+        bob.angular_velocity = DVec3::new(0.0, 0.0, rate);
+        sys.add_body(bob).unwrap();
+        marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+        marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+        marker(&mut sys, 3, 2, DVec3::ZERO, DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2));
+        marker(&mut sys, 4, 3, DVec3::ZERO, DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2));
+        joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+        joint(&mut sys, 2, JointKind::Universal, 3, 4);
+        sys.add_driver(Driver {
+            joint: JointId(1),
+            slot: DriverSlot::Rotation,
+            profile: DriverProfile::Constant { start: 0.0, rate },
+        });
+        let world = spinning(&sys, ReferenceFrame::Inertial);
+        assert_eq!(world.modes.len(), 2, "{:?}", world.modes);
+        for mode in &world.modes {
+            close(omega(mode), w0, 1e-9, "world frame");
+            assert!(mode.real.abs() < 1e-9, "{mode:?}");
+        }
+        let carried = spinning(&sys, ReferenceFrame::Body { body: BodyId(2) });
+        let split = [(w0 - rate).abs(), w0 + rate];
+        for (mode, w) in carried.modes.iter().zip(split) {
+            close(mode.imag, w, 1e-9, "shaft frame");
+            assert!(mode.real.abs() < 1e-9, "{mode:?}");
+        }
+    }
+}

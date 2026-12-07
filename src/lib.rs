@@ -76,7 +76,10 @@ pub use kinematics::{
 pub use measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 pub use merge::{merge_fixed_groups, MergedSystem, Placement};
 pub use mjcf::write_mjcf;
-pub use modal::{linearize, modal_analysis, Linearization, ModalAnalysis, Mode, ModeShape};
+pub use modal::{
+    linearize, linearize_in_motion, modal_analysis, modal_analysis_in_motion, Linearization, ModalAnalysis, Mode,
+    ModeShape, ReferenceFrame,
+};
 pub use reaction::{reactions, Reaction};
 pub use sensor::{Crossing, Sensor, SensorEvent, SensorId};
 pub use study::{

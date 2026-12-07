@@ -15,7 +15,8 @@
 //! - **kinematic** — a fully driven mechanism swept over the output times
 //!   (with `reactions`, the inverse-dynamics loads and motor efforts on
 //!   every frame, as SolidWorks Motion / Inventor report them);
-//! - **dynamic** — the index-3 HHT-α simulation ([`simulate`]);
+//! - **dynamic** — the index-3 HHT-α simulation ([`simulate`]), and on
+//!   request the modes of the motion linearized at every output frame;
 //! - **static** — static equilibrium at every output time (drivers held at
 //!   their values: a quasi-static sweep, each solve seeded from the last);
 //! - **modal** — the static sweep, and at every equilibrium the natural
@@ -40,7 +41,7 @@ use crate::integrate::{simulate, HhtSettings, IntegrationStats};
 use crate::joint::JointId;
 use crate::kinematics::{predict, solve_frame, EquationOwner, EquationRef, KinematicFrame, Twist};
 use crate::measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
-use crate::modal::{modal_analysis, Mode};
+use crate::modal::{modal_analysis, modal_analysis_in_motion, Mode, ReferenceFrame};
 use crate::reaction::Reaction;
 use crate::sensor::SensorEvent;
 use crate::system::System;
@@ -77,6 +78,12 @@ pub enum Analysis {
     Dynamic {
         #[serde(default)]
         integrator: Integrator,
+        /// With a frame, every output frame also carries the modes of the
+        /// motion linearized there, perturbations measured in that frame
+        /// ([`crate::modal`]): a run-up's whirl frequencies, the Campbell
+        /// diagram.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        modes: Option<ReferenceFrame>,
     },
     /// Static (quasi-static) equilibrium at every output time.
     Static,
@@ -460,12 +467,15 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                 push(frame, loads)?;
             }
         }
-        Analysis::Dynamic { integrator } => {
+        Analysis::Dynamic { integrator, modes } => {
             let sim = simulate(sys, &times, &HhtSettings::from(integrator))?;
             stats = Some(sim.stats);
             stopped = sim.stopped;
             for frame in sim.frames {
-                let loads = FrameLoads::of(sys, study, &frame)?;
+                let mut loads = FrameLoads::of(sys, study, &frame)?;
+                if let Some(reference) = modes {
+                    loads.modes = modal_analysis_in_motion(sys, &frame, *reference)?.modes;
+                }
                 push(
                     KinematicFrame {
                         time: frame.time,

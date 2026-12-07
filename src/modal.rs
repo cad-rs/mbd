@@ -46,6 +46,29 @@
 //! such motions and reported as exactly zero. The modes come lowest
 //! frequency first.
 //!
+//! **In motion** ([`linearize_in_motion`], Adams' `LINEAR` at an instant of
+//! a run): the perturbation of a moving state `(q₀, v₀)`. Positions are
+//! perturbed in the world frame along the moving base, so a rotation's
+//! perturbation turns with the body's own spin: `δξ̇ = δω + ω₀ × δξ`. A
+//! perturbation the joints allow keeps `J·v = ṡ` to first order, so a
+//! displacement `N·z` carries the velocity change
+//! `P·z = −J⁺·∂(J·v₀)/∂q·N·z` with it. The derivatives are those of the
+//! forward dynamics (gyroscopic and centrifugal terms included), and the
+//! result is written back as `M·z̈ + C·ż + K·z = 0`: the gyroscopic
+//! coupling lands in `C`, the centrifugal stiffening or softening in `K`.
+//! The eigenvalues are those of the motion's instantaneous linearization.
+//! They are the motion's own when the motion is steady in the frame the
+//! perturbations are measured in ([`ReferenceFrame`]):
+//! - the world frame for a rotor spinning about a fixed axis, or a
+//!   sleeping top (the Campbell diagram's whirl frequencies);
+//! - a frame turning with a body for a mechanism carried round by a driven
+//!   shaft, where the frame's rotation `Ω` is taken out of every
+//!   perturbation (`ξ`, `v` and `ω` alike, the relative velocity's
+//!   `Ω × δp` included).
+//!
+//! There is no equilibrium gate in motion. Friction is left out in motion
+//! as at rest.
+//!
 //! A mode's shape is the bodies' displacement amplitude in that mode, from
 //! inverse iteration on `s²M + sC + K`. It is scaled to unit modal mass
 //! (`φᴴ·M·φ = 1`) and phased so that its largest component is real and
@@ -54,11 +77,14 @@
 
 use std::collections::BTreeMap;
 
+use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
 use crate::body::BodyId;
 use crate::contact::contact_report;
-use crate::dynamics::{applied_forces, flatten, inertias, min_norm_multipliers};
+use crate::dynamics::{
+    accelerations, applied_forces, flatten, inertias, min_norm_multipliers, slot_twists, DynamicFrame,
+};
 use crate::eigen::{cholesky, congruence, eigenvalues, ComplexLu, C64};
 use crate::error::{codes, MbdError};
 use crate::force::ForceElement;
@@ -157,6 +183,21 @@ pub struct ModalAnalysis {
     pub modes: Vec<Mode>,
 }
 
+/// The frame a linearization in motion measures its perturbations in (see
+/// the module notes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "frame", rename_all = "snake_case")]
+pub enum ReferenceFrame {
+    /// The world frame: steady motions about a fixed axis, such as a
+    /// spinning rotor or a sleeping top.
+    #[default]
+    Inertial,
+    /// The frame turning with `body` at its angular velocity at the
+    /// instant: steady motions that turn as a whole, such as a mechanism on
+    /// a driven shaft.
+    Body { body: BodyId },
+}
+
 /// The modes of `sys` about the static equilibrium `state` at `time`
 /// (as [`crate::static_equilibrium`] returns it): [`linearize`], then
 /// [`Linearization::modes`].
@@ -207,54 +248,19 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
     let d = basis.len();
     let project = |f: &[f64]| -> Vec<f64> { basis.iter().map(|u| dot(u, f)).collect() };
     let scaled = |u: &[f64], h: f64| -> Vec<f64> { u.iter().map(|v| v * h).collect() };
-    // Which contact points and joint stops carry load: the differences may
-    // not step across a change of it (a point touching or letting go, a
-    // damping force clamped at zero), where the loads have a kink.
-    let loaded = |p: &[f64], v: &[Twist]| -> Result<Vec<bool>, MbdError> {
-        let mut on: Vec<bool> = contact_report(&problem, p, v)?
-            .iter()
-            .map(|c| c.normal_force > 0.0)
-            .collect();
-        on.extend(crate::limit::report(&problem, p, v).iter().map(|l| l.effort != 0.0));
-        Ok(on)
-    };
-    let at_rest = loaded(params, &rest)?;
-    let first_step = |moved: &dyn Fn(f64) -> Result<Vec<bool>, MbdError>| -> Result<f64, MbdError> {
-        let mut h = FIRST_STEP;
-        while h > SMALLEST_FIRST_STEP && (moved(h)? != at_rest || moved(-h)? != at_rest) {
-            h *= 0.25;
-        }
-        Ok(h)
-    };
-
-    let inertia = inertias(&lin, params);
-    let momenta: Vec<Vec<f64>> = basis
-        .iter()
-        .map(|u| {
-            let p: Vec<Twist> = problem
-                .twists(u)
-                .iter()
-                .zip(&inertia)
-                .map(|(v, i)| i.map_or_else(Twist::default, |i| i.apply(*v)))
-                .collect();
-            flatten(&problem, &p)
-        })
-        .collect();
-    let mass: Vec<Vec<f64>> = basis
-        .iter()
-        .map(|u| momenta.iter().map(|p| dot(u, p)).collect())
-        .collect();
+    let at_rest = loaded(&problem, params, &rest)?;
+    let mass = reduced_mass(&problem, params, &basis);
 
     let mut stiffness = vec![vec![0.0; d]; d];
     let mut damping = vec![vec![0.0; d]; d];
     for (b, u) in basis.iter().enumerate() {
-        let h = first_step(&|h| loaded(&problem.retract(params, &scaled(u, h)), &rest))?;
+        let h = first_step(&at_rest, |h| loaded(&problem, &problem.retract(params, &scaled(u, h)), &rest))?;
         let k = ridders(h, |h| {
             let plus = net(&problem.retract(params, &scaled(u, h)))?;
             let minus = net(&problem.retract(params, &scaled(u, -h)))?;
             Ok(project(&quotient(&plus, &minus, h)))
         })?;
-        let h = first_step(&|h| loaded(params, &problem.twists(&scaled(u, h))))?;
+        let h = first_step(&at_rest, |h| loaded(&problem, params, &problem.twists(&scaled(u, h))))?;
         let c = ridders(h, |h| {
             let plus = applied(params, &problem.twists(&scaled(u, h)))?;
             let minus = applied(params, &problem.twists(&scaled(u, -h)))?;
@@ -266,21 +272,230 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
         }
     }
 
-    let mut bodies: Vec<(usize, BodyId)> = lin
+    Ok(Linearization {
+        time,
+        bodies: free_bodies(&problem),
+        basis,
+        mass,
+        damping,
+        stiffness,
+    })
+}
+
+/// The modes of `sys` linearized about the moving state `frame` (a frame
+/// of [`crate::simulate`], [`crate::dynamic_ic`] or
+/// [`crate::forward_dynamics`]), perturbations measured in `reference`:
+/// [`linearize_in_motion`], then [`Linearization::modes`].
+pub fn modal_analysis_in_motion(
+    sys: &System,
+    frame: &DynamicFrame,
+    reference: ReferenceFrame,
+) -> Result<ModalAnalysis, MbdError> {
+    let linearization = linearize_in_motion(sys, frame, reference)?;
+    let modes = linearization.modes()?;
+    Ok(ModalAnalysis { linearization, modes })
+}
+
+/// Linearize `sys` about the moving state `frame`, perturbations measured
+/// in `reference` (see the module notes). The reference body must be one
+/// of the system's ([`codes::DANGLING_BODY`]). At rest and in the world
+/// frame this is [`linearize`]'s linearization, through the forward
+/// dynamics instead of the loads, and without its equilibrium gate.
+pub fn linearize_in_motion(
+    sys: &System,
+    frame: &DynamicFrame,
+    reference: ReferenceFrame,
+) -> Result<Linearization, MbdError> {
+    sys.validate()?;
+    check_state(sys, &frame.state)?;
+    let turning = match reference {
+        ReferenceFrame::Inertial => DVec3::ZERO,
+        ReferenceFrame::Body { body } => {
+            if !sys.bodies.contains_key(&body) {
+                return Err(MbdError::new(
+                    codes::DANGLING_BODY,
+                    format!("modal analysis in motion: the reference frame's body {} is not in the system", body.0),
+                    "turn the reference frame with one of the system's bodies",
+                ));
+            }
+            frame.velocity.get(&body).map_or(DVec3::ZERO, |t| t.angular)
+        }
+    };
+    let lin = frictionless(sys);
+    let problem = Problem::new(&lin, frame.time, &frame.state.angles);
+    let params = &frame.state.params;
+    let n = problem.n_cols;
+    let mut phi = vec![0.0; problem.rows.len()];
+    problem.constraint_residuals(params, &mut phi);
+    if inf_norm(&phi) > ASSEMBLY_TOL {
+        return Err(not_in_equilibrium(format!(
+            "the joints do not hold at t = {}: constraint residual {:.3e}",
+            frame.time,
+            inf_norm(&phi)
+        )));
+    }
+    let v0 = slot_twists(&lin, &frame.velocity);
+    let factor = RowFactor::new(&problem.jacobian(params), n);
+    let basis = factor.null_space();
+    let d = basis.len();
+    let project = |f: &[f64]| -> Vec<f64> { basis.iter().map(|u| dot(u, f)).collect() };
+    let scaled = |u: &[f64], h: f64| -> Vec<f64> { u.iter().map(|v| v * h).collect() };
+    // v₀ + h·x for a tangent vector x.
+    let moving = |x: &[f64], h: f64| -> Vec<Twist> {
+        v0.iter()
+            .zip(problem.twists(x))
+            .map(|(a, b)| Twist {
+                linear: a.linear + b.linear * h,
+                angular: a.angular + b.angular * h,
+            })
+            .collect()
+    };
+    let acceleration = |p: &[f64], v: &[Twist]| -> Result<Vec<f64>, MbdError> {
+        Ok(flatten(&problem, &accelerations(&problem, p, v)?.acc))
+    };
+    // J(q)·v₀, the joints' rates at a pose with the base velocity.
+    let rates = |p: &[f64]| -> Vec<f64> { problem.jets(p, &v0).iter().map(|g| g.d).collect() };
+    let base = loaded(&problem, params, &v0)?;
+
+    // The velocity change each displacement carries: P·e_b = −J⁺·H·N·e_b.
+    let mut carried: Vec<Vec<f64>> = Vec::with_capacity(d);
+    for u in &basis {
+        let h_u = ridders(FIRST_STEP, |h| {
+            Ok(quotient(&rates(&problem.retract(params, &scaled(u, h))), &rates(&problem.retract(params, &scaled(u, -h))), h))
+        })?;
+        let rhs: Vec<f64> = h_u.iter().map(|v| -v).collect();
+        carried.push(factor.solve(&rhs).0);
+    }
+
+    // ż = Nᵀ(W − Ω̂)N·z + w and ẇ = B·z + D·w (module notes).
+    let spin: Vec<DVec3> = v0.iter().map(|t| t.angular).collect();
+    let mut drift = vec![vec![0.0; d]; d];
+    let mut b_mat = vec![vec![0.0; d]; d];
+    let mut d_mat = vec![vec![0.0; d]; d];
+    for (b, (u, pu)) in basis.iter().zip(&carried).enumerate() {
+        let h = first_step(&base, |h| {
+            loaded(&problem, &problem.retract(params, &scaled(u, h)), &moving(pu, h))
+        })?;
+        let col_b = ridders(h, |h| {
+            let plus = acceleration(&problem.retract(params, &scaled(u, h)), &moving(pu, h))?;
+            let minus = acceleration(&problem.retract(params, &scaled(u, -h)), &moving(pu, -h))?;
+            Ok(project(&quotient(&plus, &minus, h)))
+        })?;
+        let h = first_step(&base, |h| loaded(&problem, params, &moving(u, h)))?;
+        let col_d = ridders(h, |h| {
+            let plus = acceleration(params, &moving(u, h))?;
+            let minus = acceleration(params, &moving(u, -h))?;
+            Ok(project(&quotient(&plus, &minus, h)))
+        })?;
+        let own_spin = project(&cross_blocks(&problem, u, |_| DVec3::ZERO, |slot| spin[slot]));
+        let frame_turn = project(&cross_blocks(&problem, u, |_| turning, |_| turning));
+        let frame_carry = project(&cross_blocks(&problem, pu, |_| turning, |_| turning));
+        for a in 0..d {
+            drift[a][b] = own_spin[a] - frame_turn[a];
+            b_mat[a][b] = col_b[a] - frame_carry[a];
+            d_mat[a][b] = col_d[a] - frame_turn[a];
+        }
+    }
+    // z̈ = (D + Ω_z)·ż + (B − D·Ω_z)·z, written as M·z̈ + C·ż + K·z = 0.
+    let mass = reduced_mass(&problem, params, &basis);
+    let gyro: Vec<Vec<f64>> = (0..d).map(|a| (0..d).map(|b| d_mat[a][b] + drift[a][b]).collect()).collect();
+    let d_drift = mat_mul(&d_mat, &drift);
+    let restore: Vec<Vec<f64>> = (0..d).map(|a| (0..d).map(|b| b_mat[a][b] - d_drift[a][b]).collect()).collect();
+    let damping = mat_mul(&mass, &gyro).into_iter().map(|r| r.into_iter().map(|v| -v).collect()).collect();
+    let stiffness = mat_mul(&mass, &restore).into_iter().map(|r| r.into_iter().map(|v| -v).collect()).collect();
+    Ok(Linearization {
+        time: frame.time,
+        bodies: free_bodies(&problem),
+        basis,
+        mass,
+        damping,
+        stiffness,
+    })
+}
+
+/// The free bodies in the order of their tangent columns.
+fn free_bodies(problem: &Problem) -> Vec<BodyId> {
+    let mut bodies: Vec<(usize, BodyId)> = problem
+        .sys
         .bodies
         .keys()
         .zip(&problem.col_of)
         .filter_map(|(id, col)| col.map(|c| (c, *id)))
         .collect();
     bodies.sort_unstable();
-    Ok(Linearization {
-        time,
-        bodies: bodies.into_iter().map(|(_, id)| id).collect(),
-        basis,
-        mass,
-        damping,
-        stiffness,
-    })
+    bodies.into_iter().map(|(_, id)| id).collect()
+}
+
+/// `Nᵀ·M_b·N`, the bodies' mass matrices reduced to the basis.
+fn reduced_mass(problem: &Problem, params: &[f64], basis: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let inertia = inertias(problem.sys, params);
+    let momenta: Vec<Vec<f64>> = basis
+        .iter()
+        .map(|u| {
+            let p: Vec<Twist> = problem
+                .twists(u)
+                .iter()
+                .zip(&inertia)
+                .map(|(v, i)| i.map_or_else(Twist::default, |i| i.apply(*v)))
+                .collect();
+            flatten(problem, &p)
+        })
+        .collect();
+    basis
+        .iter()
+        .map(|u| momenta.iter().map(|p| dot(u, p)).collect())
+        .collect()
+}
+
+/// Per free body, `linear(slot) × x_linear` and `angular(slot) × x_angular`
+/// of a tangent vector `x`.
+fn cross_blocks(
+    problem: &Problem,
+    x: &[f64],
+    linear: impl Fn(usize) -> DVec3,
+    angular: impl Fn(usize) -> DVec3,
+) -> Vec<f64> {
+    let mut out = vec![0.0; x.len()];
+    for (slot, col) in problem.col_of.iter().enumerate() {
+        let Some(b) = *col else { continue };
+        let t = Twist::from_slice(&x[b..b + BODY_TWIST]);
+        let turned = Twist {
+            linear: linear(slot).cross(t.linear),
+            angular: angular(slot).cross(t.angular),
+        };
+        out[b..b + BODY_TWIST].copy_from_slice(&turned.to_array());
+    }
+    out
+}
+
+fn mat_mul(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n = b.first().map_or(0, Vec::len);
+    a.iter()
+        .map(|row| (0..n).map(|j| row.iter().zip(b).map(|(x, r)| x * r[j]).sum()).collect())
+        .collect()
+}
+
+/// Which contact points and joint stops carry load at a state: the
+/// differences may not step across a change of it (a point touching or
+/// letting go, a damping force clamped at zero), where the loads have a
+/// kink.
+fn loaded(problem: &Problem, p: &[f64], v: &[Twist]) -> Result<Vec<bool>, MbdError> {
+    let mut on: Vec<bool> = contact_report(problem, p, v)?
+        .iter()
+        .map(|c| c.normal_force > 0.0)
+        .collect();
+    on.extend(crate::limit::report(problem, p, v).iter().map(|l| l.effort != 0.0));
+    Ok(on)
+}
+
+/// The first difference step: [`FIRST_STEP`], quartered until a step
+/// either way along the direction leaves [`loaded`] as it is at `base`.
+fn first_step(base: &[bool], moved: impl Fn(f64) -> Result<Vec<bool>, MbdError>) -> Result<f64, MbdError> {
+    let mut h = FIRST_STEP;
+    while h > SMALLEST_FIRST_STEP && (moved(h)? != base || moved(-h)? != base) {
+        h *= 0.25;
+    }
+    Ok(h)
 }
 
 impl Linearization {

@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Modal analysis in motion: rotor whirl, the Campbell diagram
+
+- `modal_analysis_in_motion(sys, frame, reference)` and
+  `linearize_in_motion` linearize a moving state (a `DynamicFrame`), as
+  Adams' `LINEAR` does at an instant of a run.
+- Rotations are perturbed along the moving base: `δξ̇ = δω + ω₀ × δξ`. A
+  displacement carries the velocity change the joints impose with it:
+  `−J⁺·∂(J·v₀)/∂q`. The derivatives are the forward dynamics'.
+- The result is written back as `M·z̈ + C·ż + K·z = 0`. The gyroscopic
+  coupling is in `C`, the centrifugal terms in `K`, and the modal
+  solver is the static analysis's.
+- `ReferenceFrame` says where the perturbations are measured:
+  - `Inertial`: a rotor about a fixed axis, a sleeping top.
+  - `Body { body }`: a frame turning with that body, for a mechanism
+    carried by a driven shaft. The frame's rotation is taken out of every
+    perturbation, the relative velocity's `Ω × δp` included.
+- **Breaking (Rust only)**: `Analysis::Dynamic` gains
+  `modes: Option<ReferenceFrame>`. With a frame, every output frame
+  carries its modes, so a run-up gives frequency against speed. Study
+  documents without the field read as before, and it is not written when
+  `None`.
+- Tier A (`tests/modal_benchmarks.rs`), against closed forms to 1e-9:
+  - A spinning hanging top's forward and backward whirl at four speeds,
+    `[I_aΩ ± √(I_a²Ω² + 4·I_t·mgl)]/(2·I_t)`.
+  - A top balanced on its pivot: sleeping above
+    `I_a²Ω² = 4·I_t·mgl` (nutation and precession), falling below it.
+  - A pendulum on a driven shaft, in the shaft's frame, hanging below the
+    critical speed and riding out above it.
+  - A point mass carried by the shaft on a universal joint. In the world
+    frame it swings at `ω₀` both ways; in the shaft's frame at
+    `|ω₀ − Ω|` and `ω₀ + Ω`, gyroscopically stable above `ω₀`.
+  - At rest the static linearization is recovered.
+  - A later instant of a steady motion gives the same frequency, and a
+    dynamic study reports modes on every frame.
+
 ## 0.3.0 (2026-12-07)
 
 The first release under the name `multibody`.
