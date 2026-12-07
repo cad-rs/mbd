@@ -260,6 +260,30 @@ face box-box (its face contact spreads over the clipped overlap).
 - **Energy**: the penalty's stored deformation `k·d^(e+1)/(e+1)` is part of
   `Energy::elastic`, so the audit balances through an impact; the damping
   and friction are dissipative and show up in `power()`.
+- **Cams** (`ContactGeometry::Profile`): a closed outline in the marker's
+  XY plane, extruded along its Z without end, material inside.
+  - The outline is drawn with the sketch curves of gcs
+    (<https://github.com/cad-rs/gcs>): lines and arcs end to end in order,
+    either way round, or one circle. Each `ProfileSegment` is gcs's
+    entity kind with its parameters, so a cam drawn and solved there comes
+    across as it is: `ProfileSegment::from_sketch(&sketch, id)`, with gcs
+    re-exported as `multibody::gcs`.
+  - A profile touches a point (a knife edge), a sphere (a roller, centred
+    in the cam's plane) or a plane (a flat-faced follower, its normal taken
+    in the cam's plane). A profile against a capsule, a box or another
+    profile is `contact_unsupported`. An outline that does not close, or a
+    segment that is not a line, an arc or a lone circle, is
+    `bad_force_element`.
+  - It gives one contact point per segment and one per corner. Each
+    carries force only in its own region: a segment where the follower's
+    nearest point lies inside it, a corner where it is nearest on both
+    sides. So a tangent join hands the contact on without counting it
+    twice, a roller in a concave notch presses on both flanks, and a face
+    rests on the outline's lowest points.
+  - Friction, rolling and spin act as on any contact.
+  - A static solve seeded clear of the cam has nothing to hold the
+    follower until it touches. Seed it in contact, as for any penalty
+    contact.
 - **Step size**: a stiff contact is what sizes the step. With error
   control the integrator locates contact events: every contact begins and
   ends on a step boundary to within `error_tol`, and a closing contact

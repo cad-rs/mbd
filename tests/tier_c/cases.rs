@@ -1400,6 +1400,9 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
                 ContactGeometry::Point { .. } => {
                     return Err(format!("contact {}: a point has no MuJoCo geom", id.0))
                 }
+                ContactGeometry::Profile { .. } => {
+                    return Err(format!("contact {}: a cam profile has no MuJoCo geom", id.0))
+                }
             };
             // The marker in its body's frame; a grounded body is the world.
             let (pos, quat, parent) = if body.grounded {
@@ -1698,6 +1701,9 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
                         ContactGeometry::Plane { .. } => json!({"shape": "plane"}),
                         ContactGeometry::Point { .. } => {
                             return Err(format!("contact {}: a point has no Chrono shape", id.0))
+                        }
+                        ContactGeometry::Profile { .. } => {
+                            return Err(format!("contact {}: this scene export has no cam profile", id.0))
                         }
                     };
                     geometry["body"] = owner(body.id);

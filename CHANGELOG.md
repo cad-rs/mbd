@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### Cam contact on gcs sketch curves
+
+- `ContactGeometry::Profile { marker, segments }` is a cam: a closed
+  outline in the marker's XY plane, extruded along its Z, material
+  inside.
+  - Its `ProfileSegment`s are gcs's sketch curves (its `EntityKind` with
+    its parameter layout): lines and arcs end to end, either way round, or
+    one circle.
+  - `ProfileSegment::from_sketch` takes a sketch entity as it stands, and
+    gcs is re-exported as `multibody::gcs`.
+  - This crate adds the contact geometry only, no curve vocabulary and no
+    curve constraint (ROADMAP §1).
+- **Followers**: a knife edge (point), a roller (sphere) or a flat face
+  (plane). Other pairs are `contact_unsupported`, and a profile that does
+  not close is `bad_force_element`.
+- **Contact points**: one candidate per segment and one per corner (the
+  plane geometry is `src/cam.rs`).
+  - A feature carries force only in its own region. A tangent join hands
+    the contact on without counting it twice, and a roller in a notch
+    presses on both flanks.
+  - A face rests on the outline's lowest corners and convex-arc points.
+  - A candidate outside its region reports its overlap with share 0, so
+    the contact-event control sees every overlap move continuously.
+- **Breaking (Rust only)**: `ContactGeometry` is no longer `Copy` (a
+  profile owns its segments); clone it where it was copied. Documents are
+  unchanged. The gcs dependency now enables its `serde` feature.
+- Tier A (`tests/cam_benchmarks.rs`, cams turning at 10 rad/s):
+  - An eccentric circle lifts a flat face harmonically, its contact
+    compliance included, to 3.8e-9 m.
+  - It drives an in-line roller and a knife edge along
+    `e·sin θ + √((R + r)² − e²·cos²θ)` to 5.4e-8 m, which is the stiff
+    contact's sink under the load.
+  - A tangent cam drawn as a gcs sketch (base arc, flanks, nose arc)
+    holds a flat face at its hull's support `max(R_b, d·sin θ + R_n)` to
+    1.1e-13 m quasi-statically, over a turn in 0.02 rad steps.
+  - A roller resting in a right-angled notch carries `mg/√2` on each
+    flank.
+  - Also covered: the gates and the document. Unit tests cover the
+    outline's orientation and closure, the even-odd inside test, the
+    hand-over at a smooth join, the notch, a buried knife edge and the
+    flat face's lowest points.
+
 ### Modal analysis in motion: rotor whirl, the Campbell diagram
 
 - `modal_analysis_in_motion(sys, frame, reference)` and

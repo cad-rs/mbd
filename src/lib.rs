@@ -26,6 +26,7 @@
 
 pub mod asmt;
 pub mod body;
+pub mod cam;
 pub mod contact;
 pub mod coupler;
 pub mod driver;
@@ -52,6 +53,10 @@ pub mod system;
 
 pub use asmt::{write_asmt, AsmtSimulation};
 pub use body::{Body, BodyId, Marker, MarkerId};
+pub use cam::ProfileSegment;
+/// gcs, the geometric constraint solver this crate builds on: its sketch
+/// curves are the cam profiles' ([`ProfileSegment::from_sketch`]).
+pub use rcad_gcs as gcs;
 pub use contact::{ContactFriction, ContactGeometry, ContactLoad, FrictionCouple, Impact};
 pub use coupler::{Coupler, CouplerId, CouplerTerm};
 pub use driver::{Driver, DriverProfile, DriverSample, DriverSlot};

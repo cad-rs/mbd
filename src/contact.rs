@@ -2,8 +2,8 @@
 //! geometries — the Adams `CONTACT` / `IMPACT` tier, kernel-neutral.
 //!
 //! This crate consumes numbers, not B-rep, so contact is offered on
-//! primitives attached to markers: a point, a sphere, a capsule, a box and
-//! a plane. Mesh and B-rep contact belong to the consumer, which can map
+//! primitives attached to markers: a point, a sphere, a capsule, a box, a
+//! plane, and a cam profile of gcs sketch curves ([`crate::cam`]). Mesh and B-rep contact belong to the consumer, which can map
 //! its geometry onto these (a bearing ball to a sphere, a shaft to a
 //! capsule, a table to a plane) or feed contact loads in as force
 //! elements.
@@ -59,16 +59,21 @@
 //! their share of the overlap's area (`ContactLoad::share`: a full
 //! face's four corners 1 each, as a box on a plane), so the face contact's
 //! stiffness follows the overlap continuously instead of jumping with the
-//! number of corners. A candidate with no penetration carries no force.
+//! number of corners. A cam profile against a point, a sphere or a plane
+//! gives one slot per segment and one per corner. Each carries force in
+//! its own region, so a tangent join hands the contact on without
+//! counting it twice ([`crate::cam`]). A candidate with no penetration
+//! carries no force.
 //! Two planes are refused: two half-spaces overlap without bound unless
 //! they are parallel, so there is no penetration to push back (MuJoCo has
 //! no plane-plane pair either); a flat part with an extent is a
 //! [`ContactGeometry::Box`].
 
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::body::MarkerId;
+use crate::cam::{Outline, ProfileSegment, Touch};
 use crate::dynamics::point_force;
 use crate::error::{codes, MbdError};
 use crate::force::{ForceElement, ForceId};
@@ -92,7 +97,7 @@ const BOX_SLOTS: usize = 8;
 const EDGE_BIAS: f64 = 0.95;
 
 /// A contact primitive, placed by a marker.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
 pub enum ContactGeometry {
     /// The marker's origin, with no extent.
@@ -117,6 +122,15 @@ pub enum ContactGeometry {
     /// The marker's XY plane, material on the `−Z` side: `+Z` is the
     /// outward normal.
     Plane { marker: MarkerId },
+    /// A cam profile ([`crate::cam`]): a closed outline of gcs sketch
+    /// curves (lines and arcs, or one circle) in the marker's XY plane,
+    /// extruded along its Z without end, material inside. It touches a
+    /// point or a sphere (knife-edge and roller followers) and a plane (a
+    /// flat-faced follower, its normal taken in the profile's plane).
+    Profile {
+        marker: MarkerId,
+        segments: Vec<ProfileSegment>,
+    },
 }
 
 impl ContactGeometry {
@@ -126,12 +140,16 @@ impl ContactGeometry {
             | ContactGeometry::Sphere { marker, .. }
             | ContactGeometry::Capsule { marker, .. }
             | ContactGeometry::Box { marker, .. }
-            | ContactGeometry::Plane { marker } => *marker,
+            | ContactGeometry::Plane { marker }
+            | ContactGeometry::Profile { marker, .. } => *marker,
         }
     }
 
     /// Whether the numbers are usable.
     pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if let ContactGeometry::Profile { segments, .. } = self {
+            return Outline::new(segments).map(|_| ());
+        }
         let ok = match self {
             ContactGeometry::Point { .. } | ContactGeometry::Plane { .. } => true,
             ContactGeometry::Sphere { radius, .. } => radius.is_finite() && *radius > 0.0,
@@ -145,6 +163,7 @@ impl ContactGeometry {
             ContactGeometry::Box { half_extents, .. } => {
                 half_extents.is_finite() && half_extents.min_element() > 0.0
             }
+            ContactGeometry::Profile { .. } => true,
         };
         ok.then_some(())
             .ok_or("contact geometry needs finite positive dimensions")
@@ -158,6 +177,7 @@ impl ContactGeometry {
             | ContactGeometry::Capsule { .. } => Class::Swept,
             ContactGeometry::Box { .. } => Class::Box,
             ContactGeometry::Plane { .. } => Class::Plane,
+            ContactGeometry::Profile { .. } => Class::Profile,
         }
     }
 }
@@ -169,6 +189,7 @@ enum Class {
     Swept,
     Plane,
     Box,
+    Profile,
 }
 
 /// The normal force law of a contact (Adams `IMPACT`), and of a joint's
@@ -379,7 +400,7 @@ fn one() -> f64 {
     1.0
 }
 
-/// A geometry placed in the world: the solver's two shapes.
+/// A geometry placed in the world: the solver's shapes.
 enum Placed {
     /// `a`..`b` swept by `radius` (`a == b` is a sphere, `radius == 0` a
     /// point).
@@ -391,6 +412,13 @@ enum Placed {
         center: DVec3,
         axes: [DVec3; 3],
         half: DVec3,
+    },
+    /// A cam profile: the outline in the plane through `origin` spanned by
+    /// `axes[0]` and `axes[1]`, extruded along `axes[2]`.
+    Profile {
+        origin: DVec3,
+        axes: [DVec3; 3],
+        outline: Outline,
     },
 }
 
@@ -453,6 +481,34 @@ fn place(problem: &Problem, params: &[f64], vel: &[Twist], g: &ContactGeometry) 
             half: *half_extents,
         },
         ContactGeometry::Plane { .. } => Placed::Plane { p, n: z },
+        ContactGeometry::Profile { segments, .. } => Placed::Profile {
+            origin: p,
+            axes: [x, y, z],
+            outline: Outline::new(segments).expect("validated profile"),
+        },
+    }
+}
+
+/// A point in a profile's plane: its coordinates there and its height
+/// along the extrusion.
+fn in_profile(origin: DVec3, axes: &[DVec3; 3], world: DVec3) -> (DVec2, f64) {
+    let d = world - origin;
+    (DVec2::new(d.dot(axes[0]), d.dot(axes[1])), d.dot(axes[2]))
+}
+
+/// A profile candidate in the world, at height `w` along the extrusion:
+/// its force point in the middle of the overlap, `toward` the side the
+/// other shape's overlap lies on.
+fn profile_candidate(origin: DVec3, axes: &[DVec3; 3], w: f64, touch: &Touch, toward: f64) -> Candidate {
+    let world = |v: DVec2| v.x * axes[0] + v.y * axes[1];
+    let normal = world(touch.normal);
+    let at = origin + world(touch.point) + w * axes[2];
+    Candidate {
+        point: at + toward * 0.5 * touch.depth.max(0.0) * normal,
+        normal,
+        depth: touch.depth,
+        share: touch.share,
+        beyond: 0.0,
     }
 }
 
@@ -946,8 +1002,43 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
         } else {
             capsule_box(*a, *b, *radius, *center, axes, *half)
         }),
-        (Placed::Plane { .. }, Placed::Swept { .. } | Placed::Box { .. })
-        | (Placed::Box { .. }, Placed::Swept { .. }) => candidates(second, first).map(flip),
+        (Placed::Swept { a, radius, .. }, Placed::Profile { origin, axes, outline }) => {
+            // A sphere or a point (the pairing gate admits no capsule):
+            // the disc it cuts from the profile's plane.
+            let (centre, w) = in_profile(*origin, axes, *a);
+            Some(
+                outline
+                    .against_disc(centre, *radius)
+                    .iter()
+                    .map(|t| profile_candidate(*origin, axes, w, t, -1.0))
+                    .collect(),
+            )
+        }
+        (Placed::Profile { origin, axes, outline }, Placed::Plane { p, n }) => {
+            let (o, w) = in_profile(*origin, axes, *p);
+            let across = DVec2::new(n.dot(axes[0]), n.dot(axes[1]));
+            Some(if across.length() > 1e-12 {
+                outline
+                    .against_face(o, across.normalize())
+                    .iter()
+                    .map(|t| profile_candidate(*origin, axes, w, t, 1.0))
+                    .collect()
+            } else {
+                // A face in the profile's own plane meets no edge of it.
+                (0..outline.candidates())
+                    .map(|_| Candidate {
+                        point: *origin,
+                        normal: *n,
+                        depth: -1.0,
+                        share: 0.0,
+                        beyond: 0.0,
+                    })
+                    .collect()
+            })
+        }
+        (Placed::Plane { .. }, Placed::Swept { .. } | Placed::Box { .. } | Placed::Profile { .. })
+        | (Placed::Box { .. }, Placed::Swept { .. })
+        | (Placed::Profile { .. }, Placed::Swept { .. }) => candidates(second, first).map(flip),
         (
             Placed::Swept {
                 a: a1,
@@ -972,9 +1063,21 @@ pub(crate) fn supported(
     second: &ContactGeometry,
 ) -> Result<(), &'static str> {
     use Class::*;
+    let follower = |g: &ContactGeometry| {
+        matches!(
+            g,
+            ContactGeometry::Point { .. } | ContactGeometry::Sphere { .. } | ContactGeometry::Plane { .. }
+        )
+    };
     match (first.class(), second.class()) {
         (Plane, Plane) => Err(
             "two planes are unbounded half-spaces: unless parallel they overlap without bound, so there is no penetration to push back",
+        ),
+        (Profile, _) if !follower(second) => Err(
+            "a cam profile touches a point, a sphere or a plane (knife-edge, roller and flat-faced followers)",
+        ),
+        (_, Profile) if !follower(first) => Err(
+            "a cam profile touches a point, a sphere or a plane (knife-edge, roller and flat-faced followers)",
         ),
         _ => Ok(()),
     }

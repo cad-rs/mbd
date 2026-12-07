@@ -28,8 +28,9 @@ serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 # Position-level initial-condition solving (M1) reuses the rigid-pose
 # family of gcs, the standalone geometric constraint solver
-# (https://github.com/cad-rs/gcs), under its current package name.
-rcad-gcs = { git = "https://github.com/cad-rs/gcs", tag = "v0.1.0" }
+# (https://github.com/cad-rs/gcs), under its current package name; cam
+# profiles are its sketch curves (serialized, hence its serde feature).
+rcad-gcs = { git = "https://github.com/cad-rs/gcs", tag = "v0.1.0", features = ["serde"] }
 
 [dev-dependencies]
 serde_json = { version = "1.0", features = ["float_roundtrip"] }

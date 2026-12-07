@@ -682,7 +682,7 @@ fn a_capsule_on_a_box_rests_on_its_ends_or_across_a_ridge() {
         let at = DVec3::new(0.0, 0.0, top + r - sag);
         let (mut sys, block) = by_a_box(true, at, DVec3::new(0.0, 0.0, top - half.z), half);
         sys.bodies.get_mut(&BodyId(2)).unwrap().rotation = lying;
-        sys.add_force(contact(10, rod, block, impact, None)).unwrap();
+        sys.add_force(contact(10, rod.clone(), block, impact, None)).unwrap();
         dynamic_ic(&sys, 0.0).unwrap().contacts(&sys).unwrap()
     };
     let on_face = resting(DVec3::new(0.3, 0.3, 0.1), M * G / (2.0 * k));
@@ -820,7 +820,7 @@ fn a_capsule_rests_on_its_two_ends() {
         radius: r,
         half_length,
     };
-    sys.add_force(contact(10, capsule, plane(), hertz(k), None))
+    sys.add_force(contact(10, capsule.clone(), plane(), hertz(k), None))
         .unwrap();
     let rest = static_equilibrium(&sys, 0.0, None).unwrap();
     let loads = loads_at(&sys, &rest.state);

@@ -54,8 +54,9 @@ New features are checked against that line:
 - **A dynamic effect of a geometric idea is a force element, not a
   constraint.** A joint's end stops in a dynamic run are an impact force
   on the joint coordinate (Adams `BISTOP`), not a kinematic limit.
-- **Curves stay in `gcs`.** A cam or curve contact, if one comes,
-  would be a force-based contact reusing `gcs`'s curve types.
+- **Curves stay in `gcs`.** Cam contact is a force-based contact on
+  `gcs`'s sketch curves (`ContactGeometry::Profile`): this crate adds the
+  contact geometry, not a curve vocabulary or a curve constraint.
 
 The joint equations this crate already carries (M1/M1.5) overlap
 `gcs`'s at the position level. They stay, because the time domain
@@ -82,6 +83,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Result trajectories / energy / momentum audit | M2 | |
 | Joint friction | M5-1 **done** | Commercial staple but mathematically dirty (Stribeck); load-dependent, so after reactions |
 | Contact/impact | M5-2 **done**, M5-3 cross-check **done** | Penalty contact on primitives (kernel-neutral); mesh / B-rep contact is the consumer's |
+| Cam contact | after M5 **done** | A closed outline of `gcs` sketch curves (lines, arcs, a circle) against knife-edge, roller and flat-faced followers: a force contact, per-feature regions, no curve constraint (Adams' `CVCV` / `PTCV` are constraints, which stay `gcs`'s) |
 | Sensors (stop a run when a measure crosses a value) | after M5 **done** | Adams `SENSOR`, SolidWorks Motion / Inventor sensors: a force function's `Argument` against a threshold, located in the dynamic step control and in the kinematic and static sweeps |
 | Joint limits (end stops) | after M5 **done** | Adams `BISTOP`: the `IMPACT` law on a joint coordinate's overshoot, a force element (`JointLimit`); kinematic ranges are `gcs`'s. Tier C against MuJoCo's joint range and Chrono's lock-joint limit |
 | Modal analysis (natural frequencies, damping, mode shapes) | after M5 **done** | Adams/Linear `LINEAR/EIGENSOL`: the motion linearized about a static equilibrium in the joints' null space, constraint forces as geometric stiffness, eigenvalues by Francis QR; in motion too (rotor whirl, Campbell diagram), in the world frame or one turning with a body |
