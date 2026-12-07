@@ -74,7 +74,7 @@ impl Placement {
 pub struct MergedSystem {
     /// The reduced system: one body per group (keeping the root's id), every
     /// marker re-parented onto its group's root, the group-internal fixed
-    /// joints removed; drivers, couplers and force elements unchanged.
+    /// joints removed; drivers, couplers, force elements and sensors unchanged.
     pub system: System,
     /// Every original body's group root and its placement in the root's
     /// frame (`T_body = T_root · placement`). Roots map to themselves with
@@ -240,6 +240,7 @@ pub fn merge_fixed_groups(sys: &System) -> Result<MergedSystem, MbdError> {
     out.drivers = sys.drivers.clone();
     out.forces = sys.forces.clone();
     out.couplers = sys.couplers.clone();
+    out.sensors = sys.sensors.clone();
     Ok(MergedSystem {
         system: out,
         placement,

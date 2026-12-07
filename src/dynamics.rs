@@ -550,7 +550,13 @@ fn evaluate(
     vel: &[Twist],
     function: &Function,
 ) -> Result<f64, MbdError> {
-    let x = match function.argument {
+    Ok(function.at(argument_value(problem, params, vel, &function.argument)))
+}
+
+/// The value of a measure at a state (a force function's argument, a
+/// sensor's measure).
+pub(crate) fn argument_value(problem: &Problem, params: &[f64], vel: &[Twist], argument: &Argument) -> f64 {
+    match *argument {
         Argument::Time => problem.time,
         Argument::JointCoordinate { joint, slot } => problem.coordinate(params, vel, joint, slot).v,
         Argument::JointRate { joint, slot } => problem.coordinate(params, vel, joint, slot).d,
@@ -559,7 +565,7 @@ fn evaluate(
             let p2 = problem.frame(params, vel, marker2).p;
             let d = p2.v - p1.v;
             let l = d.length();
-            if matches!(function.argument, Argument::Distance { .. }) {
+            if matches!(argument, Argument::Distance { .. }) {
                 l
             } else if l > LENGTH_EPS {
                 d.dot(p2.d - p1.d) / l
@@ -567,8 +573,7 @@ fn evaluate(
                 0.0
             }
         }
-    };
-    Ok(function.at(x))
+    }
 }
 
 /// The power of every applied force (gravity and the force elements) at a

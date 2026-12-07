@@ -117,6 +117,30 @@ The lower-level entry points (`position_ic`, `solve_frame`,
 `static_equilibrium`, `reactions`, `energy`, `power`, `diagnose`) are
 public too.
 
+### Sensors: stop when a measure crosses a value
+
+`System::add_sensor` adds Adams' `SENSOR`, the "stop the study when the
+sensor alerts" of SolidWorks Motion and Inventor. A `Sensor` watches a
+measure against a `threshold`. The measure is a force function's
+`Argument`: time, a joint coordinate or rate, a marker distance or its
+rate. It fires when the measure crosses the threshold the way `crossing`
+says (`Rising`, `Falling`, `Either`), or when it closes in from that side
+to within `tolerance`. All three analyses stop there:
+- **Dynamic**: the step control retries a step that carried the sensor
+  across, at the secant estimate of the crossing, until the measure lands
+  within `tolerance`. The minimum step bounds that, so for a fast
+  measure keep `tolerance` above its rate times `min_step`.
+- **Kinematic and static**: the sweep solves between the two output times
+  that bracket the crossing (regula falsi) until it lands within
+  `tolerance`.
+
+The crossing is the result's last frame, after every output time before
+it. `StudyResult::stopped` (and `Simulation::stopped` from `simulate`)
+names the sensor, the time and the measure there. A measure that starts
+past its threshold, or on it, has to come back across it. A sensor only
+watches: it is not a constraint and applies no load. `kinematic_sweep`
+itself ignores sensors; a kinematic study honours them.
+
 ## 5. Results
 
 `StudyResult` serializes with serde (stable field names; the study
@@ -320,7 +344,7 @@ codes are stable strings (`codes::*`):
 | `duplicate_id` / `duplicate_driver` | an id used twice / two drivers on one joint slot |
 | `bad_mass_properties` | a free body without positive finite mass |
 | `slot_unsupported` | a driver / measure on a coordinate the joint kind lacks |
-| `bad_driver_profile` / `bad_coupler` / `bad_force_element` | unusable element data |
+| `bad_driver_profile` / `bad_coupler` / `bad_force_element` / `bad_sensor` | unusable element data |
 | `inconsistent_weld` | fixed joints that cannot all hold |
 | `kinematics_not_converged` | the position solve failed (names conflicting equations) |
 | `underdetermined_motion` | a kinematic study with free degrees of freedom |

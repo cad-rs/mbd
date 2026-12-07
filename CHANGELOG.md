@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+### Sensors: stop a run when a measure crosses a value
+
+- `System::sensors` (`Sensor`, `SensorId`, `Crossing`) is Adams'
+  `SENSOR`, the "stop when the sensor alerts" of SolidWorks Motion and
+  Inventor. A sensor watches a force function's `Argument` (time, a joint
+  coordinate or rate, a marker distance or rate) against a threshold. It
+  fires when the measure crosses the threshold the watched way, or closes
+  in from that side to within its tolerance (Adams' `VALUE ± ERROR`).
+- All three analyses stop there:
+  - The dynamic step control retries a step that carried a sensor
+    across, at the secant estimate, strictly shorter each time and
+    bounded by the minimum step.
+  - Kinematic and static studies solve between the two output times that
+    bracket the crossing (regula falsi, Illinois).
+  - The crossing is the last frame. `Simulation::stopped` and
+    `StudyResult::stopped` (`SensorEvent`) name the sensor, the time and
+    the measure there.
+- A sensor only watches: no load, no constraint. Validation adds
+  `bad_sensor`. Sensors are carried through rigid-group merging and are
+  left out of a document that has none.
+- Tier A (`tests/sensor_benchmarks.rs`), against closed forms:
+  - A body falling to 0.5 m stops at `√(2h/g)` to 1e-9 s, with its height
+    within the 1e-10 m tolerance.
+  - A pendulum released at 1 rad passes the bottom at the quarter period
+    `K(sin(θ₀/2))/ω₀` (an elliptic integral, by AGM) to 1e-7, and at
+    three quarters when the sensor watches a rising angle.
+  - A driven crank's tip reaches a distance at its law-of-cosines time in
+    a kinematic study.
+  - A torsion spring wound by a growing torque reaches 0.3 rad at
+    `0.3·k/c` in a static study.
+  - Also covered: the gates and defaults, serialization, the dynamic
+    study's report, a measure that starts past its threshold, and a
+    time sensor.
+- Systems without sensors run as before: every existing test and
+  reference is unchanged.
+
 ## 0.2.0 (2026-12-07)
 
 The first full release: 0.1.0's data model grows into the whole library.

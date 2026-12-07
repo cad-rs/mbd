@@ -13,6 +13,7 @@ use crate::error::{codes, MbdError};
 use crate::force::{ForceElement, ForceId};
 use crate::driver::Driver;
 use crate::joint::{Joint, JointId};
+use crate::sensor::{Sensor, SensorId};
 
 /// Standard gravity, SI (m/s²).
 pub const STANDARD_GRAVITY: f64 = 9.806_65;
@@ -35,6 +36,10 @@ pub struct System {
     /// in documents written before couplers existed.
     #[serde(default)]
     pub couplers: BTreeMap<CouplerId, Coupler>,
+    /// Sensors: measures whose crossing of a threshold stops a run
+    /// ([`crate::sensor`]). Absent in documents without them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sensors: BTreeMap<SensorId, Sensor>,
 }
 
 impl System {
@@ -48,6 +53,7 @@ impl System {
             forces: BTreeMap::new(),
             gravity: None,
             couplers: BTreeMap::new(),
+            sensors: BTreeMap::new(),
         }
     }
 
@@ -80,6 +86,10 @@ impl System {
 
     pub fn add_coupler(&mut self, coupler: Coupler) -> Result<CouplerId, MbdError> {
         insert_new(&mut self.couplers, coupler.id, coupler.id.0, "coupler", coupler)
+    }
+
+    pub fn add_sensor(&mut self, sensor: Sensor) -> Result<SensorId, MbdError> {
+        insert_new(&mut self.sensors, sensor.id, sensor.id.0, "sensor", sensor)
     }
 
     /// Referential and physical integrity: every reference resolves; every
@@ -265,6 +275,43 @@ impl System {
                 if !term.coefficient.is_finite() || term.coefficient == 0.0 {
                     return bad(format!("coefficient {} on joint {}", term.coefficient, joint.id.0));
                 }
+            }
+        }
+        for sensor in self.sensors.values() {
+            for marker in sensor.measure.markers() {
+                if !self.markers.contains_key(&marker) {
+                    return Err(MbdError::new(
+                        codes::DANGLING_MARKER,
+                        format!("sensor {} ({}) measures missing marker {}", sensor.id.0, sensor.name, marker.0),
+                        "add the markers before the sensor",
+                    ));
+                }
+            }
+            if let Some((joint, slot)) = sensor.measure.joint() {
+                let Some(j) = self.joints.get(&joint) else {
+                    return Err(MbdError::new(
+                        codes::DANGLING_JOINT,
+                        format!("sensor {} ({}) measures missing joint {}", sensor.id.0, sensor.name, joint.0),
+                        "add the joint before measuring it",
+                    ));
+                };
+                if !j.kind.drives(slot) {
+                    return Err(MbdError::new(
+                        codes::SLOT_UNSUPPORTED,
+                        format!(
+                            "sensor {} ({}) measures {slot:?}, not a coordinate of {:?} joint {}",
+                            sensor.id.0, sensor.name, j.kind, joint.0
+                        ),
+                        "measure a rotation (revolute, cylindrical, planar) or translation (prismatic, cylindrical) coordinate",
+                    ));
+                }
+            }
+            if let Err(why) = sensor.check() {
+                return Err(MbdError::new(
+                    codes::BAD_SENSOR,
+                    format!("sensor {} ({}): {why}", sensor.id.0, sensor.name),
+                    "give a finite threshold and a positive tolerance",
+                ));
             }
         }
         Ok(())

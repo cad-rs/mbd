@@ -35,9 +35,10 @@ use crate::limit::LimitLoad;
 use crate::error::{codes, MbdError};
 use crate::integrate::{simulate, HhtSettings, IntegrationStats};
 use crate::joint::JointId;
-use crate::kinematics::{kinematic_sweep, EquationOwner, EquationRef, KinematicFrame, Twist};
+use crate::kinematics::{predict, solve_frame, EquationOwner, EquationRef, KinematicFrame, Twist};
 use crate::measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 use crate::reaction::Reaction;
+use crate::sensor::SensorEvent;
 use crate::system::System;
 
 /// Output-grid size cap (a guard against a mistyped step).
@@ -373,6 +374,10 @@ pub struct StudyResult {
     /// Integrator work (dynamic studies).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<IntegrationStats>,
+    /// The sensor that stopped the study ([`crate::sensor`]): its crossing
+    /// is the last frame. `None` when the study ran to its last output time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<SensorEvent>,
 }
 
 /// The loads a frame reports besides its motion: what [`Study::reactions`]
@@ -414,6 +419,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
     }
     let times = study.output.times()?;
     let mut stats = None;
+    let stopped: Option<SensorEvent>;
     let mut frames = Vec::with_capacity(times.len());
     let mut redundant = None;
     let mut push = |frame: KinematicFrame, loads: FrameLoads| -> Result<(), MbdError> {
@@ -423,7 +429,14 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
     };
     match &study.analysis {
         Analysis::Kinematic => {
-            for frame in kinematic_sweep(sys, &times)? {
+            let (sweep, event) = crate::sensor::sweep(
+                sys,
+                &times,
+                |t, prev: Option<&KinematicFrame>| solve_frame(sys, t, prev.map(|p| predict(p, t)).as_ref()),
+                |f| crate::sensor::offsets_at(sys, f.time, &f.state, &f.velocity),
+            )?;
+            stopped = event;
+            for frame in sweep {
                 // The loads are the inverse dynamics of the driven motion.
                 let loads = if study.reactions || rubs(sys) || touches(sys) || crate::limit::any(sys) {
                     let solved = forward_dynamics(sys, frame.time, &frame.state, &frame.velocity)?;
@@ -437,6 +450,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
         Analysis::Dynamic { integrator } => {
             let sim = simulate(sys, &times, &HhtSettings::from(integrator))?;
             stats = Some(sim.stats);
+            stopped = sim.stopped;
             for frame in sim.frames {
                 let loads = FrameLoads::of(sys, study, &frame)?;
                 push(
@@ -452,22 +466,31 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
             }
         }
         Analysis::Static => {
-            let mut seed = None;
-            for &time in &times {
-                let eq = static_equilibrium(sys, time, seed.as_ref())?;
+            let rest = |eq: &crate::dynamics::StaticEquilibrium| -> BTreeMap<BodyId, Twist> {
+                eq.state
+                    .order()
+                    .iter()
+                    .map(|id| (*id, Twist::default()))
+                    .collect()
+            };
+            let (sweep, event) = crate::sensor::sweep(
+                sys,
+                &times,
+                |t, prev: Option<&crate::dynamics::StaticEquilibrium>| {
+                    static_equilibrium(sys, t, prev.map(|e| &e.state))
+                },
+                |eq| crate::sensor::offsets_at(sys, eq.time, &eq.state, &rest(eq)),
+            )?;
+            stopped = event;
+            for eq in sweep {
+                let time = eq.time;
                 let loads = FrameLoads {
                     reactions: if study.reactions { eq.reactions(sys)? } else { Vec::new() },
                     friction: eq.friction.clone(),
                     contacts: if touches(sys) { eq.contacts(sys)? } else { Vec::new() },
                     limits: if crate::limit::any(sys) { eq.limits(sys)? } else { Vec::new() },
                 };
-                let rest: BTreeMap<BodyId, Twist> = eq
-                    .state
-                    .order()
-                    .iter()
-                    .map(|id| (*id, Twist::default()))
-                    .collect();
-                seed = Some(eq.state.clone());
+                let rest = rest(&eq);
                 push(
                     KinematicFrame {
                         time,
@@ -487,6 +510,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
         frames,
         redundant: redundant.unwrap_or_default(),
         stats,
+        stopped,
     })
 }
 

@@ -1050,7 +1050,8 @@ pub fn solve_frame(sys: &System, time: f64, seed: Option<&KinematicState>) -> Re
 /// Each instant is seeded from the previous one advanced by its velocity
 /// and acceleration, so the solution stays on one assembly branch and a
 /// motor's angle runs on continuously. An error names the instant it
-/// stopped at.
+/// stopped at. Sensors are not watched here: a kinematic study
+/// ([`crate::run_study`]) stops at them.
 pub fn kinematic_sweep(sys: &System, times: &[f64]) -> Result<Vec<KinematicFrame>, MbdError> {
     if times.iter().any(|t| !t.is_finite()) || times.windows(2).any(|w| w[1] < w[0]) {
         return Err(MbdError::new(
@@ -1069,7 +1070,7 @@ pub fn kinematic_sweep(sys: &System, times: &[f64]) -> Result<Vec<KinematicFrame
 }
 
 /// Second-order Taylor predictor from a solved frame to `time`.
-fn predict(prev: &KinematicFrame, time: f64) -> KinematicState {
+pub(crate) fn predict(prev: &KinematicFrame, time: f64) -> KinematicState {
     let dt = time - prev.time;
     let mut state = prev.state.clone();
     for (slot, id) in prev.state.order.iter().enumerate() {

@@ -77,6 +77,7 @@ use crate::friction::{read_rows, Loads};
 use crate::kinematics::{joint_slots, KinematicState, Problem, BODY_TWIST};
 use crate::linalg::{inf_norm, RowFactor};
 use crate::sparse::{dense_saddle, SaddleFactor, SparseRows, Triplets};
+use crate::sensor::SensorEvent;
 use crate::system::System;
 
 /// The Adams default HHT α.
@@ -192,11 +193,16 @@ pub struct IntegrationStats {
     pub jacobians: usize,
 }
 
-/// A simulated trajectory: one consistent frame per output time.
+/// A simulated trajectory: one consistent frame per output time — up to
+/// the sensor that stopped the run, if one did, whose crossing is then the
+/// last frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Simulation {
     pub frames: Vec<DynamicFrame>,
     pub stats: IntegrationStats,
+    /// The sensor that stopped the run ([`crate::sensor`]); `None` when it
+    /// ran to the last output time.
+    pub stopped: Option<SensorEvent>,
 }
 
 /// The integrator state at an accepted instant (tangent vectors flat over
@@ -876,6 +882,15 @@ pub fn simulate(
     let mut point = Point::initial(&problem, &first);
     let events = Events::new(sys, settings);
     let mut gaps = Events::watch(events.as_ref(), &problem, &point)?;
+    // The sensors' offsets at a point (empty without sensors).
+    let sense = |p: &Point| -> Vec<f64> {
+        if sys.sensors.is_empty() {
+            return Vec::new();
+        }
+        let problem = Problem::new(sys, p.time, &p.state.angles);
+        crate::sensor::offsets(&problem, &p.state.params, &problem.twists(&p.v))
+    };
+    let mut sensed = sense(&point);
     let mut frames = vec![first];
     let mut stats = IntegrationStats::default();
     let mut factor: Option<Factor> = None;
@@ -946,6 +961,39 @@ pub fn simulate(
                         }
                     }
                     Control::Accept(proposal) => {
+                        let next_sensed = sense(&next);
+                        if let Some((i, fraction)) = crate::sensor::first_crossing(sys, &sensed, &next_sensed) {
+                            let sensor = sys.sensors.values().nth(i).expect("own sensor");
+                            if next_sensed[i].abs() > sensor.tolerance && h_step > 2.0 * settings.min_step {
+                                // Land on the crossing: the step again, to
+                                // the secant estimate of where it lies —
+                                // strictly shorter, and no shorter than the
+                                // minimum step (a crossing within that is
+                                // as found as it gets).
+                                stats.rejected += 1;
+                                retried = true;
+                                h = (fraction * h_step).min(0.999_999 * h_step).max(settings.min_step);
+                                continue;
+                            }
+                            // The crossing, to the sensor's tolerance (or
+                            // to the minimum step): the last frame.
+                            stats.steps += 1;
+                            let problem = Problem::new(sys, next.time, &next.state.angles);
+                            let mut frame = output_frame(&problem, &next.state, &problem.twists(&next.v))?;
+                            frame.time = next.time;
+                            frames.push(frame);
+                            let stopped = SensorEvent {
+                                sensor: sensor.id,
+                                time: next.time,
+                                value: next_sensed[i] + sensor.threshold,
+                            };
+                            return Ok(Simulation {
+                                frames,
+                                stats,
+                                stopped: Some(stopped),
+                            });
+                        }
+                        sensed = next_sensed;
                         // (Spread steps are at least half the controller step, so
                         // their proposals are representative.) Under error
                         // control no growth right after a rejection; a fixed
@@ -969,7 +1017,11 @@ pub fn simulate(
         frame.time = target;
         frames.push(frame);
     }
-    Ok(Simulation { frames, stats })
+    Ok(Simulation {
+        frames,
+        stats,
+        stopped: None,
+    })
 }
 
 #[cfg(test)]

@@ -84,7 +84,18 @@ impl Function {
     }
 
     fn markers(&self) -> Vec<MarkerId> {
-        match self.argument {
+        self.argument.markers()
+    }
+
+    fn joint(&self) -> Option<(JointId, DriverSlot)> {
+        self.argument.joint()
+    }
+}
+
+impl Argument {
+    /// The markers the argument measures (for validation).
+    pub(crate) fn markers(&self) -> Vec<MarkerId> {
+        match *self {
             Argument::Distance { marker1, marker2 }
             | Argument::DistanceRate { marker1, marker2 } => {
                 vec![marker1, marker2]
@@ -93,8 +104,9 @@ impl Function {
         }
     }
 
-    fn joint(&self) -> Option<(JointId, DriverSlot)> {
-        match self.argument {
+    /// The joint coordinate the argument measures, if any.
+    pub(crate) fn joint(&self) -> Option<(JointId, DriverSlot)> {
+        match *self {
             Argument::JointCoordinate { joint, slot } | Argument::JointRate { joint, slot } => {
                 Some((joint, slot))
             }
