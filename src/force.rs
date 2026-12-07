@@ -6,7 +6,8 @@
 //! whose magnitude is a [`Function`] — a curve (any [`DriverProfile`]:
 //! constant / linear, data points, spline, harmonic, STEP5) of time or of a
 //! state measure (a joint coordinate or rate, a marker distance or its
-//! rate).
+//! rate). Joint end stops are Adams' `BISTOP`
+//! ([`ForceElement::JointLimit`]).
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -194,6 +195,33 @@ pub enum ForceElement {
         #[serde(default, skip_serializing_if = "is_zero")]
         preload: f64,
     },
+    /// End stops on a joint coordinate (Adams `BISTOP`; the joint limits
+    /// of Inventor, SolidWorks Motion and RecurDyn). Between `lower` and
+    /// `upper` the joint is free. Past either end, the overshoot `d` meets
+    /// the [`Impact`] law `max(0, k·dᵉ + c·ḋ·STEP(d, 0, 0, d_damp, 1))`
+    /// as a generalized force along the coordinate that pushes it back: a
+    /// torque for rotation, a force for translation. `impact` takes the
+    /// coordinate's units: N·m/radᵉ, N·m·s/rad and rad for a rotation, and
+    /// a contact's for a translation. Rotation is measured unwrapped across
+    /// turns, so a stop may lie beyond ±π. Either end may be left open.
+    ///
+    /// A force element, not a constraint: the stop is as stiff as `impact`
+    /// says. A kinematic range is a placement constraint, which belongs to
+    /// `rcad-gcs` (ROADMAP §1). With error control the integrator puts
+    /// first touch and release on step boundaries, as for contact.
+    JointLimit {
+        id: ForceId,
+        name: String,
+        joint: JointId,
+        slot: DriverSlot,
+        /// The lower stop (rad / m); `None` leaves that end open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lower: Option<f64>,
+        /// The upper stop (rad / m); `None` leaves that end open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upper: Option<f64>,
+        impact: Impact,
+    },
     /// Adams-style joint friction on a revolute, prismatic, cylindrical or
     /// spherical joint: the friction load is `μ(slip) · N`, with `N` the
     /// *friction load* the joint's own reaction produces on its bearing
@@ -358,6 +386,7 @@ impl ForceElement {
             | ForceElement::Torque { id, .. }
             | ForceElement::LineForce { id, .. }
             | ForceElement::JointSpringDamper { id, .. }
+            | ForceElement::JointLimit { id, .. }
             | ForceElement::JointFriction { id, .. }
             | ForceElement::Contact { id, .. }
             | ForceElement::Bushing { id, .. } => *id,
@@ -373,6 +402,7 @@ impl ForceElement {
             | ForceElement::Torque { name, .. }
             | ForceElement::LineForce { name, .. }
             | ForceElement::JointSpringDamper { name, .. }
+            | ForceElement::JointLimit { name, .. }
             | ForceElement::JointFriction { name, .. }
             | ForceElement::Contact { name, .. }
             | ForceElement::Bushing { name, .. } => name,
@@ -388,9 +418,9 @@ impl ForceElement {
             | ForceElement::Bushing {
                 marker1, marker2, ..
             } => vec![*marker1, *marker2],
-            ForceElement::JointSpringDamper { .. } | ForceElement::JointFriction { .. } => {
-                Vec::new()
-            }
+            ForceElement::JointSpringDamper { .. }
+            | ForceElement::JointLimit { .. }
+            | ForceElement::JointFriction { .. } => Vec::new(),
             ForceElement::Contact { first, second, .. } => {
                 vec![first.marker(), second.marker()]
             }
@@ -430,7 +460,7 @@ impl ForceElement {
 
     /// The joint coordinate a function measures, if any (for validation).
     pub fn measured_joint(&self) -> Option<(JointId, DriverSlot)> {
-        if let ForceElement::JointSpringDamper { joint, slot, .. } = self {
+        if let ForceElement::JointSpringDamper { joint, slot, .. } | ForceElement::JointLimit { joint, slot, .. } = self {
             return Some((*joint, *slot));
         }
         self.function().and_then(Function::joint)
@@ -532,6 +562,25 @@ impl ForceElement {
                 {
                     return Err("non-finite joint spring-damper parameters");
                 }
+            }
+            ForceElement::JointLimit {
+                lower,
+                upper,
+                impact,
+                ..
+            } => {
+                if lower.is_none() && upper.is_none() {
+                    return Err("a joint limit needs a lower or an upper stop");
+                }
+                if lower.iter().chain(upper.iter()).any(|v| !v.is_finite()) {
+                    return Err("non-finite joint limit stops");
+                }
+                if let (Some(l), Some(u)) = (lower, upper) {
+                    if l >= u {
+                        return Err("a joint limit's lower stop must lie below its upper stop");
+                    }
+                }
+                impact.check()?;
             }
             ForceElement::JointFriction {
                 mu_static,

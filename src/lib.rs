@@ -36,6 +36,7 @@ pub mod integrate;
 mod jet;
 pub mod joint;
 pub mod kinematics;
+pub mod limit;
 pub mod measure;
 pub mod merge;
 pub mod mjcf;
@@ -62,6 +63,7 @@ pub use integrate::{
     simulate, HhtSettings, IntegrationStats, Simulation, DEFAULT_ALPHA, DEFAULT_ERROR_TOL,
 };
 pub use joint::{Joint, JointId, JointKind};
+pub use limit::LimitLoad;
 pub use kinematics::{
     diagnose, equation_count, kinematic_sweep, position_ic, position_ic_from, solve_frame,
     EquationOwner, EquationRef, KinematicDiagnosis, KinematicFrame, KinematicState, Twist,

@@ -6,7 +6,7 @@
 //! (which analysis, at which output times, which measures) and calls
 //! [`run_study`]. The [`StudyResult`] carries, per output time, every body's
 //! pose / velocity / acceleration, the joint and driver reactions, the
-//! joint friction and contact loads, the requested measures and the
+//! joint friction, joint limit and contact loads, the requested measures and the
 //! energy / momentum audit; it serializes
 //! (serde, stable field names) and flattens to a wide CSV table
 //! ([`StudyResult::to_csv`]) — the "results table" of the commercial tools.
@@ -31,6 +31,7 @@ use crate::dynamics::{
     energy, forward_dynamics, momentum, static_equilibrium, DynamicFrame, Energy, Momentum,
 };
 use crate::friction::FrictionLoad;
+use crate::limit::LimitLoad;
 use crate::error::{codes, MbdError};
 use crate::integrate::{simulate, HhtSettings, IntegrationStats};
 use crate::joint::JointId;
@@ -349,6 +350,11 @@ pub struct ResultFrame {
     /// (empty without contact).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<ContactLoad>,
+    /// Every joint limit element's load, in force-element id order (empty
+    /// without joint limits): the stop force or torque the commercial
+    /// tools plot for a joint at its end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<LimitLoad>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measures: Vec<MeasureValue>,
     pub energy: Energy,
@@ -370,13 +376,14 @@ pub struct StudyResult {
 }
 
 /// The loads a frame reports besides its motion: what [`Study::reactions`]
-/// asks for, and the friction and contact loads whenever the system has
-/// such elements.
+/// asks for, and the friction, contact and joint limit loads whenever the
+/// system has such elements.
 #[derive(Default)]
 struct FrameLoads {
     reactions: Vec<Reaction>,
     friction: Vec<FrictionLoad>,
     contacts: Vec<ContactLoad>,
+    limits: Vec<LimitLoad>,
 }
 
 impl FrameLoads {
@@ -385,6 +392,7 @@ impl FrameLoads {
             reactions: if study.reactions { frame.reactions(sys)? } else { Vec::new() },
             friction: if rubs(sys) { frame.friction(sys)? } else { Vec::new() },
             contacts: if touches(sys) { frame.contacts(sys)? } else { Vec::new() },
+            limits: if crate::limit::any(sys) { frame.limits(sys)? } else { Vec::new() },
         })
     }
 }
@@ -417,7 +425,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
         Analysis::Kinematic => {
             for frame in kinematic_sweep(sys, &times)? {
                 // The loads are the inverse dynamics of the driven motion.
-                let loads = if study.reactions || rubs(sys) || touches(sys) {
+                let loads = if study.reactions || rubs(sys) || touches(sys) || crate::limit::any(sys) {
                     let solved = forward_dynamics(sys, frame.time, &frame.state, &frame.velocity)?;
                     FrameLoads::of(sys, study, &solved)?
                 } else {
@@ -451,6 +459,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                     reactions: if study.reactions { eq.reactions(sys)? } else { Vec::new() },
                     friction: eq.friction.clone(),
                     contacts: if touches(sys) { eq.contacts(sys)? } else { Vec::new() },
+                    limits: if crate::limit::any(sys) { eq.limits(sys)? } else { Vec::new() },
                 };
                 let rest: BTreeMap<BodyId, Twist> = eq
                     .state
@@ -511,6 +520,7 @@ fn result_frame(
         reactions: loads.reactions.iter().map(ReactionResult::from).collect(),
         friction: loads.friction,
         contacts: loads.contacts,
+        limits: loads.limits,
         measures: study
             .measures
             .iter()
@@ -551,7 +561,8 @@ impl StudyResult {
     /// ([`FrictionLoad`]), per contact element
     /// `e{id}.{fx,fy,fz,tx,ty,tz,normal,depth}` (the total force on its
     /// first geometry and its torque about that geometry's marker origin,
-    /// the summed normal force and the deepest penetration), per
+    /// the summed normal force and the deepest penetration), per joint
+    /// limit element `e{id}.{q,overshoot,effort}` ([`LimitLoad`]), per
     /// measure its name with its components, then the
     /// energy (`kinetic`, `gravity`, `elastic`) and momentum
     /// (`px..pz`, `hx..hz`). World frame, SI; values in Rust's shortest
@@ -605,6 +616,13 @@ impl StudyResult {
                     &format!("e{}", points[0].force_element.0),
                     &[force.x, force.y, force.z, torque.x, torque.y, torque.z, normal, depth],
                     &["fx", "fy", "fz", "tx", "ty", "tz", "normal", "depth"],
+                );
+            }
+            for l in &frame.limits {
+                push(
+                    &format!("e{}", l.force_element.0),
+                    &[l.coordinate, l.overshoot, l.effort],
+                    &["q", "overshoot", "effort"],
                 );
             }
             for m in &frame.measures {

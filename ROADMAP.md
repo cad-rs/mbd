@@ -82,6 +82,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Result trajectories / energy / momentum audit | M2 | |
 | Joint friction | M5-1 **done** | Commercial staple but mathematically dirty (Stribeck); load-dependent, so after reactions |
 | Contact/impact | M5-2 **done**, M5-3 cross-check **done** | Penalty contact on primitives (kernel-neutral); mesh / B-rep contact is the consumer's |
+| Joint limits (end stops) | after M5 **done** | Adams `BISTOP`: the `IMPACT` law on a joint coordinate's overshoot, a force element (`JointLimit`); kinematic ranges are `rcad-gcs`'s |
 | Flexible bodies / control co-simulation | excluded | Different order of magnitude |
 
 **Red line**: no M5 field is pre-seeded in M0–M4 models.

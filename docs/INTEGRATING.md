@@ -254,6 +254,46 @@ face box-box (its face contact spreads over the clipped overlap).
   the middle of the overlap, so a ball resting at penetration `δ` rolls on
   the radius `r − δ/2`.
 
+## 5c. Joint limits (end stops)
+
+`ForceElement::JointLimit` puts end stops on one coordinate of a joint
+(`slot`: the rotation of a revolute, cylindrical or planar joint, the
+translation of a prismatic or cylindrical one). It is Adams' `BISTOP`,
+which is how the commercial tools' joint limits behave in a dynamic run.
+
+- **Law**: between `lower` and `upper` the joint is free. Past either
+  stop, the overshoot `d` meets the contact's `Impact` law,
+  `max(0, k·dᵉ + c·ḋ·STEP(d, 0, 0, d_damp, 1))`, as a torque (rotation)
+  or force (translation) along the coordinate that pushes it back.
+  - `impact` takes the coordinate's units: N·m/radᵉ, N·m·s/rad and rad on
+    a rotation.
+  - Either end may be `None` (open).
+  - Rotation is unwrapped across turns, so a stop at 3π is one and a half
+    turns on.
+- **A force, not a constraint.** A stop is as stiff as you make it, and it
+  is not a kinematic range. Holding a coordinate inside its range while
+  you place or drag parts is a placement constraint, and that is
+  `rcad-gcs`'s (§1). In a kinematic study a driven joint simply runs into
+  the stop, and the driver's effort shows the stop's push.
+- **Damping and restitution**: as with contact, the force is held at zero,
+  so a damped stop lets go when `k·d + c·ḋ` reaches zero, before the
+  overshoot closes. The restitution of a linear stop is
+  `exp(−(β/ω)·(π − atan(2βω/(ω² − β²))))` with `β = c/(2m)` and
+  `ω = √(k/m − β²)`, which is above the textbook `exp(−βπ/ω)`.
+- **Results**: every frame lists the stops' loads (`ResultFrame::limits`,
+  `DynamicFrame::limits`, `StaticEquilibrium::limits`). Each `LimitLoad`
+  gives the coordinate, the signed overshoot (positive past the upper
+  stop, negative past the lower) and the effort along the coordinate. The
+  CSV columns are `e{id}.{q,overshoot,effort}`. The stored energy joins
+  `Energy::elastic`.
+- **Step size**: with error control the integrator watches the stops as it
+  watches contact points, so first touch and release fall on step
+  boundaries. A slider at 20 m/s on a stop it spends 1.4 ms on rebounds
+  to 1.7e-4 at the default settings with 10 ms outputs. A fixed step
+  locates nothing.
+- Exports: MuJoCo's joint `range` is a solver constraint, so a system
+  with joint limits is `mjcf_unsupported`.
+
 ## 6. Redundancy
 
 Real assemblies are over-constrained (a planar linkage built from 3D

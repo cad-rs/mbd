@@ -771,35 +771,42 @@ fn control(settings: &HhtSettings, from: &Point, to: &Point, h: f64) -> Control 
 }
 
 /// Contact-event control, on with error control in a system with
-/// contact: steps begin and end a contact at first touch and last release,
-/// to the error tolerance. The penalty force is not smooth there (it
-/// starts, or stops, at zero penetration), and the error estimate only
-/// compares a step's two ends — it cannot see a contact a step jumps into
-/// and out of, nor where in a step a contact began.
+/// contact or joint limits: steps begin and end a contact (or a stop) at
+/// first touch and last release, to the error tolerance. The penalty force
+/// is not smooth there (it starts, or stops, at zero penetration), and the
+/// error estimate only compares a step's two ends — it cannot see a contact
+/// a step jumps into and out of, nor where in a step a contact began.
 struct Events {
     /// How far past first touch or last release a step may carry a
-    /// contact point (m): the error tolerance.
+    /// contact point (m) or a stop (rad / m): the error tolerance.
     band: f64,
 }
 
 impl Events {
     fn new(sys: &System, settings: &HhtSettings) -> Option<Self> {
         let contact = sys.forces.values().any(|f| f.contact_pair().is_some());
+        let stops = crate::limit::any(sys);
         settings
             .error_tol
-            .filter(|_| contact)
+            .filter(|_| contact || stops)
             .map(|band| Self { band })
     }
 
-    /// The watched contact points' `(penetration, closing speed)` at a
-    /// point ([`crate::contact::watched`]); nothing without event control.
+    /// The watched contact points' and stops' `(penetration, closing
+    /// speed)` at a point ([`crate::contact::watched`],
+    /// [`crate::limit::watched`]); nothing without event control.
     fn watch(
         events: Option<&Self>,
         problem: &Problem,
         point: &Point,
     ) -> Result<Vec<(f64, f64)>, MbdError> {
         match events {
-            Some(_) => crate::contact::watched(problem, &point.state.params, &problem.twists(&point.v)),
+            Some(_) => {
+                let vel = problem.twists(&point.v);
+                let mut out = crate::contact::watched(problem, &point.state.params, &vel)?;
+                out.extend(crate::limit::watched(problem, &point.state.params, &vel));
+                Ok(out)
+            }
             None => Ok(Vec::new()),
         }
     }

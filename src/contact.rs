@@ -171,7 +171,11 @@ enum Class {
     Box,
 }
 
-/// The normal force law of a contact (Adams `IMPACT`).
+/// The normal force law of a contact (Adams `IMPACT`), and of a joint's
+/// end stops ([`crate::ForceElement::JointLimit`], Adams `BISTOP`), whose
+/// penetration is the joint coordinate's overshoot. The units below are a
+/// contact's and a stop on a translation's; a stop on a rotation reads
+/// them per radian (N·m/radᵉ, N·m·s/rad, rad).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Impact {
     /// Stiffness (N/mᵉ).
@@ -199,7 +203,7 @@ impl Default for Impact {
 }
 
 impl Impact {
-    fn check(&self) -> Result<(), &'static str> {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
         if ![
             self.stiffness,
             self.exponent,
@@ -209,20 +213,20 @@ impl Impact {
         .iter()
         .all(|v| v.is_finite())
         {
-            return Err("non-finite contact parameters");
+            return Err("non-finite impact parameters");
         }
         if self.stiffness <= 0.0 || self.exponent < 1.0 {
-            return Err("a contact needs a positive stiffness and an exponent of at least 1");
+            return Err("an impact law needs a positive stiffness and an exponent of at least 1");
         }
         if self.damping < 0.0 || self.damping_depth <= 0.0 {
-            return Err("a contact needs damping ≥ 0 over a positive damping depth");
+            return Err("an impact law needs damping ≥ 0 over a positive damping depth");
         }
         Ok(())
     }
 
     /// `k·dᵉ + c·ḋ·STEP(d)`, clamped at zero: a contact pushes, never
     /// pulls. `depth ≤ 0` is no contact.
-    fn force(&self, depth: f64, closing: f64) -> f64 {
+    pub(crate) fn force(&self, depth: f64, closing: f64) -> f64 {
         if depth <= 0.0 {
             return 0.0;
         }
@@ -232,7 +236,7 @@ impl Impact {
 
     /// The elastic energy stored at penetration `depth`:
     /// `k·d^(e+1)/(e+1)` (the damping is not a potential).
-    fn energy(&self, depth: f64) -> f64 {
+    pub(crate) fn energy(&self, depth: f64) -> f64 {
         if depth <= 0.0 {
             return 0.0;
         }

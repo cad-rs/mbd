@@ -46,6 +46,7 @@ use crate::error::{codes, MbdError};
 use crate::contact::{self, contact_report, ContactLoad};
 use crate::force::{Argument, ForceElement, Function};
 use crate::friction::{self, friction_report, reads_reactions, FrictionLoad, Loads};
+use crate::limit::LimitLoad;
 use crate::driver::DriverSlot;
 use crate::jet::PlacedFrame;
 use crate::joint::{joint_coordinate, JointId};
@@ -396,6 +397,26 @@ pub(crate) fn applied_forces(
                 for (s, grad) in coordinate_gradient(problem, params, *joint, *slot) {
                     q[s].linear += f * grad.linear;
                     q[s].angular += f * grad.angular;
+                }
+            }
+            ForceElement::JointLimit {
+                joint,
+                slot,
+                lower,
+                upper,
+                impact,
+                ..
+            } => {
+                if sys.joints[joint].suppressed {
+                    continue;
+                }
+                let c = problem.coordinate(params, vel, *joint, *slot);
+                let (_, f) = crate::limit::load(*lower, *upper, impact, c.v, c.d);
+                if f != 0.0 {
+                    for (s, grad) in coordinate_gradient(problem, params, *joint, *slot) {
+                        q[s].linear += f * grad.linear;
+                        q[s].angular += f * grad.angular;
+                    }
                 }
             }
             ForceElement::Bushing {
@@ -887,6 +908,16 @@ impl DynamicFrame {
         let vel = slot_twists(sys, &self.velocity);
         contact_report(&problem, &self.state.params, &vel)
     }
+
+    /// The joint limit loads at this instant, in force-element id order
+    /// (empty without joint limits; elements on suppressed joints left
+    /// out): coordinate, overshoot past a stop and the stop's effort.
+    pub fn limits(&self, sys: &System) -> Result<Vec<LimitLoad>, MbdError> {
+        check_state(sys, &self.state)?;
+        let problem = Problem::new(sys, self.time, &self.state.angles);
+        let vel = slot_twists(sys, &self.velocity);
+        Ok(crate::limit::report(&problem, &self.state.params, &vel))
+    }
 }
 
 impl StaticEquilibrium {
@@ -898,6 +929,15 @@ impl StaticEquilibrium {
         let problem = Problem::new(sys, self.time, &self.state.angles);
         let rest = vec![Twist::default(); problem.n_bodies()];
         contact_report(&problem, &self.state.params, &rest)
+    }
+
+    /// The joint limit loads holding the equilibrium, as
+    /// [`DynamicFrame::limits`] reports them (at rest: no damping).
+    pub fn limits(&self, sys: &System) -> Result<Vec<LimitLoad>, MbdError> {
+        check_state(sys, &self.state)?;
+        let problem = Problem::new(sys, self.time, &self.state.angles);
+        let rest = vec![Twist::default(); problem.n_bodies()];
+        Ok(crate::limit::report(&problem, &self.state.params, &rest))
     }
 }
 
@@ -1183,6 +1223,28 @@ pub fn energy(
                 };
                 let s = q - free_value;
                 e.elastic += 0.5 * stiffness * s * s - preload * s;
+            }
+            ForceElement::JointLimit {
+                joint,
+                slot,
+                lower,
+                upper,
+                impact,
+                ..
+            } => {
+                if sys.joints[joint].suppressed {
+                    continue;
+                }
+                // The tracked (unwrapped) angle for rotation, as the spring's.
+                let q = match slot {
+                    DriverSlot::Rotation => {
+                        state.joint_angle(*joint).unwrap_or_default()
+                    }
+                    DriverSlot::Translation => {
+                        problem.coordinate(params, &rest, *joint, *slot).v
+                    }
+                };
+                e.elastic += crate::limit::energy(*lower, *upper, impact, q);
             }
             ForceElement::Bushing {
                 marker1,

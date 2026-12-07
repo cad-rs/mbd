@@ -24,7 +24,7 @@ line.
 | perf | Sparse per-step work: owner-local Jacobian, coloured differences, sparse LDLᵀ | **done** (100-body chain ≈ 2.3 s per simulated second) |
 | Tier C | Cross-checks against MuJoCo (MJCF export, 6 cases, ≤ 2.5e-6 m) and Project Chrono (5 multibody cases to the same limits; the contact cases macroscopically) | **done** |
 | M4 | Kernel-neutral integration surface: study API, result tables (serde + CSV), integrator's guide ([`docs/INTEGRATING.md`](docs/INTEGRATING.md)) + sample adapter | **done** |
-| M5 | Joint friction (Stribeck, load-dependent); penalty contact on primitives (point, sphere, capsule, box, plane) with friction, rolling and spin; contact events in the step control | **done** (Tier A closed forms; Tier C against MuJoCo and Chrono) |
+| M5 | Joint friction (Stribeck, load-dependent); penalty contact on primitives (point, sphere, capsule, box, plane) with friction, rolling and spin; joint end stops (Adams `BISTOP`); contact events in the step control | **done** (Tier A closed forms; Tier C against MuJoCo and Chrono) |
 
 ## How it models
 

@@ -12,6 +12,38 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Joint limits (end stops)
+
+- `ForceElement::JointLimit` puts end stops on a joint coordinate. It is
+  Adams' `BISTOP`, the commercial tools' joint limits in a dynamic run.
+  The joint is free between `lower` and `upper` (either may be open).
+  Past a stop, the overshoot meets the contact's `Impact` law as a force
+  or torque along the coordinate that pushes it back. Rotation is
+  unwrapped, so a stop may lie past ±π.
+- It is a force element, not a constraint: kinematic ranges are
+  `rcad-gcs`'s (ROADMAP §1). Its energy joins `Energy::elastic`, its
+  damping is audited through `power`, and with error control the
+  integrator watches the stops as it watches contact points.
+- The loads are reported every frame (`ResultFrame::limits`,
+  `DynamicFrame::limits`, `StaticEquilibrium::limits`; `LimitLoad`: the
+  coordinate, the signed overshoot and the effort), and the CSV gains
+  columns `e{id}.{q,overshoot,effort}`. In a kinematic study the driver's
+  effort shows a stop's push.
+- `Impact`'s validation messages now say "impact" instead of "contact",
+  since joint limits validate the same law. Not exported to MJCF.
+- Tier A (`tests/limit_benchmarks.rs`), all against closed forms:
+  - A slider and a wheel bounce off linear stops. The time on the stop
+    is `π·√(m/k)` to 1e-6, the peak overshoot `v₀·√(m/k)` to 1e-6, and
+    the rebound is `−v₀` to 1e-7. The wheel's stop lies one and a half
+    turns on.
+  - A damped stop's restitution with the force held at zero, `exp(−(β/ω)·(π
+    − atan(2βω/(ω² − β²))))`, holds to 1e-5 at ζ = 0.05, 0.1 and 0.3.
+  - A pendulum resting on its stop satisfies `k·δ = M·g·L·cos δ` to 1e-9.
+  - A driven slider's effort equals the stop force.
+  - At the default tolerance, a 20 m/s slider on a stiff stop rebounds to
+    1.7e-4.
+  - The data gates are covered.
+
 ### Docs: no second constraint solver
 
 - The boundary with `rcad-gcs` is now written down in ROADMAP §1,
