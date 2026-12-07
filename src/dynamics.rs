@@ -993,7 +993,7 @@ fn static_imbalance(
 
 /// The minimum-norm multipliers balancing the applied loads at rest at
 /// `params`: `Jᵀλ = Q` in the least-squares sense, `j` the Jacobian there.
-fn min_norm_multipliers(
+pub(crate) fn min_norm_multipliers(
     problem: &Problem,
     params: &[f64],
     j: &[Vec<f64>],

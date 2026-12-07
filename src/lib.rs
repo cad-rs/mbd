@@ -8,7 +8,8 @@
 //!
 //! Entry points: [`run_study`] (an analysis described as a [`Study`], one
 //! [`StudyResult`]); underneath, [`kinematic_sweep`], [`simulate`],
-//! [`static_equilibrium`], [`forward_dynamics`], [`reactions`]. Exports for
+//! [`static_equilibrium`], [`modal_analysis`], [`forward_dynamics`],
+//! [`reactions`]. Exports for
 //! cross-checks: [`write_asmt`] (OndselSolver), [`write_mjcf`] (MuJoCo).
 //!
 //! How it models (roadmap §3):
@@ -29,6 +30,7 @@ pub mod contact;
 pub mod coupler;
 pub mod driver;
 pub mod dynamics;
+mod eigen;
 pub mod error;
 pub mod force;
 pub mod friction;
@@ -40,6 +42,7 @@ pub mod limit;
 pub mod measure;
 pub mod merge;
 pub mod mjcf;
+pub mod modal;
 pub mod reaction;
 pub mod sensor;
 pub mod study;
@@ -73,6 +76,7 @@ pub use kinematics::{
 pub use measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 pub use merge::{merge_fixed_groups, MergedSystem, Placement};
 pub use mjcf::write_mjcf;
+pub use modal::{linearize, modal_analysis, Linearization, ModalAnalysis, Mode, ModeShape};
 pub use reaction::{reactions, Reaction};
 pub use sensor::{Crossing, Sensor, SensorEvent, SensorId};
 pub use study::{

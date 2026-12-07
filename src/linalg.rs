@@ -115,6 +115,25 @@ impl RowFactor {
         d
     }
 
+    /// An orthonormal basis of the null space of `J`, one vector per
+    /// direction: the trailing `n − rank` columns of the QR's `Q` (the
+    /// leading `rank` span the rows of `J`).
+    pub fn null_space(&self) -> Vec<Vec<f64>> {
+        (self.rank..self.n)
+            .map(|k| {
+                let mut x = vec![0.0; self.n];
+                x[k] = 1.0;
+                for (i, (v, vv)) in self.house.iter().enumerate().rev() {
+                    let proj = 2.0 * v.iter().zip(&x[i..]).map(|(a, b)| a * b).sum::<f64>() / vv;
+                    for (xi, a) in x[i..].iter_mut().zip(v) {
+                        *xi -= proj * a;
+                    }
+                }
+                x
+            })
+            .collect()
+    }
+
     /// Solve `J x = b` on the independent equations (minimum norm) and
     /// return `x` with the dependent equations the solution violates
     /// (conflicts), ascending.
@@ -219,5 +238,32 @@ mod tests {
         assert_eq!(f.rank(), 1);
         assert_eq!(f.solve(&[0.0, 1.0]).1, Vec::<usize>::new());
         assert_eq!(f.solve(&[1.0, 1.0]).1, vec![0]);
+    }
+
+    /// The null space of redundant rows: orthonormal, annihilated by
+    /// every row, and of dimension `n − rank`; no rows leave everything.
+    #[test]
+    fn null_space_is_orthonormal_and_annihilated() {
+        let rows = vec![
+            vec![1.0, 2.0, 0.0, -1.0],
+            vec![0.0, 1.0, 1.0, 0.0],
+            vec![1.0, 3.0, 1.0, -1.0],
+        ];
+        let f = RowFactor::new(&rows, 4);
+        let null = f.null_space();
+        assert_eq!(null.len(), 4 - f.rank());
+        assert_eq!(null.len(), 2);
+        for (a, u) in null.iter().enumerate() {
+            for row in &rows {
+                let d: f64 = row.iter().zip(u).map(|(x, y)| x * y).sum();
+                assert!(d.abs() < 1e-14, "{d}");
+            }
+            for (b, v) in null.iter().enumerate() {
+                let d: f64 = u.iter().zip(v).map(|(x, y)| x * y).sum();
+                let want = if a == b { 1.0 } else { 0.0 };
+                assert!((d - want).abs() < 1e-14, "{d}");
+            }
+        }
+        assert_eq!(RowFactor::new(&[], 3).null_space().len(), 3);
     }
 }

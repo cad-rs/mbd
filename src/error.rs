@@ -102,4 +102,10 @@ pub mod codes {
     /// (a coefficient and arm large enough that the friction load exceeds
     /// what the joint can carry).
     pub const FRICTION_NOT_CONVERGED: &str = "friction_not_converged";
+    /// A modal analysis was asked about a pose that is not a static
+    /// equilibrium: the joints do not hold there, or the loads do not
+    /// balance (friction carries nothing at rest).
+    pub const NOT_IN_EQUILIBRIUM: &str = "not_in_equilibrium";
+    /// The eigenvalue iteration of a modal analysis did not settle.
+    pub const MODAL_NOT_CONVERGED: &str = "modal_not_converged";
 }

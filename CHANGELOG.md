@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+### Modal analysis: natural frequencies, damping, mode shapes
+
+- `modal_analysis(sys, time, state)` is Adams/Linear's
+  `LINEAR/EIGENSOL`: the mechanism linearized about a static equilibrium,
+  with its modes. `linearize` gives the `Linearization` (the basis, and
+  the reduced mass, damping and stiffness) on its own.
+  `Analysis::Modal` runs the static sweep and puts `ResultFrame::modes`
+  on every frame, with CSV columns `mode{k}.{hz,zeta}`.
+- The linearization:
+  - It works in the joints' null space: one coordinate per degree of
+    freedom, drivers holding their joints, redundancy allowed.
+  - The constraint forces at equilibrium enter as geometric stiffness.
+  - Stiffness and damping are Ridders-extrapolated differences at rest.
+    Their steps keep every contact point and joint stop as loaded as it
+    is, so a contact sinking 0.2 µm still gives its slope (5e-9).
+  - Friction drops out exactly: it carries nothing at rest and its curve
+    starts flat.
+- The modes:
+  - Eigenvalues come from the first-order form, by balancing,
+    Hessenberg reduction and Francis double-shift QR (`src/eigen.rs`; the
+    crate keeps no linear-algebra dependency).
+  - Shapes come from inverse iteration on `s²M + sC + K`. Repeated
+    frequencies get mass-orthogonal shapes. A defective eigenvalue reuses
+    its one shape.
+  - A complex pair is one mode, a real eigenvalue its own. Unrestrained
+    motions are snapped to exactly 0 Hz.
+- New error codes `not_in_equilibrium` and `modal_not_converged`.
+- Tier A (`tests/modal_benchmarks.rs`), against closed forms to 1e-7 or
+  better:
+  - A compound pendulum, with a damped torsion spring (`ω`, `ζ`, shape,
+    and friction leaving it unchanged).
+  - An overdamped slider (two real modes).
+  - A spherical pendulum: a repeated swing with orthogonal shapes, and a
+    free spin at 0 Hz.
+  - A double pendulum against its 2×2 eigenproblem (frequencies, shape
+    ratios, modal mass).
+  - A driver holding the upper hinge.
+  - A redundant parallelogram four-bar.
+  - A ball bouncing on a Hertzian and on a stiff linear contact among ten
+    zero eigenvalues.
+  - A pendulum resting on a joint stop.
+  - An inverted pendulum's growing mode.
+  - The gates and the study.
+- Systems that run no modal analysis are unchanged.
+
 ### Sensors: stop a run when a measure crosses a value
 
 - `System::sensors` (`Sensor`, `SensorId`, `Crossing`) is Adams'

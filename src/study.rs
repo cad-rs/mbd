@@ -11,13 +11,16 @@
 //! (serde, stable field names) and flattens to a wide CSV table
 //! ([`StudyResult::to_csv`]) — the "results table" of the commercial tools.
 //!
-//! The three analyses follow the commercial vocabulary:
+//! The analyses follow the commercial vocabulary:
 //! - **kinematic** — a fully driven mechanism swept over the output times
 //!   (with `reactions`, the inverse-dynamics loads and motor efforts on
 //!   every frame, as SolidWorks Motion / Inventor report them);
 //! - **dynamic** — the index-3 HHT-α simulation ([`simulate`]);
 //! - **static** — static equilibrium at every output time (drivers held at
-//!   their values: a quasi-static sweep, each solve seeded from the last).
+//!   their values: a quasi-static sweep, each solve seeded from the last);
+//! - **modal** — the static sweep, and at every equilibrium the natural
+//!   frequencies, damping ratios and mode shapes of the motion linearized
+//!   about it ([`crate::modal`], Adams/Linear).
 
 use std::collections::BTreeMap;
 
@@ -37,6 +40,7 @@ use crate::integrate::{simulate, HhtSettings, IntegrationStats};
 use crate::joint::JointId;
 use crate::kinematics::{predict, solve_frame, EquationOwner, EquationRef, KinematicFrame, Twist};
 use crate::measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
+use crate::modal::{modal_analysis, Mode};
 use crate::reaction::Reaction;
 use crate::sensor::SensorEvent;
 use crate::system::System;
@@ -76,6 +80,9 @@ pub enum Analysis {
     },
     /// Static (quasi-static) equilibrium at every output time.
     Static,
+    /// Static equilibrium at every output time, and the modes of the
+    /// motion linearized about it ([`ResultFrame::modes`]).
+    Modal,
 }
 
 /// Integrator settings as data (the serializable face of [`HhtSettings`];
@@ -356,6 +363,10 @@ pub struct ResultFrame {
     /// tools plot for a joint at its end.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<LimitLoad>,
+    /// The modes about this frame's equilibrium, lowest frequency first
+    /// (modal studies; see [`crate::modal`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<Mode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measures: Vec<MeasureValue>,
     pub energy: Energy,
@@ -380,15 +391,16 @@ pub struct StudyResult {
     pub stopped: Option<SensorEvent>,
 }
 
-/// The loads a frame reports besides its motion: what [`Study::reactions`]
-/// asks for, and the friction, contact and joint limit loads whenever the
-/// system has such elements.
+/// What a frame reports besides its motion: what [`Study::reactions`]
+/// asks for, the friction, contact and joint limit loads whenever the
+/// system has such elements, and a modal study's modes.
 #[derive(Default)]
 struct FrameLoads {
     reactions: Vec<Reaction>,
     friction: Vec<FrictionLoad>,
     contacts: Vec<ContactLoad>,
     limits: Vec<LimitLoad>,
+    modes: Vec<Mode>,
 }
 
 impl FrameLoads {
@@ -398,6 +410,7 @@ impl FrameLoads {
             friction: if rubs(sys) { frame.friction(sys)? } else { Vec::new() },
             contacts: if touches(sys) { frame.contacts(sys)? } else { Vec::new() },
             limits: if crate::limit::any(sys) { frame.limits(sys)? } else { Vec::new() },
+            modes: Vec::new(),
         })
     }
 }
@@ -465,7 +478,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                 )?;
             }
         }
-        Analysis::Static => {
+        Analysis::Static | Analysis::Modal => {
             let rest = |eq: &crate::dynamics::StaticEquilibrium| -> BTreeMap<BodyId, Twist> {
                 eq.state
                     .order()
@@ -489,6 +502,11 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                     friction: eq.friction.clone(),
                     contacts: if touches(sys) { eq.contacts(sys)? } else { Vec::new() },
                     limits: if crate::limit::any(sys) { eq.limits(sys)? } else { Vec::new() },
+                    modes: if study.analysis == Analysis::Modal {
+                        modal_analysis(sys, time, &eq.state)?.modes
+                    } else {
+                        Vec::new()
+                    },
                 };
                 let rest = rest(&eq);
                 push(
@@ -545,6 +563,7 @@ fn result_frame(
         friction: loads.friction,
         contacts: loads.contacts,
         limits: loads.limits,
+        modes: loads.modes,
         measures: study
             .measures
             .iter()
@@ -587,11 +606,14 @@ impl StudyResult {
     /// first geometry and its torque about that geometry's marker origin,
     /// the summed normal force and the deepest penetration), per joint
     /// limit element `e{id}.{q,overshoot,effort}` ([`LimitLoad`]), per
-    /// measure its name with its components, then the
+    /// mode `mode{k}.{hz,zeta}` (natural frequency and damping ratio, `k`
+    /// from 1; as many as the frame with the most modes has, `NaN` past a
+    /// frame's own), per measure its name with its components, then the
     /// energy (`kinetic`, `gravity`, `elastic`) and momentum
     /// (`px..pz`, `hx..hz`). World frame, SI; values in Rust's shortest
     /// round-trip decimal form.
     pub fn to_csv(&self) -> String {
+        let mode_columns = self.frames.iter().map(|f| f.modes.len()).max().unwrap_or(0);
         let mut header: Vec<String> = vec!["time".into()];
         let mut body = String::new();
         for (k, frame) in self.frames.iter().enumerate() {
@@ -648,6 +670,13 @@ impl StudyResult {
                     &[l.coordinate, l.overshoot, l.effort],
                     &["q", "overshoot", "effort"],
                 );
+            }
+            for k in 0..mode_columns {
+                let values = frame
+                    .modes
+                    .get(k)
+                    .map_or([f64::NAN; 2], |m| [m.frequency_hz, m.damping_ratio]);
+                push(&format!("mode{}", k + 1), &values, &["hz", "zeta"]);
             }
             for m in &frame.measures {
                 match m {

@@ -97,7 +97,7 @@ forces.
 ```rust
 let result = run_study(&sys, &Study {
     name: "one revolution".into(),
-    analysis: Analysis::Kinematic,        // or Dynamic { integrator }, Static
+    analysis: Analysis::Kinematic,        // or Dynamic { integrator }, Static, Modal
     output: TimeGrid::Uniform { start: 0.0, end: 1.0, step: 0.01 },
     measures: vec![/* MeasureRequest::… */],
     reactions: true,
@@ -111,11 +111,14 @@ let result = run_study(&sys, &Study {
   from `Body::velocity` / `angular_velocity`, projected onto the joints.
 - **Static**: equilibrium at every output time with drivers held — a
   quasi-static sweep.
+- **Modal**: the static sweep, and at every equilibrium the natural
+  frequencies, damping ratios and mode shapes of the motion linearized
+  about it (§5d).
 
 The lower-level entry points (`position_ic`, `solve_frame`,
 `kinematic_sweep`, `dynamic_ic`, `forward_dynamics`, `simulate`,
-`static_equilibrium`, `reactions`, `energy`, `power`, `diagnose`) are
-public too.
+`static_equilibrium`, `linearize`, `modal_analysis`, `reactions`,
+`energy`, `power`, `diagnose`) are public too.
 
 ### Sensors: stop when a measure crosses a value
 
@@ -324,6 +327,52 @@ which is how the commercial tools' joint limits behave in a dynamic run.
   gravity along the coordinate while on the stop, so that case is not
   compared with it.
 
+## 5d. Modal analysis
+
+`modal_analysis(sys, time, state)` linearizes the mechanism about a static
+equilibrium and returns its modes: Adams/Linear's `LINEAR/EIGENSOL`. Pass
+the `time` and `state` that `static_equilibrium` returns, or run a study
+with `Analysis::Modal`. A pose the joints do not hold, or one where the
+loads do not balance, is `not_in_equilibrium`.
+
+- **Coordinates**: the motions the joints allow at the pose, one per
+  degree of freedom (an orthonormal basis of the constraint Jacobian's
+  null space). Drivers hold their joints, as Adams' motions do in a
+  linear analysis. Redundant joints are fine.
+- **What enters**:
+  - Gravity, springs, dampers, bushings, joint spring-dampers and
+    function forces.
+  - Contacts and joint stops, with their penalty stiffness at the
+    equilibrium overlap and their damping.
+  - The constraint forces holding the equilibrium, as geometric
+    stiffness: that is what makes a pendulum swing at `√(mgL/I)`.
+  - **Friction does not enter**: it carries nothing at rest, and its
+    curve leaves zero slip with zero slope. So a pose that only friction
+    holds is not an equilibrium here.
+- **The numbers**: `linearize` gives the reduced mass, damping and
+  stiffness matrices and the basis (`Linearization`). The stiffness and
+  damping are numerical derivatives at rest (Ridders' extrapolation). Their
+  steps stay where every contact point and stop is as loaded as at the
+  equilibrium, so even a contact sinking 0.2 µm keeps its slope.
+- **Modes** (`Mode`), lowest frequency first:
+  - Each has the eigenvalue `s = real + i·imag` (the motion goes as
+    `e^{st}`), the undamped natural frequency `|s|/2π` in Hz, and the
+    damping ratio `−real/|s|`.
+  - A complex pair is reported once.
+  - A real eigenvalue is a mode of its own: an overdamped motion, or with
+    `real > 0` and damping ratio −1 the growth away from an unstable
+    equilibrium.
+  - A motion nothing restrains has a double zero eigenvalue: two modes at
+    0 Hz. Eigenvalues below 1e-6 of the largest count as zero.
+- **Shapes**: per free body, the complex amplitude of its displacement
+  (`ModeShape`: linear m, angular rad, world frame, about the body
+  origin). They are scaled to unit modal mass and phased so their largest
+  component is real and positive. An undamped mode's shape is real. The
+  shapes of a repeated frequency are mass-orthogonal.
+- **Results**: `ResultFrame::modes` on every frame of a modal study. The
+  CSV columns are `mode{k}.hz` and `mode{k}.zeta`, as many as the frame
+  with the most modes has, `NaN` past a frame's own.
+
 ## 6. Redundancy
 
 Real assemblies are over-constrained (a planar linkage built from 3D
@@ -358,6 +407,7 @@ codes are stable strings (`codes::*`):
 | `friction_unsupported` | friction on a joint kind without a friction model, or two friction elements on one joint |
 | `friction_not_converged` | the friction load and the reaction it reads never settled |
 | `contact_unsupported` | a contact between two geometries with no contact model |
+| `not_in_equilibrium` / `modal_not_converged` | a modal analysis away from a static equilibrium / an eigenvalue iteration that did not settle |
 | `asmt_unsupported` / `mjcf_unsupported` | the OndselSolver `.asmt` / MuJoCo MJCF export cannot represent the input |
 
 ## 8. Determinism and serialization
