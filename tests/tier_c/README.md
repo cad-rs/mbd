@@ -1,4 +1,4 @@
-# Tier C: MuJoCo cross-check
+# Tier C: MuJoCo and Chrono cross-check
 
 `tests/tier_c.rs` runs `simulate` on the cases in `cases.rs` and compares
 body poses and energy against MuJoCo, an independent engine with a
@@ -20,6 +20,22 @@ cargo run --example tier_c -- export <dir>
 uv run --with mujoco python tests/tier_c/run_mujoco.py <dir> tests/tier_c
 cargo test --test tier_c -- --nocapture   # prints the worst deviations
 ```
+
+The Chrono references (`chrono/`, see below) need PyChrono, which is
+published only on conda's `projectchrono` channel (the `pychrono` on PyPI
+is an unrelated package). With
+[micromamba](https://mamba.readthedocs.io/) — on Windows give the root
+and the environment a short path: the package's deepest files pass the
+260-character path limit under a deep folder and fail to extract:
+
+```sh
+micromamba create -r <root> -p <env> -c projectchrono -c conda-forge pychrono=10.0.0 python=3.12
+<env>/python -I tests/tier_c/run_chrono.py <dir> tests/tier_c/chrono
+```
+
+The export writes the Chrono scenes (`<case>.chrono.json`, listed in
+`chrono.txt`) next to the MJCF files; the eight cases take about ten
+seconds.
 
 ## What is compared
 
@@ -136,3 +152,68 @@ Two MuJoCo behaviours to know when reading these cases:
 
 The regeneration commands above cover these cases too (`cases.txt` lists
 them; the runner is unchanged).
+
+## Contact against Chrono
+
+`tier_c_contact_matches_chrono_macroscopically` runs the contact cases
+against Project Chrono 10.0.0's SMC contact, measured the same way.
+Chrono's SMC contact is a penalty force like this crate's, so the laws
+are the same, not mapped onto each other: Hooke `kn·δ + gn·m·δ̇` is the
+linear law, and Hertz `√(R·δ)·kn·δ`, with the curvature radius `R` set to
+1, is `k·δ^(3/2)`. A Hertz impact's contact duration is therefore
+compared here, while the MuJoCo test only prints it.
+
+**Mapping** (`cases::chrono_scene` writes a JSON scene,
+`run_chrono.py` builds it): `ChSystemSMC` with Bullet collision and
+material coefficients given directly (`UseMaterialProperties(false)`).
+`kn = k`, and `gn = c/m`, because Chrono multiplies the damping by the
+pair's effective mass `m` (the fixed ground is given a mass of 1e30).
+Friction has no tangential spring; a tangential damping of `1e4/s · m`
+saturates at `μ·N` above a few 1e-4 m/s of slip, which makes Chrono's
+Coulomb friction a regularized one, like this crate's. A plane becomes a
+20 m × 20 m box, 2 m thick, with its top face on the plane, and every
+ground geometry is its own fixed body. Two cases are left out, because
+Chrono has rolling and spin friction in its NSC (complementarity) contact
+only: `rolling_resistance` and `spinning_ball`.
+
+Three Chrono details the runner works around:
+- **The capsule's axis.** Chrono 10.0.0's Bullet capsule lies along its
+  shape frame's Y axis, which is Bullet's convention, although the header
+  says Z. The runner turns it onto the marker's Z. Without the turn, the
+  capsule of `capsule_on_box` lay across its path and rolled away: 0.209 m
+  instead of 0.170 m. A capsule standing upright on a box face finds no
+  contact at all in Chrono; no case has one.
+- **The collision margin.** Bullet rounds a box's edges and corners by
+  its margin. Chrono's default of 1 cm turned `sphere_box_edge`'s
+  deflection by 0.1 rad, and the error falls in proportion to the margin.
+  The margin is also the depth up to which Bullet finds a contact by GJK
+  on the shrunk shapes; beyond it, EPA takes over, and a ball rolling on
+  a plane jittered and gained speed (2e-3 at a 1e-5 margin, contacts lost
+  at 1e-7). So a box that is a box gets a 1e-6 margin and everything else
+  keeps 1 cm. Box-box and capsule-box contact do not depend on it.
+- **The step.** Chrono evaluates a contact force once per step, from the
+  step's start, so its accuracy is first order in the step. The runner
+  uses 1 µs. Halving the step moves no quantity by more than 1.2e-5, so
+  the deviations below are differences between the models: this crate's
+  damping ramp at first touch, the two friction regularizations, and the
+  force point.
+
+| case | quantities | Chrono 10.0.0 vs this crate | tolerance |
+|---|---|---|---|
+| `sphere_impact` | restitution; contact duration | 3.6e-5; 2.3e-5 | 2e-4 |
+| `sphere_collision` | the two velocities after | 8.5e-5; 2.5e-5 | 3e-4 |
+| `rolling_sphere` | rolling speed; distance at 0.3 s | 6.1e-4; 3.9e-4 | 1.5e-3 |
+| `sliding_box` | slide distance; time to 90 % of it | 4.6e-5; 9.2e-5 | 3e-4 |
+| `sphere_box_edge` | speed after; deflection | 1.6e-5; 2.1e-5 | 2e-4 |
+| `capsule_on_box` | slide distance; time to 90 % of it | 8.4e-5; 1.7e-4 | 5e-4 |
+| `box_on_box` | slide distance; time to 90 % of it | 4.8e-5; 9.6e-5 | 3e-4 |
+| `hertz_impact` (Hertz as is) | restitution; peak penetration; contact duration | 2.1e-6; 1.4e-5; 3.3e-5 | 2e-4 |
+
+The rolling speed is the force point again. This crate rolls a resting
+ball on `r − δ/2`, 5.6e-4 below the full radius, and Chrono applies the
+force at the ball's surface (0.714322 m/s, against 5/7 = 0.714286 on the
+full radius).
+
+The runner imports `pychrono.core` alone. The package's `__init__`
+imports every module it ships, and one of them stops on a modal "Failed
+loading SDL3 library" dialog.

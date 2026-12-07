@@ -370,7 +370,14 @@ meaningful, as `rubbing_pendulum` already shows for friction.
 - The one model difference that shows: the penalty's force point is the
   middle of the overlap, so a resting ball rolls on `r − δ/2` (`δ` its
   penetration) — a Tier A benchmark pins that closed form to 1e-6.
-- Chrono (SMC penalty contact) was not added; it remains an option.
+- **Chrono** (added after M5-3): Project Chrono 10.0.0's SMC contact is
+  a penalty contact like this crate's, so its Hooke and Hertz laws take
+  the cases' laws as they are (`cases::chrono_scene` →
+  `tests/tier_c/run_chrono.py`). That includes a Hertz impact's contact
+  duration, which the MuJoCo test can only print. Eight cases agree to
+  ≤ 1.7e-4 relative, and the rolling speed to 6.1e-4 (the force point
+  again). Rolling and spin friction exist only in Chrono's NSC contact
+  and are not compared.
 
 ## 5. Module layout
 
@@ -402,7 +409,7 @@ src/
 |---|---|---|
 | **A Analytic closed form** | mathematical truth | free fall a=g; small-angle pendulum period 2π√(l/g) + energy conservation; spring-mass ω=√(k/m); damped oscillation three-regime closed form; crank-slider x=r·cosθ+√(l²−r²sin²θ); four-bar Freudenstein; gear ratio and torque balance ω₁T₁=ω₂T₂; **long-run angular-momentum drift with no external force** (integrator quality metric) |
 | **B OndselSolver reference poses + reactions** | `.asmt` samples → independent exe → reference JSON | position/velocity/acceleration levels (all three complete) + joint/motion reaction series (inverse dynamics, with gravity; M2). The gap doc Phase 5 methodology; OndselSolver is local |
-| **C Open-source MBD cross-check** | MuJoCo (Python via uv; `write_mjcf` export, `tests/tier_c/`) — Project Chrono optional later | tolerance-level sanity (minimal coordinates, RK4; soft loop equalities); contact on macroscopic quantities only (M5-3); cross-check only, no alignment |
+| **C Open-source MBD cross-check** | MuJoCo (Python via uv; `write_mjcf` export, `tests/tier_c/`); Project Chrono SMC for contact (conda PyChrono, `tests/tier_c/chrono/`) | tolerance-level sanity (minimal coordinates, RK4; soft loop equalities); contact on macroscopic quantities only (M5-3), against Chrono's penalty contact on the same laws; cross-check only, no alignment |
 
 Plus: crate-level golden (system serialization bytes stable) and
 determinism tests (same input → same trajectory).

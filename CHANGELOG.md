@@ -12,6 +12,34 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Tier C: contact against Project Chrono
+
+- A second engine for the contact cases: Project Chrono 10.0.0's SMC
+  contact is a penalty contact like this crate's, so the laws are not
+  mapped. Hooke is the linear law, and Hertz with the curvature radius set
+  to 1 is `k·δ^(3/2)`. `cases::chrono_scene` exports a case as a JSON
+  scene (written by `--example tier_c -- export`), and
+  `tests/tier_c/run_chrono.py` runs it. The references are committed under
+  `tests/tier_c/chrono/`, and `cargo test` never runs Chrono.
+- `tier_c_contact_matches_chrono_macroscopically` covers eight of the ten
+  cases. Rolling and spin friction exist only in Chrono's NSC contact.
+  Every quantity agrees to ≤ 1.7e-4 relative, the rolling speed to 6.1e-4
+  (this crate rolls a resting ball on `r − δ/2`). That includes
+  `hertz_impact`'s contact duration (3.3e-5), which the MuJoCo test only
+  prints (`ContactCase::same_law_only`). The tolerances are set per case
+  from the observed values. Halving Chrono's 1 µs step moves no quantity
+  by more than 1.2e-5.
+- Chrono details the runner works around, documented in the Tier C
+  README:
+  - Chrono 10.0.0's Bullet capsule lies along Y, although its header says
+    Z.
+  - Bullet's 1 cm default margin rounds box edges, which deflected the
+    edge case by 0.1 rad. A box that is a box gets a 1e-6 margin, while
+    the plane's stand-in box keeps 1 cm, the depth up to which a resting
+    contact stays smooth.
+  - PyChrono's `__init__` stops on a modal SDL3 dialog, so the runner
+    imports `pychrono.core` alone.
+
 ### Contact events in the step control
 
 - With error control (`error_tol`), a system with contact now begins and
@@ -717,4 +745,4 @@ the linear solver).
 ### Next
 
 - Open: M5 (friction, contact) as its own card; Project Chrono as a second
-  Tier C engine if wanted.
+  Tier C engine if wanted (since added for contact).

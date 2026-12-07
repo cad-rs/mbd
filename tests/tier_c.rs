@@ -1,8 +1,9 @@
 //! Tier C (roadmap §6): `simulate` against MuJoCo on the same systems
 //! (MJCF export, `tests/tier_c/README.md`). A different formulation
 //! (minimal coordinates) and integrator (RK4): agreement at tolerance level
-//! is the cross-check; the references are committed, `cargo test` never
-//! runs MuJoCo.
+//! is the cross-check. The contact cases are also run against Project
+//! Chrono's penalty (SMC) contact. The references are committed, `cargo
+//! test` never runs MuJoCo or Chrono.
 
 #[path = "tier_c/cases.rs"]
 mod cases;
@@ -124,57 +125,102 @@ fn mjcf_refuses_what_it_cannot_express() {
     );
 }
 
+/// Runs a contact case at a 1e-9 local tolerance (impact work wants it
+/// tight, `docs/INTEGRATING.md` §5b) on the reference's output times and
+/// measures this crate's track and the reference's the same way:
+/// `(quantity, ours, theirs)`.
+fn measured(case: &cases::ContactCase, reference: &Reference) -> Vec<(&'static str, f64, f64)> {
+    let settings = HhtSettings {
+        error_tol: Some(1e-9),
+        ..HhtSettings::default()
+    };
+    let sim = simulate(&case.system, &reference.times, &settings).unwrap();
+    let free: Vec<BodyId> = case.system.bodies.values().filter(|b| !b.grounded).map(|b| b.id).collect();
+    let pose = |id: BodyId, k: usize| sim.frames[k].state.body_pose(id).unwrap();
+    let ours = cases::Track {
+        times: reference.times.clone(),
+        bodies: free
+            .iter()
+            .map(|&id| (id.0, (0..sim.frames.len()).map(|k| pose(id, k).0).collect()))
+            .collect(),
+        rotations: free
+            .iter()
+            .map(|&id| (id.0, (0..sim.frames.len()).map(|k| pose(id, k).1).collect()))
+            .collect(),
+    };
+    let id_of = |name: &String| -> u64 { name[1..].parse().unwrap() };
+    let theirs = cases::Track {
+        times: reference.times.clone(),
+        bodies: reference
+            .bodies
+            .iter()
+            .map(|(name, s)| (id_of(name), s.iter().map(|s| DVec3::new(s[0], s[1], s[2])).collect()))
+            .collect(),
+        rotations: reference
+            .bodies
+            .iter()
+            .map(|(name, s)| (id_of(name), s.iter().map(|s| DQuat::from_xyzw(s[4], s[5], s[6], s[3])).collect()))
+            .collect(),
+    };
+    (case.measure)(&ours)
+        .into_iter()
+        .zip((case.measure)(&theirs))
+        .map(|((what, a), (_, b))| (what, a, b))
+        .collect()
+}
+
 /// Contact (M5-3): this crate's penalty contact against MuJoCo's soft
 /// contact on the same scenes, mapped by `cases::mjcf`. The models differ,
 /// so the comparison is macroscopic — restitution, contact duration, the
 /// velocities after an impact, the sliding-to-rolling transition, a slide
 /// distance — each to its case's tolerance, measured the same way on both
-/// engines' tracks. This crate runs at a 1e-9 local tolerance (impact work
-/// wants it tight, `docs/INTEGRATING.md` §5b).
+/// engines' tracks. A quantity only the same force law matches (a
+/// linearized Hertz contact's duration) is printed, not compared.
 #[test]
 fn tier_c_contact_matches_mujoco_macroscopically() {
-    let settings = HhtSettings {
-        error_tol: Some(1e-9),
-        ..HhtSettings::default()
-    };
     let mut failures = Vec::new();
     for case in cases::contact_cases() {
         let reference = load(case.name);
-        let sim = simulate(&case.system, &reference.times, &settings).unwrap();
-        let free: Vec<BodyId> = case.system.bodies.values().filter(|b| !b.grounded).map(|b| b.id).collect();
-        let pose = |id: BodyId, k: usize| sim.frames[k].state.body_pose(id).unwrap();
-        let ours = cases::Track {
-            times: reference.times.clone(),
-            bodies: free
-                .iter()
-                .map(|&id| (id.0, (0..sim.frames.len()).map(|k| pose(id, k).0).collect()))
-                .collect(),
-            rotations: free
-                .iter()
-                .map(|&id| (id.0, (0..sim.frames.len()).map(|k| pose(id, k).1).collect()))
-                .collect(),
+        for (what, a, b) in measured(&case, &reference) {
+            let relative = (a - b).abs() / b.abs();
+            let compared = !case.same_law_only.contains(&what);
+            println!(
+                "{}: {what}: ours {a:.6}, MuJoCo {b:.6} ({relative:.2e} relative{}; {})",
+                case.name,
+                if compared { "" } else { ", not compared: the laws differ" },
+                reference.source
+            );
+            if compared && relative > case.tolerance {
+                failures.push(format!("{} {what}: {a} vs {b}", case.name));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// Contact against Project Chrono's SMC contact, a penalty contact like
+/// this crate's — Hooke (linear) and Hertz (`e = 3/2`) laws taken as they
+/// are, so a Hertz impact's duration is compared too — on the cases it can
+/// model (`cases::chrono_scene`; rolling and spin friction are in its NSC
+/// contact only). References in `tests/tier_c/chrono/`. Chrono 10.0.0 at a
+/// 1 µs step agrees to ≤ 1.7e-4 relative, the rolling speed aside (6.1e-4:
+/// this crate rolls a resting ball on `r − δ/2`); halving its step moves
+/// no quantity by more than 1.2e-5.
+#[test]
+fn tier_c_contact_matches_chrono_macroscopically() {
+    let mut failures = Vec::new();
+    for case in cases::contact_cases() {
+        let Some(tolerance) = case.chrono else {
+            continue;
         };
-        let id_of = |name: &String| -> u64 { name[1..].parse().unwrap() };
-        let theirs = cases::Track {
-            times: reference.times.clone(),
-            bodies: reference
-                .bodies
-                .iter()
-                .map(|(name, s)| (id_of(name), s.iter().map(|s| DVec3::new(s[0], s[1], s[2])).collect()))
-                .collect(),
-            rotations: reference
-                .bodies
-                .iter()
-                .map(|(name, s)| (id_of(name), s.iter().map(|s| DQuat::from_xyzw(s[4], s[5], s[6], s[3])).collect()))
-                .collect(),
-        };
-        for ((what, a), (_, b)) in (case.measure)(&ours).into_iter().zip((case.measure)(&theirs)) {
+        let reference = load(&format!("chrono/{}", case.name));
+        for (what, a, b) in measured(&case, &reference) {
             let relative = (a - b).abs() / b.abs();
             println!(
-                "{}: {what}: ours {a:.6}, MuJoCo {b:.6} ({relative:.2e} relative; {})",
+                "{}: {what}: ours {a:.6}, Chrono {b:.6} ({relative:.2e} relative; {})",
                 case.name, reference.source
             );
-            if relative > case.tolerance {
+            if relative > tolerance {
                 failures.push(format!("{} {what}: {a} vs {b}", case.name));
             }
         }

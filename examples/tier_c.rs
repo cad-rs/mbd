@@ -44,5 +44,14 @@ fn export(dir: &Path) -> Result<(), String> {
         list.push_str(&format!("{name} {end} {hout}\n"));
         println!("wrote {}", path.display());
     }
-    std::fs::write(dir.join("cases.txt"), list).map_err(|e| e.to_string())
+    std::fs::write(dir.join("cases.txt"), list).map_err(|e| e.to_string())?;
+    let mut chrono = String::new();
+    for case in cases::contact_cases().into_iter().filter(|c| c.chrono.is_some()) {
+        let scene = cases::chrono_scene(&case.system).map_err(|e| format!("{}: {e}", case.name))?;
+        let path = dir.join(format!("{}.chrono.json", case.name));
+        std::fs::write(&path, scene).map_err(|e| e.to_string())?;
+        chrono.push_str(&format!("{} {} {}\n", case.name, case.end, case.hout));
+        println!("wrote {}", path.display());
+    }
+    std::fs::write(dir.join("chrono.txt"), chrono).map_err(|e| e.to_string())
 }

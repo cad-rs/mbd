@@ -431,6 +431,13 @@ pub struct ContactCase {
     /// For a Hertzian contact (`exponent ≠ 1`), the penetration at which
     /// MuJoCo's linear spring is made energy-equivalent ([`mjcf`]).
     pub linearize_at: Option<f64>,
+    /// Allowed relative difference against Chrono's SMC contact
+    /// ([`chrono_scene`]); `None` where Chrono cannot model the case.
+    pub chrono: Option<f64>,
+    /// Quantities only an engine with this crate's force law matches (a
+    /// linearized Hertz contact lasts longer): the MuJoCo comparison
+    /// prints them without comparing.
+    pub same_law_only: &'static [&'static str],
 }
 
 /// Body-origin positions and orientations per output time (free bodies,
@@ -581,6 +588,9 @@ fn sphere_impact() -> ContactCase {
         // MuJoCo 4.0.1: observed 3.7e-4 (restitution) and 1.5e-5 (duration).
         tolerance: 2e-3,
         linearize_at: None,
+        // Chrono 10.0.0: observed 3.6e-5 and 2.3e-5.
+        chrono: Some(2e-4),
+        same_law_only: &[],
     }
 }
 
@@ -613,6 +623,9 @@ fn sphere_collision() -> ContactCase {
         // MuJoCo 4.0.1: observed 7.5e-4 and 2.2e-4.
         tolerance: 3e-3,
         linearize_at: None,
+        // Chrono 10.0.0: observed 8.5e-5 and 2.5e-5.
+        chrono: Some(3e-4),
+        same_law_only: &[],
     }
 }
 
@@ -657,6 +670,9 @@ fn rolling_sphere() -> ContactCase {
         // MuJoCo 4.0.1: observed 4.8e-4 and 2.4e-4.
         tolerance: 1.5e-3,
         linearize_at: None,
+        // Chrono 10.0.0: observed 6.1e-4 and 3.9e-4.
+        chrono: Some(1.5e-3),
+        same_law_only: &[],
     }
 }
 
@@ -701,6 +717,9 @@ fn sliding_box() -> ContactCase {
         // MuJoCo 4.0.1: observed 3.3e-4 and 7.9e-4.
         tolerance: 3e-3,
         linearize_at: None,
+        // Chrono 10.0.0: observed 4.6e-5 and 9.2e-5.
+        chrono: Some(3e-4),
+        same_law_only: &[],
     }
 }
 
@@ -753,6 +772,8 @@ fn rolling_resistance() -> ContactCase {
         // MuJoCo 4.0.1: observed 4.7e-4 and 3.8e-4.
         tolerance: 1.5e-3,
         linearize_at: None,
+        chrono: None,
+        same_law_only: &[],
     }
 }
 
@@ -793,6 +814,9 @@ fn sphere_box_edge() -> ContactCase {
         // MuJoCo 4.0.1: observed 2.7e-4 and 2.1e-4.
         tolerance: 1e-3,
         linearize_at: None,
+        // Chrono 10.0.0: observed 1.6e-5 and 2.1e-5.
+        chrono: Some(2e-4),
+        same_law_only: &[],
     }
 }
 
@@ -844,6 +868,8 @@ fn spinning_ball() -> ContactCase {
         // MuJoCo 4.0.1: observed 2.6e-5 and 3.2e-6.
         tolerance: 1.5e-3,
         linearize_at: None,
+        chrono: None,
+        same_law_only: &[],
     }
 }
 
@@ -906,6 +932,9 @@ fn capsule_on_box() -> ContactCase {
         // MuJoCo 4.0.1: observed 1.0e-4 and 4.2e-4.
         tolerance: 2e-3,
         linearize_at: None,
+        // Chrono 10.0.0: observed 8.4e-5 and 1.7e-4.
+        chrono: Some(5e-4),
+        same_law_only: &[],
     }
 }
 
@@ -947,6 +976,9 @@ fn box_on_box() -> ContactCase {
         // MuJoCo 4.0.1: observed 3.3e-4 and 7.9e-4.
         tolerance: 3e-3,
         linearize_at: None,
+        // Chrono 10.0.0: observed 4.8e-5 and 9.6e-5.
+        chrono: Some(3e-4),
+        same_law_only: &[],
     }
 }
 
@@ -955,7 +987,8 @@ fn box_on_box() -> ContactCase {
 /// energy-equivalently at the impact's peak penetration
 /// `((e + 1)·m·v²/(2k))^(1/(e + 1))`: both engines rebound at the arrival
 /// speed and reach the same peak; their contact durations differ by the
-/// shapes of the laws (not compared).
+/// shapes of the laws (compared against Chrono only, whose Hertz law is
+/// this one).
 fn hertz_impact() -> ContactCase {
     let mut sys = System::new("hertz impact");
     floor(&mut sys);
@@ -992,11 +1025,20 @@ fn hertz_impact() -> ContactCase {
             let k = (1..n - 1).min_by(|&a, &b| z[a].total_cmp(&z[b])).unwrap();
             let (zm, z0, zp) = (z[k - 1], z[k], z[k + 1]);
             let deepest = z0 - 0.125 * (zp - zm).powi(2) / (zp - 2.0 * z0 + zm);
-            vec![("restitution", v_out / v_in), ("peak penetration (m)", -deepest)]
+            let (touch, leave) = t.below(2, |p| p.z - RADIUS);
+            vec![
+                ("restitution", v_out / v_in),
+                ("peak penetration (m)", -deepest),
+                ("contact duration (s)", leave - touch),
+            ]
         },
-        // MuJoCo 4.0.1: observed 7.5e-5 and 2.2e-5.
+        // MuJoCo 4.0.1: observed 7.5e-5 and 2.2e-5; the durations differ
+        // by the laws (5.100 against 5.444 ms).
         tolerance: 5e-4,
         linearize_at: Some(peak),
+        // Chrono 10.0.0: observed 2.1e-6, 1.4e-5 and 3.3e-5.
+        chrono: Some(2e-4),
+        same_law_only: &["contact duration (s)"],
     }
 }
 
@@ -1137,6 +1179,101 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
     }
     replace(&mut xml, "</mujoco>", &format!("  <contact>\n{pairs}  </contact>\n</mujoco>"))?;
     Ok(xml)
+}
+
+/// The Chrono scene of a Tier C contact system (`run_chrono.py`): JSON
+/// with the gravity, every free body (mass, principal inertia about its
+/// origin, initial pose and velocities, world frame) and every contact
+/// (its two geometries — on a free body in that body's frame, on the
+/// ground in the world —, the `IMPACT` law and the dynamic friction
+/// coefficient). Chrono's SMC contact takes it as is: the linear law as
+/// its Hooke model, `e = 3/2` as its Hertz model. Refused: bodies whose
+/// centre of mass is off their origin or whose inertia is not diagonal
+/// (no case has one), points, exponents other than 1 and 3/2, and
+/// rolling or spin friction (Chrono has them in its NSC contact only).
+pub fn chrono_scene(sys: &System) -> Result<String, String> {
+    use serde_json::json;
+    let v = |v: DVec3| json!([v.x, v.y, v.z]);
+    let q = |q: DQuat| json!([q.w, q.x, q.y, q.z]);
+    let state = position_ic(sys, 0.0).map_err(|e| e.to_string())?;
+    let mut bodies = Vec::new();
+    for body in sys.bodies.values().filter(|b| !b.grounded) {
+        let i = body.inertia_com;
+        let diagonal = i.x_axis.y == 0.0 && i.x_axis.z == 0.0 && i.y_axis.z == 0.0;
+        if body.com != DVec3::ZERO || !diagonal {
+            return Err(format!("body {}: the Chrono scene takes the mass centre at the origin and principal axes", body.id.0));
+        }
+        let (t, r) = state.body_pose(body.id).unwrap();
+        bodies.push(json!({
+            "name": format!("b{}", body.id.0),
+            "mass": body.mass_kg,
+            "inertia": v(DVec3::new(i.x_axis.x, i.y_axis.y, i.z_axis.z)),
+            "position": v(t),
+            "rotation": q(r),
+            "velocity": v(body.velocity),
+            "angular_velocity": v(body.angular_velocity),
+        }));
+    }
+    let mut contacts = Vec::new();
+    for element in sys.forces.values() {
+        let ForceElement::Contact {
+            id,
+            first,
+            second,
+            impact,
+            friction,
+            ..
+        } = element
+        else {
+            continue;
+        };
+        if impact.exponent != 1.0 && impact.exponent != 1.5 {
+            return Err(format!("contact {}: Chrono's SMC laws are linear (Hooke) and e = 3/2 (Hertz)", id.0));
+        }
+        if friction.is_some_and(|f| f.rolling.is_some() || f.spin.is_some()) {
+            return Err(format!("contact {}: Chrono has rolling and spin friction in its NSC contact only", id.0));
+        }
+        let mut geometries = Vec::new();
+        for g in [first, second] {
+            let marker = &sys.markers[&g.marker()];
+            let body = &sys.bodies[&marker.body];
+            let (at, rotation, owner) = if body.grounded {
+                let (t, r) = state.body_pose(body.id).unwrap();
+                (t + r * marker.translation, r * marker.rotation, serde_json::Value::Null)
+            } else {
+                (marker.translation, marker.rotation, json!(format!("b{}", body.id.0)))
+            };
+            let shape = match g {
+                ContactGeometry::Sphere { radius, .. } => json!({"shape": "sphere", "radius": radius}),
+                ContactGeometry::Capsule {
+                    radius,
+                    half_length,
+                    ..
+                } => json!({"shape": "capsule", "radius": radius, "half_length": half_length}),
+                ContactGeometry::Box { half_extents, .. } => json!({"shape": "box", "half_extents": v(*half_extents)}),
+                ContactGeometry::Plane { .. } => json!({"shape": "plane"}),
+                ContactGeometry::Point { .. } => return Err(format!("contact {}: a point has no Chrono shape", id.0)),
+            };
+            let mut geometry = shape;
+            geometry["body"] = owner;
+            geometry["position"] = v(at);
+            geometry["rotation"] = q(rotation);
+            geometries.push(geometry);
+        }
+        contacts.push(json!({
+            "geometries": geometries,
+            "stiffness": impact.stiffness,
+            "exponent": impact.exponent,
+            "damping": impact.damping,
+            "mu": friction.map(|f| f.mu_dynamic),
+        }));
+    }
+    let scene = json!({
+        "gravity": v(sys.gravity.unwrap_or(DVec3::ZERO)),
+        "bodies": bodies,
+        "contacts": contacts,
+    });
+    Ok(serde_json::to_string_pretty(&scene).unwrap() + "\n")
 }
 
 /// A MuJoCo reference: per body `b{id}`, per output time
