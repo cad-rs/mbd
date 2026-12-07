@@ -54,6 +54,23 @@ HHT_ALPHA = -0.2
 HHT_ITERATIONS = 50
 HHT_TOLERANCE = 1.0e-10
 
+# A joint limit's penalty spring starts a cushion before the limit's end:
+# an end one cushion past the stop puts the spring on the stop. An open
+# end goes far away: on a translation 1e6 m; on a rotation ±π, because
+# the limit's hard ends work on the half-angle's sine, where −1e6 rad
+# wraps round to a lower end near −0.35 rad that kicked a pendulum
+# starting below it.
+LIMIT_CUSHION = 1.0
+FAR = 1.0e6
+
+# A lock joint's limit brings unilateral constraints at its two ends, even
+# as a penalty: a direct solve (HHT's) takes them for equalities and puts
+# the body midway between the ends. A system with limits therefore runs on
+# the NSC default (implicit Euler, first order) with the APGD cone solver:
+# its step and iterations.
+LIMIT_STEP = 1.0e-5
+LIMIT_ITERATIONS = 200
+
 # The fixed ground's mass: Chrono's contact damping takes the pair's
 # effective mass from both bodies' masses, fixed ones included.
 GROUND_MASS = 1.0e30
@@ -92,12 +109,15 @@ def quat(q):
 
 def kind(scene) -> str:
     """The Chrono system a scene runs in: NSC where a contact has rolling or
-    spin friction (only NSC has them), SMC for other contact, and HHT — the
-    index-3 HHT integrator — for a multibody system without contact."""
+    spin friction (only NSC has them), SMC for other contact, LIMITS for a
+    multibody system with joint limits (NSC, implicit Euler, a cone solver)
+    and HHT — the index-3 HHT integrator — for one without either."""
     contacts = scene.get("contacts", [])
     if any(c.get("rolling") or c.get("spin") for c in contacts):
         return "NSC"
-    return "SMC" if contacts else "HHT"
+    if contacts:
+        return "SMC"
+    return "LIMITS" if scene.get("limits") else "HHT"
 
 
 def build(scene):
@@ -105,7 +125,13 @@ def build(scene):
     and its springs (spring data, Chrono element)."""
     contacts = scene.get("contacts", [])
     system_kind = kind(scene)
-    if system_kind == "HHT":
+    if system_kind == "LIMITS":
+        system = chrono.ChSystemNSC()
+        system.SetSolverType(chrono.ChSolver.Type_APGD)
+        solver = system.GetSolver().AsIterative()
+        solver.SetMaxIterations(LIMIT_ITERATIONS)
+        solver.SetTolerance(1.0e-12)
+    elif system_kind == "HHT":
         system = chrono.ChSystemNSC()
         system.SetSolver(chrono.ChSolverSparseQR())
         system.SetTimestepperType(chrono.ChTimestepper.Type_HHT)
@@ -215,6 +241,27 @@ def build(scene):
             system.AddLink(spring)
             springs.append((s, spring))
 
+    for lim in scene.get("limits", []):
+        link = joints[lim["joint"]]
+        limit = link.LimitZ() if lim["slot"] == "translation" else link.LimitRz()
+        # The lock joint measures marker 1 against marker 2, this crate's
+        # coordinate turned round: Chrono's upper stop is minus the lower.
+        lower = None if lim["upper"] is None else -lim["upper"]
+        upper = None if lim["lower"] is None else -lim["lower"]
+        limit.SetActive(True)
+        # Penalty only: the spring-damper, without the hard constraint.
+        limit.SetPenalty(True)
+        far = FAR if lim["slot"] == "translation" else math.pi
+        limit.SetMin(-far if lower is None else lower - LIMIT_CUSHION)
+        limit.SetMax(far if upper is None else upper + LIMIT_CUSHION)
+        limit.SetMinCushion(0.0 if lower is None else LIMIT_CUSHION)
+        limit.SetMaxCushion(0.0 if upper is None else LIMIT_CUSHION)
+        limit.SetSpringCoefficientMin(0.0 if lower is None else lim["stiffness"])
+        limit.SetDampingCoefficientMin(0.0 if lower is None else lim["damping"])
+        limit.SetSpringCoefficientMax(0.0 if upper is None else lim["stiffness"])
+        limit.SetDampingCoefficientMax(0.0 if upper is None else lim["damping"])
+        springs.append((dict(lim, kind="limit"), link))
+
     for c in contacts:
         masses = [bodies[g["body"]][1]["mass"] if g["body"] else math.inf for g in c["geometries"]]
         effective = 1.0 / sum(1.0 / m for m in masses)
@@ -284,13 +331,18 @@ def build(scene):
 
 def spring_energy(data, element) -> float:
     """A spring's stored energy, ½·k·x²: x the joint coordinate (the lock
-    joint's relative frame) or the stretch of a point-to-point spring."""
-    if data["kind"] == "joint":
+    joint's relative frame), a limit's overshoot past its stop, or the
+    stretch of a point-to-point spring."""
+    if data["kind"] in ("joint", "limit"):
         rel = element.GetRelCoordsys()
         if data["slot"] == "translation":
             x = rel.pos.z
         else:
             x = 2.0 * math.atan2(rel.rot.e3, rel.rot.e0)
+        if data["kind"] == "limit":
+            # This crate's coordinate, and its overshoot past a stop.
+            q, lower, upper = -x, data["lower"], data["upper"]
+            x = q - upper if upper is not None and q > upper else q - lower if lower is not None and q < lower else 0.0
     else:
         x = element.GetLength() - data["free_length"]
     return 0.5 * data["stiffness"] * x * x
@@ -299,7 +351,7 @@ def spring_energy(data, element) -> float:
 def run(scene, end: float, hout: float) -> dict:
     system, bodies, springs = build(scene)
     system_kind = kind(scene)
-    step = {"SMC": STEP, "NSC": NSC_STEP, "HHT": HHT_STEP}[system_kind]
+    step = {"SMC": STEP, "NSC": NSC_STEP, "HHT": HHT_STEP, "LIMITS": LIMIT_STEP}[system_kind]
     steps = round(hout / step)
     count = round(end / hout)
     names = sorted(bodies)

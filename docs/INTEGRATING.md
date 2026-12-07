@@ -293,6 +293,12 @@ which is how the commercial tools' joint limits behave in a dynamic run.
   locates nothing.
 - Exports: MuJoCo's joint `range` is a solver constraint, so a system
   with joint limits is `mjcf_unsupported`.
+- Cross-check (`tests/tier_c/README.md`): a slider and an arm bouncing off
+  damped stops agree with MuJoCo's joint range and with Chrono's lock-joint
+  limit to ≤ 3.2e-4 (restitution, time on the stop). A pendulum stopped
+  under gravity agrees with Chrono to ≤ 3.7e-5. MuJoCo's limit cancels
+  gravity along the coordinate while on the stop, so that case is not
+  compared with it.
 
 ## 6. Redundancy
 

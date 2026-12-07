@@ -140,6 +140,38 @@ fn deviation(case: &cases::Case, reference: &Reference) -> Deviation {
     d
 }
 
+/// A joint spring's MuJoCo `springref` is in MuJoCo's coordinate, which
+/// is zero at the exported pose: the free value less this crate's
+/// coordinate there, turned round when the child holds marker 1.
+#[test]
+fn mjcf_joint_spring_reference_is_mujocos_coordinate() {
+    let springref = |sys: &System| -> f64 {
+        let xml = write_mjcf(sys).unwrap();
+        let line = xml.lines().find(|l| l.contains("<joint name=\"j1\"")).unwrap();
+        let at = line.find("springref=\"").unwrap() + "springref=\"".len();
+        line[at..].split('"').next().unwrap().parse().unwrap()
+    };
+    // The double pendulum's upper hinge is authored at 0.9 rad.
+    let mut sys = cases::all().remove(0).system;
+    sys.add_force(ForceElement::JointSpringDamper {
+        id: ForceId(20),
+        name: "hinge spring".into(),
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+        stiffness: 5.0,
+        damping: 0.0,
+        free_value: 0.2,
+        preload: 0.0,
+    })
+    .unwrap();
+    assert!((springref(&sys) - (0.2 - 0.9)).abs() < 1e-12, "{}", springref(&sys));
+    // The markers the other way round: this crate's coordinate is −0.9,
+    // and MuJoCo's runs against it.
+    let j = sys.joints.get_mut(&JointId(1)).unwrap();
+    std::mem::swap(&mut j.marker1, &mut j.marker2);
+    assert!((springref(&sys) + (0.2 + 0.9)).abs() < 1e-12, "{}", springref(&sys));
+}
+
 /// What the MJCF export cannot represent is refused as data.
 #[test]
 fn mjcf_refuses_what_it_cannot_express() {
@@ -224,8 +256,10 @@ fn measured(case: &cases::ContactCase, reference: &Reference) -> Vec<(&'static s
 /// so the comparison is macroscopic — restitution, contact duration, the
 /// velocities after an impact, the sliding-to-rolling transition, a slide
 /// distance — each to its case's tolerance, measured the same way on both
-/// engines' tracks. A quantity only the same force law matches (a
-/// linearized Hertz contact's duration) is printed, not compared.
+/// engines' tracks. The joint stops are compared the same way (MuJoCo's
+/// joint range). A quantity only the same force law matches (a linearized
+/// Hertz contact's duration, a stop's bounce under gravity, which MuJoCo's
+/// limit cancels on the stop) is printed, not compared.
 #[test]
 fn tier_c_contact_matches_mujoco_macroscopically() {
     let mut failures = Vec::new();
@@ -282,14 +316,15 @@ fn tier_c_contact_matches_chrono_macroscopically() {
     assert!(failures.is_empty(), "{failures:?}");
 }
 
-/// The contact cases reach MuJoCo through the M5-3 mapping, and the
-/// exporter itself still refuses a contact (the models differ).
+/// The contact cases reach MuJoCo through the M5-3 mapping (the joint
+/// limit cases as joint ranges), and the exporter itself still refuses a
+/// contact or a joint limit (the models differ).
 #[test]
 fn contact_cases_map_onto_mujoco() {
     for case in cases::contact_cases() {
         let xml = cases::mjcf(&case.system, case.linearize_at)
             .unwrap_or_else(|e| panic!("{}: {e}", case.name));
-        assert!(xml.contains("<pair "), "{}", case.name);
+        assert!(xml.contains("<pair ") || xml.contains("solreflimit="), "{}", case.name);
         assert_eq!(
             write_mjcf(&case.system).unwrap_err().code,
             codes::MJCF_UNSUPPORTED

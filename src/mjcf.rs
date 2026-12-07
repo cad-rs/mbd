@@ -16,7 +16,9 @@
 //!   only on free (freejoint) bodies, exported as the `qvel` of a keyframe;
 //! - **forces**: gravity; `SpringDamper` (zero preload) as a spatial tendon;
 //!   `JointSpringDamper` (zero preload) on a tree joint as the MuJoCo
-//!   joint's `stiffness` / `damping` / `springref`;
+//!   joint's `stiffness` / `damping` / `springref` (`springref` in MuJoCo's
+//!   coordinate: zero at the exported pose, against this crate's when the
+//!   child holds marker 1);
 //! - no drivers, couplers or other force elements. Contacts are disabled
 //!   and the energy computation enabled; RK4 at a 0.1 ms step (the Tier C
 //!   references are pinned to it).
@@ -171,6 +173,23 @@ fn build_tree(sys: &System) -> Result<Tree, MbdError> {
     })
 }
 
+/// A joint coordinate at the exported pose (this crate's convention): the
+/// rotation the state tracks, or the axial offset `(p₂ − p₁)·z₁`.
+fn exported_coordinate(sys: &System, state: &KinematicState, j: &Joint, slot: DriverSlot) -> f64 {
+    match slot {
+        DriverSlot::Rotation => state.joint_angle(j.id).unwrap_or_default(),
+        DriverSlot::Translation => {
+            let world = |m| {
+                let marker = &sys.markers[&m];
+                let (t, r) = state.body_pose(marker.body).expect("own body");
+                (t + r * marker.translation, r * marker.rotation)
+            };
+            let ((p1, r1), (p2, _)) = (world(j.marker1), world(j.marker2));
+            (p2 - p1).dot(r1 * DVec3::Z)
+        }
+    }
+}
+
 /// The depth-first body writer.
 struct Emitter<'a> {
     sys: &'a System,
@@ -178,7 +197,8 @@ struct Emitter<'a> {
     state: &'a KinematicState,
     /// Tendon sites per body (body-frame positions).
     sites: &'a BTreeMap<BodyId, Vec<(String, DVec3)>>,
-    /// Joint springs by tree joint: stiffness, damping, reference.
+    /// Joint springs by tree joint: stiffness, damping, free value (this
+    /// crate's coordinate).
     joint_spring: &'a BTreeMap<(JointId, DriverSlot), (f64, f64, f64)>,
     /// Constant Coulomb friction per tree joint coordinate (`frictionloss`).
     friction_loss: &'a BTreeMap<(JointId, DriverSlot), f64>,
@@ -254,11 +274,19 @@ impl Emitter<'_> {
         };
         let pos = v(m.translation);
         let axis = v(m.rotation * DVec3::Z);
+        // MuJoCo measures the coordinate from the exported pose, about or
+        // along the child's marker: this crate's coordinate less its value
+        // there, turned round when the child holds marker 1.
+        let sign = if self.sys.markers[&j.marker2].body == body { 1.0 } else { -1.0 };
+        let (sys, state) = (self.sys, self.state);
         let mut line = |kind: &str, slot: DriverSlot, suffix: &str| {
             let spring = self
                 .joint_spring
                 .get(&(jid, slot))
-                .map(|(k, c, r0)| format!(" stiffness=\"{k}\" damping=\"{c}\" springref=\"{r0}\""))
+                .map(|(k, c, free)| {
+                    let r0 = sign * (free - exported_coordinate(sys, state, j, slot));
+                    format!(" stiffness=\"{k}\" damping=\"{c}\" springref=\"{r0}\"")
+                })
                 .unwrap_or_default();
             let friction = self
                 .friction_loss

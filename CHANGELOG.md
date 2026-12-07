@@ -12,6 +12,36 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Tier C: joint limits against MuJoCo and Chrono
+
+- Three stop cases join the macroscopic Tier C comparison: `slider_stop`,
+  `hinge_stop` (no gravity, ζ = 0.1) and `pendulum_stop` (a pendulum
+  stopped under gravity).
+  - MuJoCo maps the stop as the joint's `range` with `solreflimit =
+    (−k/I, −c/I)`, shifted to MuJoCo's coordinate. A jointed body's
+    initial velocity goes into the keyframe as its joint's rate.
+  - Chrono maps it as its lock-joint limit used as a penalty, whose
+    cushion puts the spring on the stop.
+- Results: the slider and the arm agree with MuJoCo to ≤ 3.2e-4 and with
+  Chrono to ≤ 6.9e-5. Both restitutions are the closed form, 0.7441. The
+  pendulum agrees with Chrono to ≤ 3.7e-5. MuJoCo's limit cancels gravity
+  along the coordinate while on the stop, so the pendulum is printed for
+  MuJoCo (about 4 % longer on the stop), not compared.
+- Chrono details, recorded in the Tier C README:
+  - A limit brings unilateral constraints even as a penalty. HHT's direct
+    solve treats them as equalities, so systems with limits run on NSC
+    with the APGD solver.
+  - A rotation's open end must be ±π. The hard ends work on the
+    half-angle's sine, where −1e6 rad wrapped round and kicked a pendulum.
+- **Fix, `write_mjcf`**: a joint spring's `springref` is now in MuJoCo's
+  coordinate, which is zero at the exported pose and runs against this
+  crate's when the child holds marker 1. It used to be the free value
+  as is, which was only right for a spring relaxed where its joint
+  starts, as every exported case so far was. A regression test pins both
+  signs.
+- The MuJoCo references reproduce byte for byte on a rebuilt MuJoCo 4.0.1
+  environment, and the Chrono ones are unchanged.
+
 ### Joint limits (end stops)
 
 - `ForceElement::JointLimit` puts end stops on a joint coordinate. It is

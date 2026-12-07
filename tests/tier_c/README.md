@@ -34,8 +34,8 @@ micromamba create -r <root> -p <env> -c projectchrono -c conda-forge pychrono=10
 ```
 
 The export writes the Chrono scenes (`<case>.chrono.json`, listed in
-`chrono.txt`) next to the MJCF files; the fifteen cases take about two
-minutes.
+`chrono.txt`) next to the MJCF files; the eighteen cases take about
+three minutes.
 
 ## What is compared
 
@@ -283,6 +283,62 @@ The slip fades as the sliding friction grows: 9.7e-4 m/s at μ = 10 and
 1.9e-4 at μ = 100. The difference also moves with the step, by 1e-4
 between 20 µs and 2 µs. Spin friction does not couple: `spinning_ball`
 agrees to 1.5e-5 at every step.
+
+## Joint limits
+
+Three cases put a linear stop (`JointLimit`, Adams `BISTOP`) on a joint.
+They are measured like the contact cases and run against both engines.
+`slider_stop` is a slider hitting a stop at 1 m/s, and `hinge_stop` an arm
+turning at 5 rad/s onto a stop, both without gravity and damped to
+ζ = 0.1. The arm's centre of mass is 0.3 m out and it starts at 0.4 rad,
+which checks the rotation's mapping: the coordinate's zero, its sign and
+the inertia about the hinge. `pendulum_stop` is a pendulum released from
+horizontal that swings onto a stop under gravity.
+
+**MuJoCo** (`cases::mjcf`): the stop becomes the joint's `range`, with the
+direct `solreflimit = (−k/I, −c/I)` (`I` the inertia along the
+coordinate) at impedance 0.9999.
+- MuJoCo's joint coordinate is zero at the exported pose, so the stops
+  are shifted by this crate's value there. They are also turned round
+  when the child body holds marker 1.
+- The exporter carries initial velocities on free bodies only, so a
+  jointed body's goes into the keyframe as its joint's rate.
+- MuJoCo's limit sets the coordinate's acceleration to `−(k·d + c·ḋ)/I`
+  on the stop, so it cancels every other load along the coordinate there.
+  Under gravity the pendulum stays on the stop about 4 % longer, so that case
+  is printed for MuJoCo, not compared.
+
+The same pass fixed the plain export: a joint spring's `springref` was
+written in this crate's coordinate, not MuJoCo's. It did not show because
+every exported spring so far was relaxed at zero, which is also where the
+joint starts.
+
+**Chrono** (`run_chrono.py`): the lock joint's own limit (`LimitZ`,
+`LimitRz`) as a penalty only.
+- Its spring starts a cushion before the limit's end, so an end one
+  cushion past the stop puts the spring on the stop. Its law is then this
+  crate's, force held at zero included.
+- The lock joint measures marker 1 against marker 2, so the ends are
+  negated and swapped.
+- Even as a penalty, the limit brings unilateral constraints at its two
+  ends. HHT's direct solve takes them as equalities and put the slider
+  midway between the ends on the first step, so a system with limits runs
+  on Chrono's NSC default (implicit Euler, 10 µs) with the APGD cone
+  solver.
+- Those hard ends work on the half-angle's sine, so an open end of
+  −1e6 rad wrapped round to a lower end near −0.35 rad. That kicked the
+  pendulum, which starts below it, with −1.7e4 N·m on the first step. A
+  rotation's open end is therefore ±π.
+
+| case | quantities | MuJoCo 4.0.1 | Chrono 10.0.0 | tolerances |
+|---|---|---|---|---|
+| `slider_stop` | restitution; time on the stop | 3.2e-4; 4.5e-6 | 6.9e-5; 5.4e-5 | 1e-3 / 3e-4 |
+| `hinge_stop` | restitution; time on the stop | 1.0e-4; 7.3e-7 | 2.6e-5; 1.6e-5 | 5e-4 / 2e-4 |
+| `pendulum_stop` | deepest past the stop; time on it; apex after the bounce | 4.6e-2; 3.8e-2; 6.7e-3 (printed) | 3.7e-5; 2.4e-5; 1.5e-5 | – / 2e-4 |
+
+Both restitutions are 0.7441, the force-held-at-zero closed form that the
+Tier A benchmark checks (`tests/limit_benchmarks.rs`). Halving Chrono's
+step moves its figures by ≤ 1.5e-4.
 
 The runner imports `pychrono.core` alone. The package's `__init__`
 imports every module it ships, and one of them stops on a modal "Failed

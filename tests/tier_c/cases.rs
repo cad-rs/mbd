@@ -501,6 +501,9 @@ pub fn contact_cases() -> Vec<ContactCase> {
         capsule_on_box(),
         box_on_box(),
         hertz_impact(),
+        slider_stop(),
+        hinge_stop(),
+        pendulum_stop(),
     ]
 }
 
@@ -1058,6 +1061,186 @@ fn hertz_impact() -> ContactCase {
     }
 }
 
+// ── Joint limits ────────────────────────────────────────────────────────
+
+/// The slider's stop (m) and the two hinge stops (rad).
+const SLIDER_STOP: f64 = 0.02;
+const HINGE_STOP: f64 = -0.6;
+const PENDULUM_STOP: f64 = -0.5;
+
+/// A linear joint limit (`e = 1`) on joint 1, damped to ζ = 0.1 on
+/// `inertia`, the coordinate's inertia.
+fn linear_stop(sys: &mut System, slot: DriverSlot, lower: Option<f64>, upper: Option<f64>, k: f64, inertia: f64) {
+    sys.add_force(ForceElement::JointLimit {
+        id: ForceId(10),
+        name: "stop".into(),
+        joint: JointId(1),
+        slot,
+        lower,
+        upper,
+        impact: Impact {
+            stiffness: k,
+            exponent: 1.0,
+            damping: 0.2 * (k * inertia).sqrt(),
+            damping_depth: DAMPING_DEPTH,
+        },
+    })
+    .unwrap();
+}
+
+/// The angle of `body`, turned about world Z from the identity.
+fn yaw(t: &Track, body: u64) -> Vec<f64> {
+    t.rotations[&body].iter().map(|q| 2.0 * q.z.atan2(q.w)).collect()
+}
+
+/// When `f` first goes negative and when it last is, each linear between
+/// the samples around the crossing.
+fn negative_span(times: &[f64], f: &[f64]) -> (f64, f64) {
+    let first = f.iter().position(|x| *x < 0.0).expect("it goes below");
+    let last = f.iter().rposition(|x| *x < 0.0).expect("it goes below");
+    let cross = |i: usize, j: usize| times[i] + (times[j] - times[i]) * f[i] / (f[i] - f[j]);
+    (cross(first - 1, first), cross(last, last + 1))
+}
+
+/// The extreme of sampled `f` over `range`, refined by the parabola through
+/// the extreme sample and its neighbours (`sign` 1 for a maximum, −1 for a
+/// minimum).
+fn extreme(f: &[f64], range: std::ops::Range<usize>, sign: f64) -> f64 {
+    let k = range.max_by(|&a, &b| (sign * f[a]).total_cmp(&(sign * f[b]))).unwrap();
+    let (fm, f0, fp) = (f[k - 1], f[k], f[k + 1]);
+    f0 - 0.125 * (fp - fm).powi(2) / (fp - 2.0 * f0 + fm)
+}
+
+/// A slider on a prismatic joint along X meets its end stop at 1 m/s, no
+/// gravity: the restitution and the time on a linear stop damped to
+/// ζ = 0.1 (Adams `BISTOP`; MuJoCo's joint range, Chrono's lock-joint
+/// limit).
+fn slider_stop() -> ContactCase {
+    let mut sys = System::new("slider stop");
+    ground(&mut sys);
+    let along_x = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    link(&mut sys, 2, 1.0, DVec3::ZERO, DVec3::splat(0.01), DVec3::ZERO, DQuat::IDENTITY);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(1.0, 0.0, 0.0);
+    marker(&mut sys, 1, 1, DVec3::ZERO, along_x);
+    marker(&mut sys, 2, 2, DVec3::ZERO, along_x);
+    joint(&mut sys, 1, JointKind::Prismatic, 1, 2);
+    linear_stop(&mut sys, DriverSlot::Translation, None, Some(SLIDER_STOP), 1.0e4, 1.0);
+    ContactCase {
+        name: "slider_stop",
+        system: sys,
+        end: 0.1,
+        hout: 1.0e-4,
+        measure: |t| {
+            let n = t.times.len();
+            let v_in = t.rate(2, 0, 50).x;
+            let v_out = t.rate(2, n - 51, n - 1).x;
+            let gap: Vec<f64> = t.bodies[&2].iter().map(|p| SLIDER_STOP - p.x).collect();
+            let (touch, leave) = negative_span(&t.times, &gap);
+            vec![("restitution", -v_out / v_in), ("time on the stop (s)", leave - touch)]
+        },
+        // MuJoCo 4.0.1: observed 3.2e-4 and 4.5e-6.
+        tolerance: 1e-3,
+        linearize_at: None,
+        // Chrono 10.0.0 (NSC, its lock-joint limit): observed 6.9e-5 and 5.4e-5.
+        chrono: Some(3e-4),
+        same_law_only: &[],
+    }
+}
+
+/// An arm on a hinge about world Z, its centre of mass 0.3 m out and
+/// authored at 0.4 rad, turns at −5 rad/s onto a stop at −0.6 rad, no
+/// gravity: the restitution and the time on the stop (ζ = 0.1 on the
+/// arm's inertia about the hinge). Checks the rotation's mapping — the
+/// coordinate's zero, its sign, the inertia about the hinge.
+fn hinge_stop() -> ContactCase {
+    let mut sys = System::new("hinge stop");
+    ground(&mut sys);
+    let (m, d) = (1.0, 0.3);
+    let inertia = DVec3::new(0.001, 0.01, 0.01);
+    link(&mut sys, 2, m, DVec3::new(d, 0.0, 0.0), inertia, DVec3::ZERO, DQuat::from_rotation_z(0.4));
+    sys.bodies.get_mut(&BodyId(2)).unwrap().angular_velocity = DVec3::new(0.0, 0.0, -5.0);
+    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+    linear_stop(&mut sys, DriverSlot::Rotation, Some(HINGE_STOP), None, 100.0, inertia.z + m * d * d);
+    ContactCase {
+        name: "hinge_stop",
+        system: sys,
+        end: 0.45,
+        hout: 1.0e-4,
+        measure: |t| {
+            let n = t.times.len();
+            let rate = |a: usize, b: usize| t.turn(2, a, b).z / (t.times[b] - t.times[a]);
+            let angle = yaw(t, 2);
+            let past: Vec<f64> = angle.iter().map(|a| a - HINGE_STOP).collect();
+            let (touch, leave) = negative_span(&t.times, &past);
+            vec![
+                ("restitution", -rate(n - 51, n - 1) / rate(0, 50)),
+                ("time on the stop (s)", leave - touch),
+            ]
+        },
+        // MuJoCo 4.0.1: observed 1.0e-4 and 7.3e-7.
+        tolerance: 5e-4,
+        linearize_at: None,
+        // Chrono 10.0.0 (NSC, its lock-joint limit): observed 2.6e-5 and 1.6e-5.
+        chrono: Some(2e-4),
+        same_law_only: &[],
+    }
+}
+
+/// A pendulum released from horizontal under gravity swings onto a stop
+/// at −0.5 rad (ζ = 0.1): how deep it goes past the stop, how long it
+/// stays on it, and the apex it swings back up to. Gravity acts through
+/// the stop, which MuJoCo's limit, an acceleration-level constraint,
+/// cancels along the coordinate: compared against Chrono's penalty limit,
+/// printed for MuJoCo.
+fn pendulum_stop() -> ContactCase {
+    let mut sys = System::new("pendulum stop");
+    gravity(&mut sys, -DVec3::Y);
+    ground(&mut sys);
+    let (m, l) = (1.0, 0.3);
+    let inertia = DVec3::new(0.01, 0.001, 0.01);
+    link(
+        &mut sys,
+        2,
+        m,
+        DVec3::new(0.0, -l, 0.0),
+        inertia,
+        DVec3::ZERO,
+        DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2),
+    );
+    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+    linear_stop(&mut sys, DriverSlot::Rotation, Some(PENDULUM_STOP), None, 200.0, inertia.z + m * l * l);
+    ContactCase {
+        name: "pendulum_stop",
+        system: sys,
+        end: 0.8,
+        hout: 1.0e-4,
+        measure: |t| {
+            let angle = yaw(t, 2);
+            let past: Vec<f64> = angle.iter().map(|a| a - PENDULUM_STOP).collect();
+            let (touch, leave) = negative_span(&t.times, &past);
+            let on = t.times.iter().position(|s| *s > touch).unwrap();
+            let off = t.times.iter().position(|s| *s > leave).unwrap();
+            vec![
+                ("deepest past the stop (rad)", PENDULUM_STOP - extreme(&angle, on..off, -1.0)),
+                ("time on the stop (s)", leave - touch),
+                ("apex after the bounce (rad)", extreme(&angle, off..angle.len() - 1, 1.0)),
+            ]
+        },
+        // MuJoCo 4.0.1: 4.6e-2, 3.8e-2 and 6.7e-3, printed only — its limit
+        // cancels gravity along the coordinate while on the stop.
+        tolerance: 1e-3,
+        linearize_at: None,
+        // Chrono 10.0.0 (NSC, its lock-joint limit): observed 3.7e-5,
+        // 2.4e-5 and 1.5e-5.
+        chrono: Some(2e-4),
+        same_law_only: &["deepest past the stop (rad)", "time on the stop (s)", "apex after the bounce (rad)"],
+    }
+}
+
 /// The MJCF of a Tier C system. Without contact elements, exactly
 /// [`write_mjcf`]. With them — which the exporter refuses, the two contact
 /// models being different — the system without its contacts, plus the
@@ -1082,16 +1265,87 @@ fn hertz_impact() -> ContactCase {
 ///   penetration no lower than 1, so it reaches `rᵉ` only for `e ≥ 3`.
 ///   Matched at an impact's peak penetration, both engines store the impact
 ///   energy at the same depth; the contact durations then differ by the
-///   shapes of the two laws (Hertz `e = 3/2`: `2.943·δ/v` against `π·δ/v`).
+///   shapes of the two laws (Hertz `e = 3/2`: `2.943·δ/v` against `π·δ/v`);
+/// - a joint limit (linear) as the joint's `range` with the direct
+///   `solreflimit = (−k/I, −c/I)`, `I` the body's inertia along the
+///   coordinate, at impedance 0.9999. MuJoCo's coordinate is zero at the
+///   exported pose and runs against this crate's when the child holds
+///   marker 1, so the stops are shifted and turned to match; an open end
+///   goes 1000 away. MuJoCo then enforces the coordinate's acceleration
+///   `−(k·d + c·ḋ)/I` on the stop, which cancels any other load along the
+///   coordinate there (gravity, say);
+/// - a jointed body's initial velocity, which the exporter refuses, as
+///   its joint's rate in the keyframe's `qvel`.
+///
+/// The limit and joint-rate mappings take a system with one joint,
+/// between the ground and one free body.
 pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
     let contacts: Vec<&ForceElement> = sys
         .forces
         .values()
         .filter(|f| f.contact_pair().is_some())
         .collect();
+    let is_limit = |f: &ForceElement| matches!(f, ForceElement::JointLimit { .. });
     let mut bare = sys.clone();
-    bare.forces.retain(|_, f| f.contact_pair().is_none());
+    bare.forces.retain(|_, f| f.contact_pair().is_none() && !is_limit(f));
+    // The export carries initial velocities on free bodies only; a jointed
+    // body's goes in below as its joint's rate.
+    let jointed = |b: BodyId| {
+        sys.joints
+            .values()
+            .any(|j| [j.marker1, j.marker2].iter().any(|m| sys.markers[m].body == b))
+    };
+    let moving = sys.bodies.values().any(|b| {
+        jointed(b.id) && (b.velocity != DVec3::ZERO || b.angular_velocity != DVec3::ZERO)
+    });
+    if moving {
+        for b in bare.bodies.values_mut() {
+            b.velocity = DVec3::ZERO;
+            b.angular_velocity = DVec3::ZERO;
+        }
+    }
     let mut xml = write_mjcf(&bare).map_err(|e| e.to_string())?;
+    if moving {
+        let rate = single_joint(sys)?.rate;
+        let key = format!("  <keyframe>\n    <key name=\"initial\" qvel=\"{rate}\"/>\n  </keyframe>\n</mujoco>");
+        xml = xml.replacen("</mujoco>", &key, 1);
+    }
+    for element in sys.forces.values().filter(|f| is_limit(f)) {
+        let ForceElement::JointLimit {
+            joint,
+            lower,
+            upper,
+            impact,
+            ..
+        } = element
+        else {
+            unreachable!()
+        };
+        if impact.exponent != 1.0 {
+            return Err("MuJoCo's limit is a linear spring-damper".into());
+        }
+        let hinge = single_joint(sys)?;
+        // MuJoCo's coordinate is this crate's less its value at the
+        // exported pose, turned round when the child holds marker 1; an
+        // open end goes far away.
+        let far = 1.0e3;
+        let ends = [
+            lower.map_or(-far * hinge.sign, |l| hinge.sign * (l - hinge.start)),
+            upper.map_or(far * hinge.sign, |u| hinge.sign * (u - hinge.start)),
+        ];
+        let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+        let tag = format!("<joint name=\"j{}\" ", joint.0);
+        if xml.matches(&tag).count() != 1 {
+            return Err(format!("the export has no single joint j{}", joint.0));
+        }
+        let limit = format!(
+            "<joint name=\"j{}\" limited=\"true\" range=\"{lo} {hi}\" solreflimit=\"{} {}\" solimplimit=\"0.9999 0.9999 0.001 0.5 2\" ",
+            joint.0,
+            -impact.stiffness / hinge.inertia,
+            -impact.damping / hinge.inertia,
+        );
+        xml = xml.replacen(&tag, &limit, 1);
+    }
     if contacts.is_empty() {
         return Ok(xml);
     }
@@ -1197,13 +1451,76 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
     Ok(xml)
 }
 
+/// The one joint of a system with one joint, between the ground and a free
+/// body, as MuJoCo sees it; the joint-limit and keyframe mappings of
+/// [`mjcf`] take no more.
+struct Single {
+    /// Turns this crate's coordinate into MuJoCo's: −1 when the child
+    /// holds marker 1.
+    sign: f64,
+    /// This crate's coordinate at the exported pose (MuJoCo's zero).
+    start: f64,
+    /// The body's inertia along the coordinate (about the hinge, or its
+    /// mass on a slide).
+    inertia: f64,
+    /// MuJoCo's initial `qvel`: the child's rate about or along its
+    /// marker's Z.
+    rate: f64,
+}
+
+fn single_joint(sys: &System) -> Result<Single, String> {
+    let mut joints = sys.joints.values();
+    let (Some(j), None) = (joints.next(), joints.next()) else {
+        return Err("the joint-limit and joint-rate mapping takes a system with one joint".into());
+    };
+    let free = |m: MarkerId| !sys.bodies[&sys.markers[&m].body].grounded;
+    let (child, sign) = match (free(j.marker1), free(j.marker2)) {
+        (false, true) => (j.marker2, 1.0),
+        (true, false) => (j.marker1, -1.0),
+        _ => return Err(format!("joint {}: the mapping takes one free body on the ground", j.id.0)),
+    };
+    let state = position_ic(sys, 0.0).map_err(|e| e.to_string())?;
+    let world = |m: MarkerId| {
+        let marker = &sys.markers[&m];
+        let (t, r) = state.body_pose(marker.body).unwrap();
+        (t + r * marker.translation, r * marker.rotation)
+    };
+    let body = &sys.bodies[&sys.markers[&child].body];
+    let (t, r) = state.body_pose(body.id).unwrap();
+    let (p, frame) = world(child);
+    let axis = frame * DVec3::Z;
+    match j.kind {
+        JointKind::Revolute => {
+            let turn = DMat3::from_quat(r);
+            let about_com = turn * body.inertia_com * turn.transpose();
+            let arm = t + r * body.com - p;
+            Ok(Single {
+                sign,
+                start: state.joint_angle(j.id).unwrap_or_default(),
+                inertia: axis.dot(about_com * axis) + body.mass_kg * axis.cross(arm).length_squared(),
+                rate: body.angular_velocity.dot(axis),
+            })
+        }
+        JointKind::Prismatic => {
+            let ((p1, r1), (p2, _)) = (world(j.marker1), world(j.marker2));
+            Ok(Single {
+                sign,
+                start: (p2 - p1).dot(r1 * DVec3::Z),
+                inertia: body.mass_kg,
+                rate: (body.velocity + body.angular_velocity.cross(p - t)).dot(axis),
+            })
+        }
+        other => Err(format!("joint {}: a {other:?} joint is not mapped", j.id.0)),
+    }
+}
+
 /// The Chrono scene of a Tier C system (`run_chrono.py`): JSON with the
 /// gravity; every free body (mass, centre of mass and principal inertia
 /// about it in the body frame, the body origin's initial pose and
 /// velocities, world frame); the joints (revolute, prismatic, spherical:
 /// both markers' world frames at the start); the springs (a joint's
 /// spring-damper on its coordinate, a spring-damper between two points);
-/// and the contacts (their two geometries — on a free body in that body's
+/// the joint limits (linear stops on a joint coordinate); and the contacts (their two geometries — on a free body in that body's
 /// frame, on the ground in the world —, the `IMPACT` law, the dynamic
 /// friction coefficient and the rolling and spin levers). Chrono's SMC
 /// contact takes a contact as is: the linear law as its Hooke model,
@@ -1273,9 +1590,34 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
         }));
     }
     let mut springs = Vec::new();
+    let mut limits = Vec::new();
     let mut contacts = Vec::new();
     for element in sys.forces.values() {
         match element {
+            ForceElement::JointLimit {
+                id,
+                joint,
+                slot,
+                lower,
+                upper,
+                impact,
+                ..
+            } => {
+                if impact.exponent != 1.0 {
+                    return Err(format!("limit {}: Chrono's lock-joint limit is a linear spring-damper", id.0));
+                }
+                limits.push(json!({
+                    "joint": joint.0,
+                    "slot": match slot {
+                        DriverSlot::Rotation => "rotation",
+                        DriverSlot::Translation => "translation",
+                    },
+                    "lower": lower,
+                    "upper": upper,
+                    "stiffness": impact.stiffness,
+                    "damping": impact.damping,
+                }));
+            }
             ForceElement::JointSpringDamper {
                 id,
                 joint,
@@ -1387,6 +1729,7 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
         "bodies": bodies,
         "joints": joints,
         "springs": springs,
+        "limits": limits,
         "contacts": contacts,
     });
     Ok(serde_json::to_string_pretty(&scene).unwrap() + "\n")
