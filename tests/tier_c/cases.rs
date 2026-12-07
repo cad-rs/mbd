@@ -1745,3 +1745,71 @@ pub struct Reference {
     pub bodies: std::collections::BTreeMap<String, Vec<Vec<f64>>>,
     pub energy: Vec<Vec<f64>>,
 }
+
+/// A Tier C modal case: a tree system authored at rest at one of its
+/// static equilibria, so its MJCF export starts there. MuJoCo's
+/// linearization about that pose (`run_mujoco_modal.py`) is compared
+/// eigenvalue by eigenvalue with [`modal_analysis`].
+pub struct ModalCase {
+    pub name: &'static str,
+    pub system: System,
+    /// Worst eigenvalue deviation allowed, relative to the spectral radius.
+    pub tolerance: f64,
+}
+
+pub fn modal_cases() -> Vec<ModalCase> {
+    vec![
+        at_rest("modal_double_pendulum", double_pendulum().system, 1e-12),
+        at_rest("modal_cart_pendulum", cart_pendulum().system, 1e-10),
+        at_rest("modal_spatial_chain", sprung(spatial_chain().system), 5e-9),
+    ]
+}
+
+/// `sys` authored at rest at the static equilibrium its authored pose
+/// leads to.
+fn at_rest(name: &'static str, mut sys: System, tolerance: f64) -> ModalCase {
+    let eq = static_equilibrium(&sys, 0.0, None).unwrap_or_else(|e| panic!("{name}: {e}"));
+    for (id, body) in sys.bodies.iter_mut().filter(|(_, b)| !b.grounded) {
+        let (at, rotation) = eq.state.body_pose(*id).expect("own body");
+        body.translation = at;
+        body.rotation = rotation;
+        body.velocity = DVec3::ZERO;
+        body.angular_velocity = DVec3::ZERO;
+    }
+    ModalCase {
+        name,
+        system: sys,
+        tolerance,
+    }
+}
+
+/// The spatial chain with damped torsion springs on its two hinges,
+/// relaxed off the hanging pose: an equilibrium that springs and gravity
+/// share, and damped, coupled modes in 3D. The ball joint's spin about
+/// the vertical stays free.
+fn sprung(mut sys: System) -> System {
+    for (id, joint, k, c, free) in [(11, 2, 1.5, 0.02, 0.3), (12, 3, 0.8, 0.01, -0.5)] {
+        sys.add_force(ForceElement::JointSpringDamper {
+            id: ForceId(id),
+            name: format!("hinge spring {joint}"),
+            joint: JointId(joint),
+            slot: DriverSlot::Rotation,
+            stiffness: k,
+            damping: c,
+            free_value: free,
+            preload: 0.0,
+        })
+        .unwrap();
+    }
+    sys
+}
+
+/// A MuJoCo modal reference: the largest inverse-dynamics force at the
+/// keyframe pose (how well it is an equilibrium of MuJoCo's model) and
+/// every eigenvalue `[re, im]` of the linearized motion.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ModalReference {
+    pub source: String,
+    pub residual: f64,
+    pub eigenvalues: Vec<[f64; 2]>,
+}

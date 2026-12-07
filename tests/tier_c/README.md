@@ -343,3 +343,54 @@ step moves its figures by ≤ 1.5e-4.
 The runner imports `pychrono.core` alone. The package's `__init__`
 imports every module it ships, and one of them stops on a modal "Failed
 loading SDL3 library" dialog.
+
+## Modal analysis
+
+Three tree cases are re-authored at rest at the static equilibrium that
+`static_equilibrium` finds from their authored pose (`cases::modal_cases`).
+`modal_analysis` is then compared, eigenvalue by eigenvalue, with MuJoCo's
+linearization of the same pose. The cases:
+- `modal_double_pendulum`: the double pendulum hanging (undamped).
+- `modal_cart_pendulum`: the cart pendulum. Its cart spring, its tendon
+  spring and gravity share the equilibrium, and both springs damp.
+- `modal_spatial_chain`: the spatial chain with damped torsion springs on
+  its two hinges, relaxed off the hanging pose. It has coupled damped
+  modes in 3D, and the ball joint's spin about the vertical is free.
+
+```sh
+<mujoco env>/python -I tests/tier_c/run_mujoco_modal.py <dir> tests/tier_c/modal
+```
+
+**MuJoCo** (`run_mujoco_modal.py`) takes the keyframe pose and linearizes
+in its own minimal coordinates:
+- The mass matrix is `mj_fullM`.
+- The stiffness and damping are central differences (1e-6) of
+  `mj_inverse`'s `qfrc_inverse` at zero acceleration, the pose moved
+  through `mj_integratePos` (a ball joint's tangent is its body-frame
+  rotation vector).
+- The eigenvalues of `[[0, I], [−M⁻¹K, −M⁻¹C]]` are numpy's (LAPACK).
+
+So the coordinates, the differentiation and the eigen solver are all
+independent of this crate's. The reference also records MuJoCo's
+inverse-dynamics force at the pose, which shows that the equilibrium is
+MuJoCo's too: ≤ 1.6e-13 N or N·m.
+
+The test matches every eigenvalue to its nearest reference eigenvalue.
+The deviation is measured relative to the spectral radius:
+
+| case | spectral radius (1/s) | worst \|Δs\| / radius, MuJoCo 4.0.1 | tolerance |
+|---|---|---|---|
+| `modal_double_pendulum` | 10.03 | 8.4e-14 | 1e-12 |
+| `modal_cart_pendulum` | 12.93 | 2.3e-11 | 1e-10 |
+| `modal_spatial_chain` | 47.81 | 6.3e-10 | 5e-9 |
+
+The spatial chain's figure is MuJoCo's rounding of the free spin, ±3e-8 i
+against this crate's exact zero. Its other eight eigenvalues agree to
+8.4e-12, including the two lightly damped swings at 4.48 and 4.52 rad/s.
+The test prints both figures.
+
+Contacts and joint stops are not in these cases. MuJoCo's soft
+constraints have no load-dependent rest penetration, so their equilibrium
+is not this crate's. Those are checked against closed forms in
+`tests/modal_benchmarks.rs`. PyChrono 10.0.0's conda build ships without
+its `modal` module, so there is no Chrono reference.

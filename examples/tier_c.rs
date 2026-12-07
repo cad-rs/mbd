@@ -8,6 +8,9 @@
 //! <chrono env>/python -I tests/tier_c/run_chrono.py <dir> tests/tier_c/chrono
 //!     Chrono writes tests/tier_c/chrono/<case>.json from the scenes
 //!     <dir>/<case>.chrono.json listed in <dir>/chrono.txt
+//! <mujoco env>/python -I tests/tier_c/run_mujoco_modal.py <dir> tests/tier_c/modal
+//!     MuJoCo's linearization writes tests/tier_c/modal/<case>.json for the
+//!     modal cases <dir>/<case>.xml listed in <dir>/modal.txt
 //! ```
 //!
 //! The JSON references are committed; `cargo test` never needs Python.
@@ -66,5 +69,15 @@ fn export(dir: &Path) -> Result<(), String> {
         chrono.push_str(&format!("{name} {end} {hout}\n"));
         println!("wrote {}", path.display());
     }
-    std::fs::write(dir.join("chrono.txt"), chrono).map_err(|e| e.to_string())
+    std::fs::write(dir.join("chrono.txt"), chrono).map_err(|e| e.to_string())?;
+    let mut modal = String::new();
+    for case in cases::modal_cases() {
+        let xml = cases::mjcf(&case.system, None).map_err(|e| format!("{}: {e}", case.name))?;
+        let path = dir.join(format!("{}.xml", case.name));
+        std::fs::write(&path, xml).map_err(|e| e.to_string())?;
+        modal.push_str(&format!("{}
+", case.name));
+        println!("wrote {}", path.display());
+    }
+    std::fs::write(dir.join("modal.txt"), modal).map_err(|e| e.to_string())
 }

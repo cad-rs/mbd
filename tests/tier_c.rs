@@ -140,6 +140,63 @@ fn deviation(case: &cases::Case, reference: &Reference) -> Deviation {
     d
 }
 
+/// The modes about a static equilibrium against MuJoCo's linearization of
+/// the same pose (`cases::modal_cases`, `run_mujoco_modal.py`). MuJoCo
+/// works in minimal coordinates with its own mass matrix, differences its
+/// inverse dynamics and solves with LAPACK, so the coordinates, the
+/// differentiation and the eigen solver are all independent of this
+/// crate's. Every eigenvalue is matched to the nearest reference one. The
+/// deviation is relative to the spectral radius; a free motion's rounding
+/// (MuJoCo ±3e-8 i, this crate exactly 0) stays within that. Observed
+/// against MuJoCo 4.0.1: see `tests/tier_c/README.md`.
+#[test]
+fn tier_c_modes_match_mujoco() {
+    let mut failures = Vec::new();
+    for case in cases::modal_cases() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/tier_c/modal/{}.json", case.name));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e} — see tests/tier_c/README.md", path.display()));
+        let reference: cases::ModalReference = serde_json::from_str(&text).unwrap();
+        assert!(reference.residual < 1e-9, "{}: not an equilibrium of MuJoCo's model", case.name);
+        let state = position_ic(&case.system, 0.0).unwrap();
+        let modal = modal_analysis(&case.system, 0.0, &state).unwrap();
+        // The full spectrum: a reported pair is both conjugates.
+        let mut ours: Vec<(f64, f64)> = Vec::new();
+        for m in &modal.modes {
+            ours.push((m.real, m.imag));
+            if m.imag > 0.0 {
+                ours.push((m.real, -m.imag));
+            }
+        }
+        assert_eq!(ours.len(), reference.eigenvalues.len(), "{}", case.name);
+        let radius = reference.eigenvalues.iter().fold(0.0_f64, |r, s| r.max(s[0].hypot(s[1])));
+        let mut worst: f64 = 0.0;
+        // The same among the eigenvalues that are not a free motion's.
+        let mut worst_moving: f64 = 0.0;
+        for s in &reference.eigenvalues {
+            let (k, gap) = ours
+                .iter()
+                .enumerate()
+                .map(|(k, o)| (k, (o.0 - s[0]).hypot(o.1 - s[1])))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            ours.swap_remove(k);
+            worst = worst.max(gap / radius);
+            if s[0].hypot(s[1]) > 1e-6 * radius {
+                worst_moving = worst_moving.max(gap / radius);
+            }
+        }
+        println!(
+            "{}: worst |Δs| {worst:.2e} of the spectral radius {radius:.3}, {worst_moving:.2e} without free motions ({})",
+            case.name, reference.source
+        );
+        if worst >= case.tolerance {
+            failures.push(format!("{}: {worst:.2e}", case.name));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
 /// A joint spring's MuJoCo `springref` is in MuJoCo's coordinate, which
 /// is zero at the exported pose: the free value less this crate's
 /// coordinate there, turned round when the child holds marker 1.

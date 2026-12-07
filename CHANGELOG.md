@@ -45,6 +45,18 @@
   - A pendulum resting on a joint stop.
   - An inverted pendulum's growing mode.
   - The gates and the study.
+- Tier C (`tests/tier_c/README.md`, Modal analysis):
+  - Three tree cases are re-authored at their static equilibrium: the
+    double pendulum, the damped cart pendulum, and the spatial chain with
+    damped hinge springs.
+  - They are compared eigenvalue by eigenvalue with MuJoCo 4.0.1's
+    linearization of the same pose. MuJoCo uses its own minimal
+    coordinates and mass matrix, central differences of `mj_inverse`,
+    and numpy's eigvals (`run_mujoco_modal.py`).
+  - Agreement is ≤ 2.3e-11 of the spectral radius, and 6.3e-10 for the
+    chain's free spin, which MuJoCo rounds to ±3e-8 i. MuJoCo's
+    inverse-dynamics force at the poses is ≤ 1.6e-13.
+  - PyChrono's conda build has no `modal` module.
 - Systems that run no modal analysis are unchanged.
 
 ### Sensors: stop a run when a measure crosses a value
