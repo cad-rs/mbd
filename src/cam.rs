@@ -33,7 +33,7 @@
 use std::f64::consts::TAU;
 
 use glam::DVec2;
-use rcad_gcs::{EntityId, EntityKind, Sketch};
+use gcs::{EntityId, EntityKind, Sketch};
 use serde::{Deserialize, Serialize};
 
 /// The endpoints of consecutive segments must meet to this fraction of the

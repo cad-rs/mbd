@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 use glam::{DQuat, DVec3};
-use rcad_gcs::numerics::{newton_solve, SolveResult as GcsSolveResult};
+use gcs::numerics::{newton_solve, SolveResult as GcsSolveResult};
 
 use crate::body::{BodyId, MarkerId};
 use crate::error::{codes, MbdError};
@@ -953,7 +953,7 @@ fn solve_position(sys: &System, time: f64, mut state: KinematicState) -> Result<
         // The dense fallback starts again from the seed.
         let fixed = problem.fixed_mask();
         let n_eq = problem.n_bodies() + problem.rows.len();
-        let GcsSolveResult { converged, residual, iterations } =
+        let GcsSolveResult { converged, residual, iterations, .. } =
             newton_solve(&mut state.params, &fixed, n_eq, |p, out| problem.eval(p, out));
         if !converged {
             let diagnosis = problem.diagnose(&state.params);

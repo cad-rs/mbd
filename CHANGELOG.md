@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### The constraint solver dependency is `gcs` 0.2.0
+
+- The dependency is the geometric constraint solver under its own name:
+  `gcs = { git = "https://github.com/cad-rs/gcs", tag = "v0.2.0" }`, with
+  its `serde` feature. No name in this crate's manifest or sources says
+  anything else now.
+- `multibody::gcs` re-exports it. Its sketch now also has ellipses,
+  ellipse arcs, splines and offset curves. A cam profile still takes
+  lines, arcs or one circle; any other kind is `bad_force_element`, as
+  before.
+- The position solve's dense fallback is gcs 0.2.0's Newton. Every test
+  and reference agrees as before.
+
 ### Static equilibrium settles where Newton stalls
 
 - `static_equilibrium` used to fail where Newton stalls. It now settles
