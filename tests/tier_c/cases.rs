@@ -22,6 +22,12 @@ pub struct Case {
     /// whose only difference is integration error; a case whose two engines
     /// model the same physics differently says so where it is set.
     pub energy_limit: f64,
+    /// Whether the case also runs against Chrono (`run_chrono.py`), to the
+    /// same limits: Chrono and MuJoCo agree with each other more closely
+    /// than either with this crate, so the limits bound this crate's
+    /// integration error (`tests/tier_c/README.md`). `false` where the
+    /// Chrono scene cannot carry the case ([`chrono_scene`]).
+    pub chrono: bool,
 }
 
 /// Energy agreement (J) when both engines evaluate the same potentials.
@@ -143,6 +149,7 @@ fn double_pendulum() -> Case {
         hout: 0.01,
         limits: (1e-6, 5e-6),
         energy_limit: ENERGY_LIMIT,
+        chrono: true,
     }
 }
 
@@ -218,6 +225,7 @@ fn spatial_chain() -> Case {
         hout: 0.01,
         limits: (1e-5, 5e-4),
         energy_limit: ENERGY_LIMIT,
+        chrono: true,
     }
 }
 
@@ -245,6 +253,7 @@ fn tumbler() -> Case {
         hout: 0.01,
         limits: (1e-5, 1e-5),
         energy_limit: ENERGY_LIMIT,
+        chrono: true,
     }
 }
 
@@ -311,6 +320,7 @@ fn cart_pendulum() -> Case {
         hout: 0.01,
         limits: (1e-5, 1e-5),
         energy_limit: ENERGY_LIMIT,
+        chrono: true,
     }
 }
 
@@ -357,6 +367,7 @@ fn four_bar() -> Case {
         hout: 0.01,
         limits: (2e-6, 2e-5),
         energy_limit: ENERGY_LIMIT,
+        chrono: true,
     }
 }
 
@@ -409,6 +420,8 @@ fn rubbing_pendulum() -> Case {
         // 5.4e-4 J of the 0.3 J the friction takes out over the second.
         limits: (1e-6, 1e-2),
         energy_limit: 2e-3,
+        // Chrono has no joint friction to compare.
+        chrono: false,
     }
 }
 
@@ -1184,33 +1197,59 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
     Ok(xml)
 }
 
-/// The Chrono scene of a Tier C contact system (`run_chrono.py`): JSON
-/// with the gravity, every free body (mass, principal inertia about its
-/// origin, initial pose and velocities, world frame) and every contact
-/// (its two geometries — on a free body in that body's frame, on the
-/// ground in the world —, the `IMPACT` law, the dynamic friction
-/// coefficient and the rolling and spin levers). Chrono's SMC contact
-/// takes it as is: the linear law as its Hooke model, `e = 3/2` as its
-/// Hertz model; a scene with rolling or spin friction runs in Chrono's NSC
-/// contact, which alone has them (the runner says how). Refused: bodies
-/// whose centre of mass is off their origin or whose inertia is not
-/// diagonal (no case has one), points, and exponents other than 1 and 3/2.
+/// The Chrono scene of a Tier C system (`run_chrono.py`): JSON with the
+/// gravity; every free body (mass, centre of mass and principal inertia
+/// about it in the body frame, the body origin's initial pose and
+/// velocities, world frame); the joints (revolute, prismatic, spherical:
+/// both markers' world frames at the start); the springs (a joint's
+/// spring-damper on its coordinate, a spring-damper between two points);
+/// and the contacts (their two geometries — on a free body in that body's
+/// frame, on the ground in the world —, the `IMPACT` law, the dynamic
+/// friction coefficient and the rolling and spin levers). Chrono's SMC
+/// contact takes a contact as is: the linear law as its Hooke model,
+/// `e = 3/2` as its Hertz model; a scene with rolling or spin friction runs
+/// in Chrono's NSC contact, which alone has them (the runner says how).
+/// Refused: drivers, other joint kinds, inertia off the body axes, points,
+/// exponents other than 1 and 3/2, preloads, a joint spring's free value,
+/// and the other force elements — joint friction among them: Chrono has
+/// no joint friction, and a scripted torque would restate this crate's law.
 pub fn chrono_scene(sys: &System) -> Result<String, String> {
-    use serde_json::json;
+    use serde_json::{json, Value};
     let v = |v: DVec3| json!([v.x, v.y, v.z]);
     let q = |q: DQuat| json!([q.w, q.x, q.y, q.z]);
     let state = position_ic(sys, 0.0).map_err(|e| e.to_string())?;
+    if !sys.drivers.is_empty() {
+        return Err("drivers are not in the Chrono scene".into());
+    }
+    let owner = |body: BodyId| -> Value {
+        if sys.bodies[&body].grounded {
+            Value::Null
+        } else {
+            json!(format!("b{}", body.0))
+        }
+    };
+    // A marker's world frame at the start, with its body.
+    let placed = |m: MarkerId| -> Value {
+        let marker = &sys.markers[&m];
+        let (t, r) = state.body_pose(marker.body).unwrap();
+        json!({
+            "body": owner(marker.body),
+            "position": v(t + r * marker.translation),
+            "rotation": q(r * marker.rotation),
+        })
+    };
     let mut bodies = Vec::new();
     for body in sys.bodies.values().filter(|b| !b.grounded) {
         let i = body.inertia_com;
         let diagonal = i.x_axis.y == 0.0 && i.x_axis.z == 0.0 && i.y_axis.z == 0.0;
-        if body.com != DVec3::ZERO || !diagonal {
-            return Err(format!("body {}: the Chrono scene takes the mass centre at the origin and principal axes", body.id.0));
+        if !diagonal {
+            return Err(format!("body {}: the Chrono scene takes the inertia on the body axes", body.id.0));
         }
         let (t, r) = state.body_pose(body.id).unwrap();
         bodies.push(json!({
             "name": format!("b{}", body.id.0),
             "mass": body.mass_kg,
+            "com": v(body.com),
             "inertia": v(DVec3::new(i.x_axis.x, i.y_axis.y, i.z_axis.z)),
             "position": v(t),
             "rotation": q(r),
@@ -1218,62 +1257,136 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
             "angular_velocity": v(body.angular_velocity),
         }));
     }
+    let mut joints = Vec::new();
+    for joint in sys.joints.values().filter(|j| !j.suppressed) {
+        let kind = match joint.kind {
+            JointKind::Revolute => "revolute",
+            JointKind::Prismatic => "prismatic",
+            JointKind::Spherical => "spherical",
+            other => return Err(format!("joint {}: {other:?} is not in the Chrono scene", joint.id.0)),
+        };
+        joints.push(json!({
+            "id": joint.id.0,
+            "kind": kind,
+            "first": placed(joint.marker1),
+            "second": placed(joint.marker2),
+        }));
+    }
+    let mut springs = Vec::new();
     let mut contacts = Vec::new();
     for element in sys.forces.values() {
-        let ForceElement::Contact {
-            id,
-            first,
-            second,
-            impact,
-            friction,
-            ..
-        } = element
-        else {
-            continue;
-        };
-        if impact.exponent != 1.0 && impact.exponent != 1.5 {
-            return Err(format!("contact {}: Chrono's SMC laws are linear (Hooke) and e = 3/2 (Hertz)", id.0));
+        match element {
+            ForceElement::JointSpringDamper {
+                id,
+                joint,
+                slot,
+                stiffness,
+                damping,
+                free_value,
+                preload,
+                ..
+            } => {
+                if *free_value != 0.0 || *preload != 0.0 {
+                    return Err(format!("force {}: a joint spring relaxed at its zero, without preload", id.0));
+                }
+                springs.push(json!({
+                    "kind": "joint",
+                    "joint": joint.0,
+                    "slot": match slot {
+                        DriverSlot::Rotation => "rotation",
+                        DriverSlot::Translation => "translation",
+                    },
+                    "stiffness": stiffness,
+                    "damping": damping,
+                }));
+            }
+            ForceElement::SpringDamper {
+                id,
+                marker1,
+                marker2,
+                stiffness,
+                damping,
+                free_length,
+                preload,
+                ..
+            } => {
+                if *preload != 0.0 {
+                    return Err(format!("force {}: a spring without preload", id.0));
+                }
+                springs.push(json!({
+                    "kind": "points",
+                    "first": placed(*marker1),
+                    "second": placed(*marker2),
+                    "stiffness": stiffness,
+                    "damping": damping,
+                    "free_length": free_length,
+                }));
+            }
+            ForceElement::Contact {
+                id,
+                first,
+                second,
+                impact,
+                friction,
+                ..
+            } => {
+                if impact.exponent != 1.0 && impact.exponent != 1.5 {
+                    return Err(format!("contact {}: Chrono's SMC laws are linear (Hooke) and e = 3/2 (Hertz)", id.0));
+                }
+                let mut geometries = Vec::new();
+                for g in [first, second] {
+                    let marker = &sys.markers[&g.marker()];
+                    let body = &sys.bodies[&marker.body];
+                    let (at, rotation) = if body.grounded {
+                        let (t, r) = state.body_pose(body.id).unwrap();
+                        (t + r * marker.translation, r * marker.rotation)
+                    } else {
+                        (marker.translation, marker.rotation)
+                    };
+                    let mut geometry = match g {
+                        ContactGeometry::Sphere { radius, .. } => json!({"shape": "sphere", "radius": radius}),
+                        ContactGeometry::Capsule {
+                            radius,
+                            half_length,
+                            ..
+                        } => json!({"shape": "capsule", "radius": radius, "half_length": half_length}),
+                        ContactGeometry::Box { half_extents, .. } => {
+                            json!({"shape": "box", "half_extents": v(*half_extents)})
+                        }
+                        ContactGeometry::Plane { .. } => json!({"shape": "plane"}),
+                        ContactGeometry::Point { .. } => {
+                            return Err(format!("contact {}: a point has no Chrono shape", id.0))
+                        }
+                    };
+                    geometry["body"] = owner(body.id);
+                    geometry["position"] = v(at);
+                    geometry["rotation"] = q(rotation);
+                    geometries.push(geometry);
+                }
+                contacts.push(json!({
+                    "geometries": geometries,
+                    "stiffness": impact.stiffness,
+                    "exponent": impact.exponent,
+                    "damping": impact.damping,
+                    "mu": friction.map(|f| f.mu_dynamic),
+                    "rolling": friction.and_then(|f| f.rolling).map(|c| c.lever),
+                    "spin": friction.and_then(|f| f.spin).map(|c| c.lever),
+                }));
+            }
+            other => {
+                return Err(format!(
+                    "force {} ({}) is not in the Chrono scene",
+                    other.id().0,
+                    other.name()
+                ))
+            }
         }
-        let mut geometries = Vec::new();
-        for g in [first, second] {
-            let marker = &sys.markers[&g.marker()];
-            let body = &sys.bodies[&marker.body];
-            let (at, rotation, owner) = if body.grounded {
-                let (t, r) = state.body_pose(body.id).unwrap();
-                (t + r * marker.translation, r * marker.rotation, serde_json::Value::Null)
-            } else {
-                (marker.translation, marker.rotation, json!(format!("b{}", body.id.0)))
-            };
-            let shape = match g {
-                ContactGeometry::Sphere { radius, .. } => json!({"shape": "sphere", "radius": radius}),
-                ContactGeometry::Capsule {
-                    radius,
-                    half_length,
-                    ..
-                } => json!({"shape": "capsule", "radius": radius, "half_length": half_length}),
-                ContactGeometry::Box { half_extents, .. } => json!({"shape": "box", "half_extents": v(*half_extents)}),
-                ContactGeometry::Plane { .. } => json!({"shape": "plane"}),
-                ContactGeometry::Point { .. } => return Err(format!("contact {}: a point has no Chrono shape", id.0)),
-            };
-            let mut geometry = shape;
-            geometry["body"] = owner;
-            geometry["position"] = v(at);
-            geometry["rotation"] = q(rotation);
-            geometries.push(geometry);
-        }
-        contacts.push(json!({
-            "geometries": geometries,
-            "stiffness": impact.stiffness,
-            "exponent": impact.exponent,
-            "damping": impact.damping,
-            "mu": friction.map(|f| f.mu_dynamic),
-            "rolling": friction.and_then(|f| f.rolling).map(|c| c.lever),
-            "spin": friction.and_then(|f| f.spin).map(|c| c.lever),
-        }));
     }
     let scene = json!({
         "gravity": v(sys.gravity.unwrap_or(DVec3::ZERO)),
         "bodies": bodies,
+        "joints": joints,
+        "springs": springs,
         "contacts": contacts,
     });
     Ok(serde_json::to_string_pretty(&scene).unwrap() + "\n")

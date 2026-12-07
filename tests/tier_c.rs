@@ -46,48 +46,98 @@ fn tier_c_cases_export() {
 /// `tests/friction_benchmarks.rs`.
 #[test]
 fn tier_c_matches_mujoco() {
+    let mut failures = Vec::new();
+    for case in cases::all() {
+        let reference = load(case.name);
+        let d = deviation(&case, &reference);
+        println!("{}: {} ({})", case.name, d.describe("MuJoCo"), reference.source);
+        if d.position >= case.limits.0 || d.rotation >= case.limits.1 || d.energy >= case.energy_limit {
+            failures.push(format!("{}: {}", case.name, d.describe("MuJoCo")));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// Body poses and energy against Project Chrono over every case its scene
+/// can carry (`cases::chrono_scene`; joint friction it cannot), this crate
+/// again at a 1e-10 local tolerance, to the same limits as MuJoCo. Chrono
+/// is a third formulation, with maximal coordinates like this crate's but
+/// its own index-3 HHT integrator (50 µs) and joint and spring elements.
+/// Chrono and MuJoCo agree with each other to ≤ 1.5e-7 m, 5.6e-6 rad and
+/// 8.9e-7 J, closer than either does with this crate (observed against
+/// Chrono 10.0.0: ≤ 2.6e-6 m, 9.4e-5 rad, 1.4e-6 J, the same as against
+/// MuJoCo), so the limits bound this crate's integration error
+/// (`tests/tier_c/README.md`).
+#[test]
+fn tier_c_matches_chrono() {
+    let mut failures = Vec::new();
+    for case in cases::all().into_iter().filter(|c| c.chrono) {
+        let reference = load(&format!("chrono/{}", case.name));
+        let d = deviation(&case, &reference);
+        println!("{}: {} ({})", case.name, d.describe("Chrono"), reference.source);
+        if d.position >= case.limits.0 || d.rotation >= case.limits.1 || d.energy >= case.energy_limit {
+            failures.push(format!("{}: {}", case.name, d.describe("Chrono")));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The worst deviations of this crate's run of a case from a reference
+/// over its output times — body-origin position (m), orientation (rad),
+/// total energy (J) — and each side's worst energy drift from its start.
+struct Deviation {
+    position: f64,
+    rotation: f64,
+    energy: f64,
+    drift_ours: f64,
+    drift_theirs: f64,
+}
+
+impl Deviation {
+    fn describe(&self, engine: &str) -> String {
+        format!(
+            "worst |Δ| position {:.2e} m, rotation {:.2e} rad, energy {:.2e} J; energy drift ours {:.1e} / {engine} {:.1e} J",
+            self.position, self.rotation, self.energy, self.drift_ours, self.drift_theirs
+        )
+    }
+}
+
+/// Runs a case at a 1e-10 local tolerance on the reference's output times
+/// and measures [`Deviation`].
+fn deviation(case: &cases::Case, reference: &Reference) -> Deviation {
     let settings = HhtSettings {
         error_tol: Some(1e-10),
         ..HhtSettings::default()
     };
-    let mut failures = Vec::new();
-    for case in cases::all() {
-        let reference = load(case.name);
-        let sim = simulate(&case.system, &reference.times, &settings).unwrap();
-        let (mut worst_p, mut worst_r, mut worst_e): (f64, f64, f64) = (0.0, 0.0, 0.0);
-        let e0_ours = energy(&case.system, &sim.frames[0].state, &sim.frames[0].velocity)
-            .unwrap()
-            .total();
-        let e0_theirs = reference.energy[0][0] + reference.energy[0][1];
-        let (mut drift_ours, mut drift_theirs): (f64, f64) = (0.0, 0.0);
-        for (k, frame) in sim.frames.iter().enumerate() {
-            for (name, samples) in &reference.bodies {
-                let id: u64 = name[1..].parse().unwrap();
-                let s = &samples[k];
-                let (p, r) = frame.state.body_pose(BodyId(id)).unwrap();
-                worst_p = worst_p.max((p - DVec3::new(s[0], s[1], s[2])).length());
-                let theirs = DQuat::from_xyzw(s[4], s[5], s[6], s[3]);
-                let turn = r.inverse() * theirs;
-                worst_r = worst_r.max(2.0 * turn.xyz().length().atan2(turn.w.abs()));
-            }
-            let e = energy(&case.system, &frame.state, &frame.velocity).unwrap();
-            let theirs = reference.energy[k][0] + reference.energy[k][1];
-            worst_e = worst_e.max((e.total() - theirs).abs());
-            drift_ours = drift_ours.max((e.total() - e0_ours).abs());
-            drift_theirs = drift_theirs.max((theirs - e0_theirs).abs());
+    let sim = simulate(&case.system, &reference.times, &settings).unwrap();
+    let mut d = Deviation {
+        position: 0.0,
+        rotation: 0.0,
+        energy: 0.0,
+        drift_ours: 0.0,
+        drift_theirs: 0.0,
+    };
+    let e0_ours = energy(&case.system, &sim.frames[0].state, &sim.frames[0].velocity)
+        .unwrap()
+        .total();
+    let e0_theirs = reference.energy[0][0] + reference.energy[0][1];
+    for (k, frame) in sim.frames.iter().enumerate() {
+        for (name, samples) in &reference.bodies {
+            let id: u64 = name[1..].parse().unwrap();
+            let s = &samples[k];
+            let (p, r) = frame.state.body_pose(BodyId(id)).unwrap();
+            d.position = d.position.max((p - DVec3::new(s[0], s[1], s[2])).length());
+            let theirs = DQuat::from_xyzw(s[4], s[5], s[6], s[3]);
+            let turn = r.inverse() * theirs;
+            d.rotation = d.rotation.max(2.0 * turn.xyz().length().atan2(turn.w.abs()));
         }
-        println!(
-            "{}: worst |Δ| position {worst_p:.2e} m, rotation {worst_r:.2e} rad, energy {worst_e:.2e} J; energy drift ours {drift_ours:.1e} / MuJoCo {drift_theirs:.1e} J ({})",
-            case.name, reference.source
-        );
-        if worst_p >= case.limits.0 || worst_r >= case.limits.1 || worst_e >= case.energy_limit {
-            failures.push(format!(
-                "{}: position {worst_p:e}, rotation {worst_r:e}, energy {worst_e:e}",
-                case.name
-            ));
-        }
+        let e = energy(&case.system, &frame.state, &frame.velocity).unwrap().total();
+        let theirs = reference.energy[k][0] + reference.energy[k][1];
+        d.energy = d.energy.max((e - theirs).abs());
+        d.drift_ours = d.drift_ours.max((e - e0_ours).abs());
+        d.drift_theirs = d.drift_theirs.max((theirs - e0_theirs).abs());
     }
-    assert!(failures.is_empty(), "{failures:?}");
+    d
 }
 
 /// What the MJCF export cannot represent is refused as data.

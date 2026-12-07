@@ -12,6 +12,31 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Tier C: the multibody cases against Chrono
+
+- `tier_c_matches_chrono` runs five of the six multibody cases against
+  Project Chrono 10.0.0 to the same limits as MuJoCo: double pendulum,
+  spatial chain, tumbler, cart pendulum and four-bar. Chrono has no joint
+  friction, so `rubbing_pendulum` is left out. `cases::chrono_scene`
+  now carries bodies with an offset centre of mass, revolute, prismatic
+  and spherical joints, a joint's spring-damper and a point-to-point
+  spring-damper; anything else is refused. `run_chrono.py` builds them
+  as Chrono's lock joints, `ChLinkTSDA` and `ChBodyAuxRef`, and
+  integrates with its index-3 HHT (50 µs, sparse QR, which also takes the
+  four-bar's redundant constraints). `Case::chrono` marks the cases,
+  and the MuJoCo and Chrono tests share one comparison.
+- Observed: ≤ 2.6e-6 m, 9.4e-5 rad and 1.4e-6 J, the MuJoCo figures.
+  Chrono and MuJoCo agree with each other more closely, to ≤ 1.5e-7 m
+  (1.8e-8 m on the double pendulum), so the remainder is this crate's
+  integration error at 1e-10.
+- Two of Chrono's start-up details are handled in the runner:
+  - HHT starts from the state's accelerations, which are zero until
+    solved for, and that cost a first-order error of 1e-5–1e-4 m. The
+    runner solves for them with an acceleration-level assembly.
+  - That assembly moves the velocities on by 1 µs of acceleration (4e-6
+    rad on the tumbler), so the runner puts the velocities back.
+- The contact references are unchanged.
+
 ### Tier C: rolling and spin friction against Chrono's NSC contact
 
 - Chrono has rolling and spin friction only in its NSC (complementarity)

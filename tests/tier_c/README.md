@@ -34,8 +34,8 @@ micromamba create -r <root> -p <env> -c projectchrono -c conda-forge pychrono=10
 ```
 
 The export writes the Chrono scenes (`<case>.chrono.json`, listed in
-`chrono.txt`) next to the MJCF files; the ten cases take about half a
-minute.
+`chrono.txt`) next to the MJCF files; the fifteen cases take about two
+minutes.
 
 ## What is compared
 
@@ -68,6 +68,48 @@ RK4 holds the energy to 1e-14, so the remaining difference is this crate's
 integration error at 1e-10 — the practical floor of its index-3 scheme
 (tighter tolerances hit rounding, `ε/h` in the velocities). The limits in
 `cases.rs` keep ≥ 4x headroom.
+
+## Against Chrono
+
+`tier_c_matches_chrono` runs the same cases, `rubbing_pendulum` aside,
+against Project Chrono 10.0.0, to the same limits. Chrono has no joint
+friction, and a scripted torque would only restate this crate's law.
+Chrono is a third formulation: maximal coordinates like this crate's, but
+its own index-3 HHT integrator (α = −0.2, 50 µs, a sparse QR solve) and its
+own joint and spring elements.
+
+**Mapping** (`cases::chrono_scene` → `run_chrono.py`): each body is a
+`ChBodyAuxRef`, whose reference frame is the body origin, with the centre
+of mass and the principal inertia off it. Revolute, prismatic and
+spherical joints are Chrono's lock joints, initialized at both markers'
+world frames. A joint spring-damper is the lock joint's own spring-damper
+on its free coordinate, and a point-to-point spring-damper is a
+`ChLinkTSDA`. Drivers, other joint kinds and other force elements are
+refused, and so are preloads and a joint spring's nonzero free value; no
+case has any of them. The four-bar's redundant loop constraints are left
+to the QR solve, which handles them.
+
+Two details of Chrono's start matter:
+- **The starting accelerations.** HHT starts from the accelerations the
+  state holds, and those are zero until something solves for them. A
+  zero start costs a first-order error over the whole run: the deviations
+  were 1e-5–1e-4 m and halved with the step. The runner solves for them
+  with an assembly at the acceleration level.
+- **That assembly also moves the velocities** on by the accelerations over
+  1 µs. The tumbler's spin moved by 1e-5 rad/s, which turned into
+  4e-6 rad. The runner puts the velocities back.
+
+**Observed**, against this crate at 1e-10: ≤ 2.6e-6 m, ≤ 9.4e-5 rad (the
+spatial chain again; everything else ≤ 4.8e-6 rad) and ≤ 1.4e-6 J. These
+are the MuJoCo figures, to within their last digit. Chrono and MuJoCo
+agree with each other more closely than either does with this crate: to
+≤ 1.5e-7 m, 5.6e-6 rad and 8.9e-7 J, and to 1.8e-8 m on the double
+pendulum. Two independent integrators, RK4 on minimal coordinates and
+HHT on maximal ones, land on the same trajectories. That supports the
+reading above: what remains is this crate's integration error at 1e-10.
+Going from a 100 µs step to the 50 µs one moved Chrono's trajectories
+by ≤ 4.6e-7 m. The convergence is second order, so the 50 µs run is
+within about 1.5e-7 m of converged.
 
 ## Contact (M5-3)
 

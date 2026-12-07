@@ -415,7 +415,7 @@ src/
 |---|---|---|
 | **A Analytic closed form** | mathematical truth | free fall a=g; small-angle pendulum period 2π√(l/g) + energy conservation; spring-mass ω=√(k/m); damped oscillation three-regime closed form; crank-slider x=r·cosθ+√(l²−r²sin²θ); four-bar Freudenstein; gear ratio and torque balance ω₁T₁=ω₂T₂; **long-run angular-momentum drift with no external force** (integrator quality metric) |
 | **B OndselSolver reference poses + reactions** | `.asmt` samples → independent exe → reference JSON | position/velocity/acceleration levels (all three complete) + joint/motion reaction series (inverse dynamics, with gravity; M2). The gap doc Phase 5 methodology; OndselSolver is local |
-| **C Open-source MBD cross-check** | MuJoCo (Python via uv; `write_mjcf` export, `tests/tier_c/`); Project Chrono SMC for contact (conda PyChrono, `tests/tier_c/chrono/`) | tolerance-level sanity (minimal coordinates, RK4; soft loop equalities); contact on macroscopic quantities only (M5-3), against Chrono's penalty contact on the same laws; cross-check only, no alignment |
+| **C Open-source MBD cross-check** | MuJoCo (Python via uv; `write_mjcf` export, `tests/tier_c/`); Project Chrono (conda PyChrono, `tests/tier_c/chrono/`): HHT for the multibody cases, SMC and NSC contact | tolerance-level sanity (MuJoCo: minimal coordinates, RK4, soft loop equalities; Chrono: maximal coordinates, HHT — the two agree with each other more closely than with this crate); contact on macroscopic quantities only (M5-3), against Chrono's penalty contact on the same laws; cross-check only, no alignment |
 
 Plus: crate-level golden (system serialization bytes stable) and
 determinism tests (same input → same trajectory).

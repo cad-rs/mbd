@@ -5,6 +5,9 @@
 //!     writes <dir>/<case>.xml (MJCF) and <dir>/cases.txt (name end hout)
 //! uv run --with mujoco python tests/tier_c/run_mujoco.py <dir> tests/tier_c
 //!     MuJoCo (RK4) writes tests/tier_c/<case>.json
+//! <chrono env>/python -I tests/tier_c/run_chrono.py <dir> tests/tier_c/chrono
+//!     Chrono writes tests/tier_c/chrono/<case>.json from the scenes
+//!     <dir>/<case>.chrono.json listed in <dir>/chrono.txt
 //! ```
 //!
 //! The JSON references are committed; `cargo test` never needs Python.
@@ -46,11 +49,21 @@ fn export(dir: &Path) -> Result<(), String> {
     }
     std::fs::write(dir.join("cases.txt"), list).map_err(|e| e.to_string())?;
     let mut chrono = String::new();
-    for case in cases::contact_cases().into_iter().filter(|c| c.chrono.is_some()) {
-        let scene = cases::chrono_scene(&case.system).map_err(|e| format!("{}: {e}", case.name))?;
-        let path = dir.join(format!("{}.chrono.json", case.name));
+    let with_chrono = cases::all()
+        .into_iter()
+        .filter(|c| c.chrono)
+        .map(|c| (c.name, c.system, c.end, c.hout))
+        .chain(
+            cases::contact_cases()
+                .into_iter()
+                .filter(|c| c.chrono.is_some())
+                .map(|c| (c.name, c.system, c.end, c.hout)),
+        );
+    for (name, system, end, hout) in with_chrono {
+        let scene = cases::chrono_scene(&system).map_err(|e| format!("{name}: {e}"))?;
+        let path = dir.join(format!("{name}.chrono.json"));
         std::fs::write(&path, scene).map_err(|e| e.to_string())?;
-        chrono.push_str(&format!("{} {} {}\n", case.name, case.end, case.hout));
+        chrono.push_str(&format!("{name} {end} {hout}\n"));
         println!("wrote {}", path.display());
     }
     std::fs::write(dir.join("chrono.txt"), chrono).map_err(|e| e.to_string())
