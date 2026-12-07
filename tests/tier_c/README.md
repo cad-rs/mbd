@@ -34,8 +34,8 @@ micromamba create -r <root> -p <env> -c projectchrono -c conda-forge pychrono=10
 ```
 
 The export writes the Chrono scenes (`<case>.chrono.json`, listed in
-`chrono.txt`) next to the MJCF files; the eighteen cases take about
-three minutes.
+`chrono.txt`) next to the MJCF files; the twenty cases take about
+seven minutes, half of it the two cams.
 
 ## What is compared
 
@@ -343,6 +343,60 @@ step moves its figures by ≤ 1.5e-4.
 The runner imports `pychrono.core` alone. The package's `__init__`
 imports every module it ships, and one of them stops on a modal "Failed
 loading SDL3 library" dialog.
+
+## Cams against Chrono
+
+Two cam cases (`cases::cam_cases`) run against Chrono only, since MuJoCo
+has no cam geometry. A flywheel cam (2 kg, 0.02 kg·m² about its axis)
+turns freely from 10 rad/s on a revolute. A roller follower (0.5 kg,
+radius 10 mm) on a prismatic through the cam's axis is pressed onto it by
+gravity. The contact is linear (1e6 N/m, damped at ζ = 0.3 on the
+follower) and frictionless. The cams:
+- `cam_eccentric_roller`: a circle of radius 40 mm, 10 mm off the axis. Its
+  roller stays on it.
+- `cam_tangent_roller`: the tangent cam of `tests/cam_benchmarks.rs`.
+  - It has a base arc of radius 40 mm, two tangent flanks and a nose arc
+    of radius 15 mm, 50 mm out.
+  - On the nose the cam asks −15 m/s² of the roller, more than gravity
+    gives. So the roller leaves the nose, flies, and lands again.
+
+The quantities, measured alike on both tracks: the highest lift and when
+it comes, when the follower falls back through the middle of its travel,
+where it ends, and when the cam has turned once (its speed changes as it
+lifts the follower and takes the energy back).
+
+**Chrono** (`run_chrono.py`): a cam profile becomes Chrono's 2D path,
+`ChCollisionShapePath2D`, built from `ChLineSegment` and `ChLineArc`.
+Chrono 10.0.0's Bullet has some limits here, found by experiment:
+- It collides 2D paths with 2D paths only. A lone `ChCollisionShapeArc2D`
+  is left out of the collision model with a warning, and a sphere against
+  a path falls through. So the roller becomes a closed path of two half
+  arcs.
+- It takes a solid's outline clockwise. A disc listed counter-clockwise
+  falls through a clockwise floor. So the runner reverses the scene's
+  counter-clockwise profile, each arc as `counterclockwise = false` from
+  its end angle to its start.
+- The paths' radius argument makes no difference.
+- A disc resting on a segment sinks 4.908e-6 m, and on an arc 4.906e-6 m,
+  against `mg/k` = 4.905e-6 m.
+- No point and no segment-to-segment contact, so the knife-edge and
+  flat-faced followers are not compared.
+
+A system with both joints and SMC contact solves its joints with
+`ChSolverSparseQR`. This crate's damping sets in over 1 nm here, close to
+Chrono's, which damps from first touch. Over the standard micrometre the
+tangent cam's fall time differs by 2.9e-5, because the roller's take-off
+from the nose is gradual.
+
+| case | quantities | Chrono 10.0.0 | tolerance |
+|---|---|---|---|
+| `cam_eccentric_roller` | peak lift; peak time; fall time; final lift; turn time | 5.6e-8; 9.4e-7; 1.2e-7; 5.8e-8; 7.3e-8 | 5e-6 |
+| `cam_tangent_roller` | the same | 5.1e-6; 4.5e-6; 1.3e-5; 8.0e-8; 2.7e-6 | 5e-5 |
+
+The tangent cam's differences sit where the roller leaves the nose and
+lands. Halving Chrono's step moves them by up to 4e-6: 4.5e-6, 4.1e-6,
+9.0e-6, 8.0e-8 and 5.6e-6 at 0.5 µs. The lowest lift is not compared: it
+is the landing's depth, set by how the damping takes hold.
 
 ## Modal analysis
 

@@ -59,6 +59,7 @@ fn export(dir: &Path) -> Result<(), String> {
         .chain(
             cases::contact_cases()
                 .into_iter()
+                .chain(cases::cam_cases())
                 .filter(|c| c.chrono.is_some())
                 .map(|c| (c.name, c.system, c.end, c.hout)),
         );

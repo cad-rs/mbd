@@ -103,6 +103,65 @@ def vec(v):
     return chrono.ChVector3d(*v)
 
 
+def point2(x, y):
+    return chrono.ChVector3d(x, y, 0.0)
+
+
+def disc_path(cx, cy, r):
+    """A disc as Chrono's 2D path: two half arcs, clockwise."""
+    path = chrono.ChLinePath()
+    centre = chrono.ChCoordsysd(point2(cx, cy))
+    path.AddSubLine(chrono.ChLineArc(centre, r, 2.0 * math.pi, math.pi, False))
+    path.AddSubLine(chrono.ChLineArc(centre, r, math.pi, 0.0, False))
+    path.SetClosed(True)
+    return path
+
+
+def profile_path(segments):
+    """A cam profile (gcs's sketch curves) as Chrono's 2D path.
+
+    Chrono 10.0.0's Bullet collides 2D paths with 2D paths only (a lone arc
+    shape or a sphere is left out of the model), and takes a solid's
+    outline clockwise: a disc listed counter-clockwise falls through a
+    clockwise floor, and through either as a single arc. The scenes' profiles
+    run counter-clockwise end to end (cases.rs), so each segment is turned
+    round and the order reversed."""
+    if len(segments) == 1 and segments[0]["kind"] == "Circle":
+        cx, cy, r = segments[0]["params"]
+        return disc_path(cx, cy, r)
+    pieces, area = [], 0.0
+    for seg in segments:
+        k, q = seg["kind"], seg["params"]
+        if k == "Line":
+            a, b = (q[0], q[1]), (q[2], q[3])
+            area += 0.5 * (a[0] * b[1] - b[0] * a[1])
+            pieces.append(("line", a, b))
+        elif k == "Arc":
+            cx, cy, r, start = q[0], q[1], q[2], q[3]
+            sweep = (q[4] - start) % (2.0 * math.pi) or 2.0 * math.pi
+            end = start + sweep
+            a = (cx + r * math.cos(start), cy + r * math.sin(start))
+            b = (cx + r * math.cos(end), cy + r * math.sin(end))
+            area += 0.5 * (r * (cx * (math.sin(end) - math.sin(start)) - cy * (math.cos(end) - math.cos(start))) + r * r * sweep)
+            pieces.append(("arc", a, b, (cx, cy, r, start, end)))
+        else:
+            raise ValueError(f"profile segment {k}")
+    for before, after in zip(pieces, pieces[1:] + pieces[:1]):
+        if math.dist(before[2], after[1]) > 1e-9:
+            raise ValueError("the runner takes a profile counter-clockwise end to end")
+    if area <= 0.0:
+        raise ValueError("the runner takes a profile counter-clockwise end to end")
+    path = chrono.ChLinePath()
+    for piece in reversed(pieces):
+        if piece[0] == "line":
+            path.AddSubLine(chrono.ChLineSegment(point2(*piece[2]), point2(*piece[1])))
+        else:
+            cx, cy, r, start, end = piece[3]
+            path.AddSubLine(chrono.ChLineArc(chrono.ChCoordsysd(point2(cx, cy)), r, end, start, False))
+    path.SetClosed(True)
+    return path
+
+
 def quat(q):
     return chrono.ChQuaterniond(*q)
 
@@ -159,6 +218,9 @@ def build(scene):
             system = chrono.ChSystemSMC()
             system.SetContactForceModel(chrono.ChSystemSMC.Hertz if hertz else chrono.ChSystemSMC.Hooke)
             system.UseMaterialProperties(False)
+            if scene.get("joints"):
+                # The joints' constraints solved directly, not iterated.
+                system.SetSolver(chrono.ChSolverSparseQR())
         system.SetCollisionSystemType(chrono.ChCollisionSystem.Type_BULLET)
         # Hertz: kn = sqrt(R·δ)·kn_material, R the effective curvature radius.
         chrono.ChCollisionInfo.SetDefaultEffectiveCurvatureRadius(1.0)
@@ -285,11 +347,20 @@ def build(scene):
             material.SetGt(TANGENTIAL_DAMPING if c["mu"] else 0.0)
             material.SetFriction(c["mu"] or 0.0)
         material.SetRestitution(0.0)
+        # A cam profile is a 2D path, and so must be what touches it.
+        planar = any(g["shape"] == "profile" for g in c["geometries"])
         for g in c["geometries"]:
             # One fixed body per ground geometry: each its own model and margin.
             owner_body = bodies[g["body"]][0] if g["body"] else fixed()
             shape_frame = frame(g)
-            if g["shape"] == "sphere":
+            if g["shape"] == "profile":
+                shape = chrono.ChCollisionShapePath2D(material, profile_path(g["segments"]))
+            elif planar and g["shape"] == "sphere":
+                # A roller centred in the cam's plane: its disc there.
+                shape = chrono.ChCollisionShapePath2D(material, disc_path(0.0, 0.0, g["radius"]))
+            elif planar:
+                raise ValueError(f"a cam profile against a {g['shape']} has no Chrono 2D shape")
+            elif g["shape"] == "sphere":
                 shape = chrono.ChCollisionShapeSphere(material, g["radius"])
             elif g["shape"] == "capsule":
                 shape = chrono.ChCollisionShapeCapsule(material, g["radius"], 2.0 * g["half_length"])

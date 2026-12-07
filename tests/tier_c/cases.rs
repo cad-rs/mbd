@@ -1702,9 +1702,9 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
                         ContactGeometry::Point { .. } => {
                             return Err(format!("contact {}: a point has no Chrono shape", id.0))
                         }
-                        ContactGeometry::Profile { .. } => {
-                            return Err(format!("contact {}: this scene export has no cam profile", id.0))
-                        }
+                        // Chrono's 2D path (run_chrono.py); a sphere against it
+                        // becomes a 2D disc there.
+                        ContactGeometry::Profile { segments, .. } => json!({"shape": "profile", "segments": segments}),
                     };
                     geometry["body"] = owner(body.id);
                     geometry["position"] = v(at);
@@ -1739,6 +1739,143 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
         "contacts": contacts,
     });
     Ok(serde_json::to_string_pretty(&scene).unwrap() + "\n")
+}
+
+/// The cam cases: a flywheel cam (body 2) turning freely on a revolute
+/// about world Z, a roller follower (body 3) on a prismatic along world Y
+/// pressed on it by gravity. Only Chrono has a contact for them (its 2D
+/// paths, `run_chrono.py`); MuJoCo has no cam geometry.
+pub fn cam_cases() -> Vec<ContactCase> {
+    vec![
+        cam_case("cam_eccentric_roller", eccentric_cam(), 0.03, 5e-6),
+        cam_case("cam_tangent_roller", tangent_cam(), 0.04, 5e-5),
+    ]
+}
+
+/// The cams' turning speed at the start (rad/s), the roller's radius.
+const CAM_RATE: f64 = 10.0;
+const ROLLER: f64 = 0.01;
+
+/// A circle of radius 0.04 about (0, −0.01): the roller starts at its
+/// lowest.
+fn eccentric_cam() -> Vec<ProfileSegment> {
+    vec![ProfileSegment::circle(glam::DVec2::new(0.0, -0.01), 0.04)]
+}
+
+/// A tangent cam: a base circle of radius 0.04 about the axis and a nose
+/// circle of radius 0.015 at 0.05, joined by their outer tangents, counter-
+/// clockwise end to end (as the Chrono runner takes it).
+fn tangent_cam() -> Vec<ProfileSegment> {
+    use glam::DVec2;
+    let (rb, rn, d): (f64, f64, f64) = (0.04, 0.015, 0.05);
+    let beta = ((rb - rn) / d).acos();
+    let at = |c: DVec2, r: f64, a: f64| c + r * DVec2::new(a.cos(), a.sin());
+    let nose = DVec2::new(d, 0.0);
+    vec![
+        ProfileSegment::arc(DVec2::ZERO, rb, beta, 2.0 * std::f64::consts::PI - beta),
+        ProfileSegment::line(at(DVec2::ZERO, rb, -beta), at(nose, rn, -beta)),
+        ProfileSegment::arc(nose, rn, -beta, beta),
+        ProfileSegment::line(at(nose, rn, beta), at(DVec2::ZERO, rb, beta)),
+    ]
+}
+
+/// `lift` is the cam's height under the roller at the start, where the
+/// roller is at rest; `tolerance` the relative difference allowed against
+/// Chrono. The damping sets in over a nanometre: Chrono's damps from first
+/// touch, which matters where the tangent cam throws the roller off its
+/// nose and catches it again (README).
+fn cam_case(name: &'static str, segments: Vec<ProfileSegment>, lift: f64, tolerance: f64) -> ContactCase {
+    let (k, follower) = (1.0e6, 0.5);
+    let mut sys = System::new(name);
+    gravity(&mut sys, -DVec3::Y);
+    ground(&mut sys);
+    link(&mut sys, 2, 2.0, DVec3::ZERO, DVec3::new(0.01, 0.01, 0.02), DVec3::ZERO, DQuat::IDENTITY);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().angular_velocity = DVec3::new(0.0, 0.0, CAM_RATE);
+    // The roller starts at rest on its contact.
+    let start = lift + ROLLER - follower * STANDARD_GRAVITY / k;
+    link(&mut sys, 3, follower, DVec3::ZERO, DVec3::splat(0.001), DVec3::new(0.0, start, 0.0), DQuat::IDENTITY);
+    let along_y = DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2);
+    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 3, 1, DVec3::ZERO, along_y);
+    marker(&mut sys, 4, 3, DVec3::ZERO, along_y);
+    marker(&mut sys, 5, 3, DVec3::ZERO, DQuat::IDENTITY);
+    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+    joint(&mut sys, 2, JointKind::Prismatic, 3, 4);
+    sys.add_force(ForceElement::Contact {
+        id: ForceId(10),
+        name: "cam".into(),
+        first: ContactGeometry::Profile {
+            marker: MarkerId(2),
+            segments,
+        },
+        second: ContactGeometry::Sphere {
+            marker: MarkerId(5),
+            radius: ROLLER,
+        },
+        impact: Impact {
+            stiffness: k,
+            exponent: 1.0,
+            damping: 2.0 * 0.3 * (k * follower).sqrt(),
+            damping_depth: 1.0e-9,
+        },
+        friction: None,
+    })
+    .unwrap();
+    ContactCase {
+        name,
+        system: sys,
+        end: 0.7,
+        hout: 1.0e-3,
+        measure: cam_lift,
+        tolerance: 0.0,
+        linearize_at: None,
+        chrono: Some(tolerance),
+        same_law_only: &[],
+    }
+}
+
+/// The follower's highest lift (through the parabola on the samples about
+/// it) and when it is reached, when it falls back through the middle of its
+/// travel, where it ends (at rest on the base circle), and when the cam has
+/// turned once. The lowest lift is not compared: the tangent cam throws the
+/// roller off its nose, and the landing's depth depends on how the damping
+/// sets in (README).
+fn cam_lift(t: &Track) -> Vec<(&'static str, f64)> {
+    let y: Vec<f64> = t.bodies[&3].iter().map(|p| p.y).collect();
+    let vertex = |k: usize| {
+        let (a, b, c) = (y[k - 1], y[k], y[k + 1]);
+        let s = 0.5 * (a - c) / (a - 2.0 * b + c);
+        let h = t.times[k + 1] - t.times[k];
+        (t.times[k] + s * h, b - 0.25 * (a - c) * s)
+    };
+    let inner = 1..y.len() - 1;
+    let top = inner.clone().max_by(|&a, &b| y[a].total_cmp(&y[b])).unwrap();
+    let (peak_time, peak) = vertex(top);
+    let low = y.iter().copied().fold(f64::INFINITY, f64::min);
+    let middle = 0.5 * (peak + low);
+    let fall = (top..y.len() - 1)
+        .find(|&k| y[k] >= middle && y[k + 1] < middle)
+        .map(|k| t.times[k] + (t.times[k + 1] - t.times[k]) * (y[k] - middle) / (y[k] - y[k + 1]))
+        .unwrap_or(f64::NAN);
+    let mut angle = 0.0;
+    let mut turn_time = f64::NAN;
+    for k in 1..t.times.len() {
+        let step = t.turn(2, k - 1, k).z;
+        if angle + step >= 2.0 * std::f64::consts::PI {
+            let s = (2.0 * std::f64::consts::PI - angle) / step;
+            turn_time = t.times[k - 1] + s * (t.times[k] - t.times[k - 1]);
+            break;
+        }
+        angle += step;
+    }
+    vec![
+        ("peak lift", peak),
+        ("peak time", peak_time),
+        ("fall time", fall),
+        ("final lift", *y.last().unwrap()),
+        ("turn time", turn_time),
+    ]
 }
 
 /// A MuJoCo reference: per body `b{id}`, per output time

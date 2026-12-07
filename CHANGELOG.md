@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Cams against Chrono
+
+- Two cam cases run against Chrono 10.0.0, which has the only 2D
+  path contact of the reference engines (`tests/tier_c/README.md`, "Cams
+  against Chrono"). In both, a flywheel cam turns freely and drives a
+  roller follower that gravity holds on it:
+  - an eccentric circle, compared to ≤ 9.4e-7;
+  - the tangent cam, which throws its roller off the nose, compared to
+    ≤ 1.3e-5. Halving Chrono's step moves that by up to 4e-6.
+- The quantities are the peak lift and its time, the fall time, the final
+  lift and the time of one turn.
+- The scene export writes a profile as gcs's segments. `run_chrono.py`
+  builds it as a clockwise `ChCollisionShapePath2D`, and a sphere against
+  it as a closed path of two arcs. It solves joints in an SMC system with
+  `ChSolverSparseQR`.
+- Chrono 10.0.0's Bullet collides 2D paths with 2D paths only and takes
+  a solid's outline clockwise; both were found by experiment.
+
 ### Cam contact on gcs sketch curves
 
 - `ContactGeometry::Profile { marker, segments }` is a cam: a closed

@@ -351,10 +351,14 @@ fn tier_c_contact_matches_mujoco_macroscopically() {
 /// sliding friction and leaves the ball slipping at its contact point; the
 /// deceleration itself agrees. Halving the SMC step moves no quantity by more than
 /// 1.2e-5 (`tests/tier_c/README.md`).
+///
+/// The cams (`cases::cam_cases`) run here too, as Chrono's 2D paths: a
+/// roller on an eccentric cam agrees to ≤ 9.4e-7. The tangent cam agrees
+/// to ≤ 1.3e-5; it throws its roller off the nose and catches it again.
 #[test]
 fn tier_c_contact_matches_chrono_macroscopically() {
     let mut failures = Vec::new();
-    for case in cases::contact_cases() {
+    for case in cases::contact_cases().into_iter().chain(cases::cam_cases()) {
         let Some(tolerance) = case.chrono else {
             continue;
         };
