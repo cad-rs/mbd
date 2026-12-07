@@ -8,9 +8,11 @@ when the crate became an independent library (2026-11-14).
 
 **A standalone crate: maximal-coordinate multibody dynamics — rigid bodies
 (mass / inertia / frame) + joints + drivers + force elements in, per-time
-state trajectories and joint reactions out. Position-level solving reuses
-`rcad-gcs`'s rigid-pose family; velocity/acceleration levels and time
-integration are homegrown (index-3 HHT-α).** Kernel-neutral: any CAD kernel
+state trajectories and joint reactions out. Position-level solving runs on
+`rcad-gcs`'s Newton core; velocity/acceleration levels and time
+integration are homegrown (index-3 HHT-α). Constraint solving — placing
+parts by mates, dragging, kinematic ranges — is `rcad-gcs`'s, not this
+crate's (§1).** Kernel-neutral: any CAD kernel
 or application can drive it; adapters live with the consumer. The benchmark tier is SolidWorks Motion
 (Adams kernel, the Inventor Dynamic Simulation lineage); like `rcad-gcs`:
 pure math, zero OCCT dependency, consumes numbers not B-rep, deterministic
@@ -25,12 +27,43 @@ output.
 | Output | Per-time state (per-body position/pose/velocity/acceleration) + **joint reactions (λ)** + energy/momentum audit |
 | Determinism | Entities numbered by stable key order (OndselSolver's lesson: name-dictionary order → reproducible equation numbering); no parallelism; same input → same output |
 | Errors | `{code, detail, hint}` data, never a panic at the boundary |
+| Constraint solving | **`rcad-gcs`'s** (its `rigid3d` family: mates, distance/angle/concentric/point-on-plane, joints, drives, gears, kinematic limits, drag). This crate adds the time domain on top — velocity and acceleration levels, reactions, forces, contact, integration — and **no constraint types of its own** beyond the joint set it simulates (see "No second constraint solver" below) |
 | Consumers | **Kernel-neutral library.** Any CAD kernel or application may use it; every adapter (assembly → `System` conversion, mate mapping, units, result presentation) is the consumer's and lives in the consumer's code. This crate ships no kernel-specific code and no kernel dependency |
 | File discipline | single file < 2000 lines; English comments; `cargo check -p rcad-mbd` after each edit |
 
 **No kernel in the dependency graph**: the crate depends on math crates and
 `rcad-gcs` only; it never depends on a CAD kernel, B-rep or document model,
 and no kernel is assumed by its API.
+
+**No second constraint solver** (decided 2026-12-07): constraint solving
+lives in `rcad-gcs`, and this crate does not duplicate it. The boundary:
+- `rcad-gcs` handles position-level geometry: placing parts by mates
+  (distance, angle, parallel, concentric, point on plane, face mates),
+  dragging and driving an assembly, and holding a joint coordinate inside
+  a kinematic range.
+- This crate handles the time domain: it takes an assembled pose and the
+  joints between markers and adds velocity and acceleration levels,
+  reactions, forces, contact and integration.
+
+New features are checked against that line:
+- **No new constraint types.** A mate with no joint here (a point-point
+  distance, say) is either mapped by the consumer's adapter onto the
+  joint set, or it stays a placement constraint solved by `rcad-gcs`. The
+  distance-between-points primitive once listed for later is dropped for
+  that reason.
+- **A dynamic effect of a geometric idea is a force element, not a
+  constraint.** A joint's end stops in a dynamic run are an impact force
+  on the joint coordinate (Adams `BISTOP`), not a kinematic limit.
+- **Curves stay in `rcad-gcs`.** A cam or curve contact, if one comes,
+  would be a force-based contact reusing `rcad-gcs`'s curve types.
+
+The joint equations this crate already carries (M1/M1.5) overlap
+`rcad-gcs`'s at the position level. They stay, because the time domain
+needs what `rcad-gcs` does not have: velocity- and acceleration-level
+terms, second derivatives and reactions. Merging the position level is
+possible but would first have to align the conventions: `rcad-gcs`
+measures joint angles in (−π, π] while this crate unwraps them across
+turns, and the two frame orders differ. It is not planned.
 
 ## 2. Benchmark definition: what counts as "commercial grade"
 
@@ -159,9 +192,10 @@ Onshape / Fusion / CATIA DMU):
   trace paths, point and marker kinematics, Adams-style relative measures
   expressed in a reference marker, joint coordinates with rate and
   acceleration. **Done** — Tier A against the crank-slider closed form.
-- Left for later: a distance-between-points primitive (Ondsel
-  `SphSphJoint`), mate-level conversion from `rcad-gcs::rigid3d`
-  constraints (the consumer's adapter).
+- Not here: a distance-between-points primitive (Ondsel `SphSphJoint`)
+  is a placement constraint, so it stays with `rcad-gcs` (§1, no second
+  constraint solver). Mate-level conversion from `rcad-gcs::rigid3d`
+  constraints is the consumer's adapter.
 
 ### M2 review — decided (2026-11-14)
 **Index-3 HHT-α** (the Adams HHT integrator), **no Baumgarte** (that belongs

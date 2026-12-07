@@ -12,6 +12,23 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Docs: no second constraint solver
+
+- The boundary with `rcad-gcs` is now written down in ROADMAP §1,
+  `docs/INTEGRATING.md` §1 and the README. Constraint solving belongs to
+  `rcad-gcs`: placing parts by mates, dragging, kinematic ranges. This
+  crate adds the time domain and no constraint types beyond its joint
+  set.
+  - A mate with no joint counterpart stays a placement constraint.
+  - A dynamic effect of a geometric idea is a force element. A joint's
+    end stops, for example, are an impact force on its coordinate, not a
+    kinematic limit.
+- The distance-between-points primitive once listed for later is dropped
+  for that reason.
+- ROADMAP §0 now says what the crate takes from `rcad-gcs`: the Newton
+  core, not its rigid-pose family.
+- The README's milestone table gains M5 and the Chrono cross-check.
+
 ### Tier C: the multibody cases against Chrono
 
 - `tier_c_matches_chrono` runs five of the six multibody cases against

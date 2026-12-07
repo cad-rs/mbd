@@ -21,6 +21,22 @@ adapter`; `tests/adapter.rs` checks it against the closed form).
 Nothing in the crate reads geometry, B-rep or a document model: mass
 properties, frames and joint choices arrive as numbers.
 
+**Constraint solving is `rcad-gcs`'s, not this crate's.** These are
+position-level geometry and belong to `rcad-gcs` (its `rigid3d` family):
+- placing parts by mates (distance, angle, parallel, concentric, point on
+  plane, face mates),
+- dragging or driving an assembly by hand,
+- holding a joint inside a kinematic range.
+
+Solve the placement there first. This crate then takes the assembled pose
+and the joints between markers and adds the time domain: velocities,
+accelerations, reactions, forces, contact, integration. It has no
+constraint types beyond the joint set of §3. Map each mate onto that set
+in your adapter. A mate with no counterpart (a fixed point-point distance,
+say) is a placement constraint and stays with `rcad-gcs`. The dynamic side
+of a geometric idea comes as a force element, not a constraint: a contact
+rather than a non-penetration constraint.
+
 ## 2. Units, frames, conventions
 
 - **SI everywhere**: kg, m, s, rad, N, N·m. Convert at the boundary
@@ -35,7 +51,8 @@ properties, frames and joint choices arrive as numbers.
 - **Grounded** bodies are fixed in the world (mass may be 0); every free
   body needs a positive mass.
 - Author the system **at an assembled pose**; the position solve closes
-  small gaps (minimum-norm Newton), but it is not a mate-placement solver.
+  small gaps (minimum-norm Newton), but it is not a mate-placement solver
+  (placement is `rcad-gcs`'s, §1).
 
 ## 3. Markers and joints
 

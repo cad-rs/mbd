@@ -7,6 +7,13 @@ dependency. Any CAD kernel or application can use it; the adapter from its
 own assembly model to a `System` (and the presentation of the results) is
 the consumer's code.
 
+Constraint solving — placing parts by mates, dragging an assembly,
+kinematic ranges — is [`rcad-gcs`](https://github.com/cad-rs/gcs)'s. This
+crate takes an assembled pose and adds the time domain: velocities,
+accelerations, reactions, forces, contact, integration. It adds no
+constraint solver of its own; [`ROADMAP.md`](ROADMAP.md) §1 draws the
+line.
+
 | Milestone | What it is | State |
 |-----------|------------|-------|
 | M0 | Data model: `Body` / `Marker` / `Joint` / `Driver` / `ForceElement` / `System`, deterministic tables, `{code,detail,hint}` gates | **done** |
@@ -15,8 +22,9 @@ the consumer's code.
 | M2 | Forward dynamics, index-3 HHT-α with error control, static equilibrium, joint reactions | **done** (Tier A closed forms, momentum audit; Tier B reactions vs OndselSolver ≤ 1.4e-10 N) |
 | M3 | Force library: function forces (time / state curves), follower loads, line forces, preloaded springs, joint spring-dampers, bushings, work audit | **done** |
 | perf | Sparse per-step work: owner-local Jacobian, coloured differences, sparse LDLᵀ | **done** (100-body chain ≈ 2.3 s per simulated second) |
-| Tier C | MuJoCo cross-check via the MJCF export (5 cases, ≤ 2.5e-6 m) | **done** |
+| Tier C | Cross-checks against MuJoCo (MJCF export, 6 cases, ≤ 2.5e-6 m) and Project Chrono (5 multibody cases to the same limits; the contact cases macroscopically) | **done** |
 | M4 | Kernel-neutral integration surface: study API, result tables (serde + CSV), integrator's guide ([`docs/INTEGRATING.md`](docs/INTEGRATING.md)) + sample adapter | **done** |
+| M5 | Joint friction (Stribeck, load-dependent); penalty contact on primitives (point, sphere, capsule, box, plane) with friction, rolling and spin; contact events in the step control | **done** (Tier A closed forms; Tier C against MuJoCo and Chrono) |
 
 ## How it models
 
