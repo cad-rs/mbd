@@ -200,12 +200,16 @@ fn tier_c_contact_matches_mujoco_macroscopically() {
 
 /// Contact against Project Chrono's SMC contact, a penalty contact like
 /// this crate's — Hooke (linear) and Hertz (`e = 3/2`) laws taken as they
-/// are, so a Hertz impact's duration is compared too — on the cases it can
-/// model (`cases::chrono_scene`; rolling and spin friction are in its NSC
-/// contact only). References in `tests/tier_c/chrono/`. Chrono 10.0.0 at a
-/// 1 µs step agrees to ≤ 1.7e-4 relative, the rolling speed aside (6.1e-4:
-/// this crate rolls a resting ball on `r − δ/2`); halving its step moves
-/// no quantity by more than 1.2e-5.
+/// are, so a Hertz impact's duration is compared too (`cases::chrono_scene`).
+/// Rolling and spin friction run in Chrono's NSC contact, which alone has
+/// them, with a compliant normal of the same stiffness. References in
+/// `tests/tier_c/chrono/`. Chrono 10.0.0 agrees to ≤ 1.7e-4 relative, with
+/// two exceptions. The rolling speed differs by 6.1e-4, because this crate
+/// rolls a resting ball on `r − δ/2`. Rolling resistance differs by
+/// 7.9e-4, because Chrono's NSC projects rolling friction together with the
+/// sliding friction and leaves the ball slipping at its contact point; the
+/// deceleration itself agrees. Halving the SMC step moves no quantity by more than
+/// 1.2e-5 (`tests/tier_c/README.md`).
 #[test]
 fn tier_c_contact_matches_chrono_macroscopically() {
     let mut failures = Vec::new();

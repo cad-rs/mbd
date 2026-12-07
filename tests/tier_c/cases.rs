@@ -772,7 +772,9 @@ fn rolling_resistance() -> ContactCase {
         // MuJoCo 4.0.1: observed 4.7e-4 and 3.8e-4.
         tolerance: 1.5e-3,
         linearize_at: None,
-        chrono: None,
+        // Chrono 10.0.0 (NSC): observed 7.9e-4 and 7.4e-4 — its ball
+        // slips under rolling friction; the deceleration agrees (README).
+        chrono: Some(2e-3),
         same_law_only: &[],
     }
 }
@@ -868,7 +870,8 @@ fn spinning_ball() -> ContactCase {
         // MuJoCo 4.0.1: observed 2.6e-5 and 3.2e-6.
         tolerance: 1.5e-3,
         linearize_at: None,
-        chrono: None,
+        // Chrono 10.0.0 (NSC): observed 1.3e-5 and 1.5e-5.
+        chrono: Some(2e-4),
         same_law_only: &[],
     }
 }
@@ -1185,12 +1188,13 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
 /// with the gravity, every free body (mass, principal inertia about its
 /// origin, initial pose and velocities, world frame) and every contact
 /// (its two geometries — on a free body in that body's frame, on the
-/// ground in the world —, the `IMPACT` law and the dynamic friction
-/// coefficient). Chrono's SMC contact takes it as is: the linear law as
-/// its Hooke model, `e = 3/2` as its Hertz model. Refused: bodies whose
-/// centre of mass is off their origin or whose inertia is not diagonal
-/// (no case has one), points, exponents other than 1 and 3/2, and
-/// rolling or spin friction (Chrono has them in its NSC contact only).
+/// ground in the world —, the `IMPACT` law, the dynamic friction
+/// coefficient and the rolling and spin levers). Chrono's SMC contact
+/// takes it as is: the linear law as its Hooke model, `e = 3/2` as its
+/// Hertz model; a scene with rolling or spin friction runs in Chrono's NSC
+/// contact, which alone has them (the runner says how). Refused: bodies
+/// whose centre of mass is off their origin or whose inertia is not
+/// diagonal (no case has one), points, and exponents other than 1 and 3/2.
 pub fn chrono_scene(sys: &System) -> Result<String, String> {
     use serde_json::json;
     let v = |v: DVec3| json!([v.x, v.y, v.z]);
@@ -1230,9 +1234,6 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
         if impact.exponent != 1.0 && impact.exponent != 1.5 {
             return Err(format!("contact {}: Chrono's SMC laws are linear (Hooke) and e = 3/2 (Hertz)", id.0));
         }
-        if friction.is_some_and(|f| f.rolling.is_some() || f.spin.is_some()) {
-            return Err(format!("contact {}: Chrono has rolling and spin friction in its NSC contact only", id.0));
-        }
         let mut geometries = Vec::new();
         for g in [first, second] {
             let marker = &sys.markers[&g.marker()];
@@ -1266,6 +1267,8 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
             "exponent": impact.exponent,
             "damping": impact.damping,
             "mu": friction.map(|f| f.mu_dynamic),
+            "rolling": friction.and_then(|f| f.rolling).map(|c| c.lever),
+            "spin": friction.and_then(|f| f.spin).map(|c| c.lever),
         }));
     }
     let scene = json!({

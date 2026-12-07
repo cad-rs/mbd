@@ -34,8 +34,8 @@ micromamba create -r <root> -p <env> -c projectchrono -c conda-forge pychrono=10
 ```
 
 The export writes the Chrono scenes (`<case>.chrono.json`, listed in
-`chrono.txt`) next to the MJCF files; the eight cases take about ten
-seconds.
+`chrono.txt`) next to the MJCF files; the ten cases take about half a
+minute.
 
 ## What is compared
 
@@ -172,9 +172,22 @@ Friction has no tangential spring; a tangential damping of `1e4/s · m`
 saturates at `μ·N` above a few 1e-4 m/s of slip, which makes Chrono's
 Coulomb friction a regularized one, like this crate's. A plane becomes a
 20 m × 20 m box, 2 m thick, with its top face on the plane, and every
-ground geometry is its own fixed body. Two cases are left out, because
-Chrono has rolling and spin friction in its NSC (complementarity) contact
-only: `rolling_resistance` and `spinning_ball`.
+ground geometry is its own fixed body.
+
+**Rolling and spin friction** exist only in Chrono's NSC
+(complementarity) contact, so `rolling_resistance` and `spinning_ball`
+run there: `ChSystemNSC`, the APGD cone solver, a 10 µs step. Chrono's
+rolling and spinning friction coefficients are lengths, the torque being
+the coefficient times the normal force, which is this crate's lever. The
+normal is made compliant to match: a compliance `1/k` is a spring `k`
+solved implicitly, and a damping factor `c/k` gives the damper `c`. Each
+shape gets half the compliance, because Chrono adds the two shapes'
+compliances (springs in series); with the full value on each, the ball
+sank to twice the penetration. A resting ball then sits at this crate's
+`mg/k` (49.90187 mm against 49.90193). Sliding, rolling and spin
+friction are rigid there: Coulomb without a regularization. A rigid
+normal instead let the initial penetration recover at Chrono's
+0.6 m/s cap, which threw the ball 15 mm up.
 
 Three Chrono details the runner works around:
 - **The capsule's axis.** Chrono 10.0.0's Bullet capsule lies along its
@@ -208,11 +221,26 @@ Three Chrono details the runner works around:
 | `capsule_on_box` | slide distance; time to 90 % of it | 8.4e-5; 1.7e-4 | 5e-4 |
 | `box_on_box` | slide distance; time to 90 % of it | 4.8e-5; 9.6e-5 | 3e-4 |
 | `hertz_impact` (Hertz as is) | restitution; peak penetration; contact duration | 2.1e-6; 1.4e-5; 3.3e-5 | 2e-4 |
+| `rolling_resistance` (NSC) | speed at the end; distance at 0.5 s | 7.9e-4; 7.4e-4 | 2e-3 |
+| `spinning_ball` (NSC) | angle turned; spin at the end | 1.3e-5; 1.5e-5 | 2e-4 |
 
 The rolling speed is the force point again. This crate rolls a resting
 ball on `r − δ/2`, 5.6e-4 below the full radius, and Chrono applies the
 force at the ball's surface (0.714322 m/s, against 5/7 = 0.714286 on the
 full radius).
+
+`rolling_resistance` is the one case where Chrono's model shows, much as
+MuJoCo's does. Chrono's NSC contact projects the rolling friction
+together with the sliding friction and the normal, and the ball keeps
+slipping forward at its contact point: 1.35e-3 m/s at μ = 2, while it
+rides 0.04 mm high. Setting up that slip at the start moves 6.7e-4 m/s
+from spin into speed, and that is the whole difference. The
+deceleration itself, fitted over 0.1–0.5 s, matches the closed form
+`lever·g·r/(I/m + r²)` to 0.06 %, and this crate's matches it to 0.03 %.
+The slip fades as the sliding friction grows: 9.7e-4 m/s at μ = 10 and
+1.9e-4 at μ = 100. The difference also moves with the step, by 1e-4
+between 20 µs and 2 µs. Spin friction does not couple: `spinning_ball`
+agrees to 1.5e-5 at every step.
 
 The runner imports `pychrono.core` alone. The package's `__init__`
 imports every module it ships, and one of them stops on a modal "Failed

@@ -1,7 +1,8 @@
 """Tier C Chrono reference runner: simulate every exported Chrono scene
 (<case>.chrono.json, listed in chrono.txt) with Project Chrono's SMC
-penalty contact and write <out>/<case>.json in the MuJoCo reference format
-(body-frame poses and energy per output time).
+penalty contact — or its NSC contact where the scene has rolling or spin
+friction, which only NSC has — and write <out>/<case>.json in the MuJoCo
+reference format (body-frame poses and energy per output time).
 Usage: run_chrono.py <export dir> <output dir>."""
 
 import importlib.util
@@ -39,6 +40,11 @@ chrono = load_core()
 # start: the step sets the accuracy (first order), see tests/tier_c/README.md.
 STEP = 1.0e-6
 
+# The NSC contact is solved implicitly, as a complementarity problem per
+# step (first order too); its step and the iterations of its solver.
+NSC_STEP = 1.0e-5
+NSC_ITERATIONS = 200
+
 # The fixed ground's mass: Chrono's contact damping takes the pair's
 # effective mass from both bodies' masses, fixed ones included.
 GROUND_MASS = 1.0e30
@@ -75,16 +81,30 @@ def quat(q):
     return chrono.ChQuaterniond(*q)
 
 
+def is_nsc(scene) -> bool:
+    return any(c.get("rolling") or c.get("spin") for c in scene["contacts"])
+
+
 def build(scene):
-    system = chrono.ChSystemSMC()
-    system.SetCollisionSystemType(chrono.ChCollisionSystem.Type_BULLET)
-    system.SetGravitationalAcceleration(vec(scene["gravity"]))
     exponents = {c["exponent"] for c in scene["contacts"]}
     if len(exponents) != 1:
         raise ValueError("Chrono's SMC force model is one per system")
     hertz = exponents.pop() == 1.5
-    system.SetContactForceModel(chrono.ChSystemSMC.Hertz if hertz else chrono.ChSystemSMC.Hooke)
-    system.UseMaterialProperties(False)
+    if is_nsc(scene):
+        if hertz:
+            raise ValueError("the NSC contact's compliance is linear")
+        system = chrono.ChSystemNSC()
+        # Rolling and spin friction need a cone solver: APGD.
+        system.SetSolverType(chrono.ChSolver.Type_APGD)
+        solver = system.GetSolver().AsIterative()
+        solver.SetMaxIterations(NSC_ITERATIONS)
+        solver.SetTolerance(1.0e-12)
+    else:
+        system = chrono.ChSystemSMC()
+        system.SetContactForceModel(chrono.ChSystemSMC.Hertz if hertz else chrono.ChSystemSMC.Hooke)
+        system.UseMaterialProperties(False)
+    system.SetCollisionSystemType(chrono.ChCollisionSystem.Type_BULLET)
+    system.SetGravitationalAcceleration(vec(scene["gravity"]))
     # Hertz: kn = sqrt(R·δ)·kn_material, R the effective curvature radius.
     chrono.ChCollisionInfo.SetDefaultEffectiveCurvatureRadius(1.0)
     owners = [g["body"] for c in scene["contacts"] for g in c["geometries"] if g["body"]]
@@ -114,12 +134,25 @@ def build(scene):
     for c in scene["contacts"]:
         masses = [bodies[g["body"]][1]["mass"] if g["body"] else math.inf for g in c["geometries"]]
         effective = 1.0 / sum(1.0 / m for m in masses)
-        material = chrono.ChContactMaterialSMC()
-        material.SetKn(c["stiffness"])
-        material.SetGn(c["damping"] / effective)
-        material.SetKt(0.0)
-        material.SetGt(TANGENTIAL_DAMPING if c["mu"] else 0.0)
-        material.SetFriction(c["mu"] or 0.0)
+        if isinstance(system, chrono.ChSystemNSC):
+            # The normal is compliant — a spring 1/compliance with damping
+            # dampingF/compliance, solved implicitly — so a resting body
+            # sinks to this crate's penetration; sliding, rolling and spin
+            # friction are rigid (Coulomb, no regularization).
+            material = chrono.ChContactMaterialNSC()
+            # Two shapes' compliances add (springs in series): half each.
+            material.SetCompliance(0.5 / c["stiffness"])
+            material.SetDampingF(c["damping"] / c["stiffness"])
+            material.SetFriction(c["mu"] or 0.0)
+            material.SetRollingFriction(c.get("rolling") or 0.0)
+            material.SetSpinningFriction(c.get("spin") or 0.0)
+        else:
+            material = chrono.ChContactMaterialSMC()
+            material.SetKn(c["stiffness"])
+            material.SetGn(c["damping"] / effective)
+            material.SetKt(0.0)
+            material.SetGt(TANGENTIAL_DAMPING if c["mu"] else 0.0)
+            material.SetFriction(c["mu"] or 0.0)
         material.SetRestitution(0.0)
         for g in c["geometries"]:
             owner = bodies[g["body"]][0] if g["body"] else ground()
@@ -153,7 +186,9 @@ def build(scene):
 
 def run(scene, end: float, hout: float) -> dict:
     system, bodies = build(scene)
-    steps = round(hout / STEP)
+    nsc = is_nsc(scene)
+    step = NSC_STEP if nsc else STEP
+    steps = round(hout / step)
     count = round(end / hout)
     names = sorted(bodies)
     gravity = scene["gravity"]
@@ -178,10 +213,10 @@ def run(scene, end: float, hout: float) -> dict:
     record(0.0)
     for k in range(1, count + 1):
         for _ in range(steps):
-            system.DoStepDynamics(STEP)
+            system.DoStepDynamics(step)
         record(k * hout)
     return {
-        "source": f"Chrono {chrono_version()}, SMC, dt = {STEP}",
+        "source": f"Chrono {chrono_version()}, {'NSC' if nsc else 'SMC'}, dt = {step}",
         "times": times,
         "bodies": out,
         "energy": energy,

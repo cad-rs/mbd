@@ -12,6 +12,26 @@
 
 ## Unreleased (M1 + M1.5 + M2 + M3 + M4 complete, performance channel, Tier C, M5-1 joint friction, M5-2 contact, M5-3 contact cross-check)
 
+### Tier C: rolling and spin friction against Chrono's NSC contact
+
+- Chrono has rolling and spin friction only in its NSC (complementarity)
+  contact, and `rolling_resistance` and `spinning_ball` now run there.
+  `cases::chrono_scene` exports the levers, and the runner switches to
+  `ChSystemNSC` with the APGD cone solver and a 10 µs step. Chrono's
+  coefficients are lengths (torque = coefficient × normal force), which
+  is the lever. The normal is compliant, a spring `k` with damper `c`
+  solved implicitly, so a resting ball sits at this crate's `mg/k`. Each
+  shape gets half the compliance because Chrono adds the two shapes'
+  compliances.
+- Spin friction agrees to 1.5e-5. Rolling resistance agrees to 7.9e-4
+  (tolerance 2e-3). Chrono's NSC projects rolling friction together with
+  the sliding friction and the normal, so its ball keeps slipping at the
+  contact point (1.35e-3 m/s at μ = 2), which moves 6.7e-4 m/s from spin
+  into speed at the start. The deceleration itself matches the closed
+  form to 0.06 % (this crate's to 0.03 %). The slip fades as μ grows, and
+  the Tier C README records the sweep. All ten contact cases now have a
+  Chrono reference.
+
 ### Contact: two planes stay refused, now with the reason and the substitute
 
 - A plane is an unbounded half-space, and two of them overlap without

@@ -379,8 +379,11 @@ meaningful, as `rubbing_pendulum` already shows for friction.
   `tests/tier_c/run_chrono.py`). That includes a Hertz impact's contact
   duration, which the MuJoCo test can only print. Eight cases agree to
   ≤ 1.7e-4 relative, and the rolling speed to 6.1e-4 (the force point
-  again). Rolling and spin friction exist only in Chrono's NSC contact
-  and are not compared.
+  again). Rolling and spin friction run in Chrono's NSC contact (a
+  compliant normal of the same stiffness). Spin friction agrees to
+  1.5e-5. Rolling resistance agrees to 7.9e-4, because Chrono projects it
+  together with the sliding friction and its ball slips; the
+  deceleration itself agrees to 0.06 %.
 
 ## 5. Module layout
 
