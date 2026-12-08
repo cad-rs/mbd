@@ -102,7 +102,7 @@ const ASSEMBLY_TOL: f64 = 1.0e-8;
 
 /// Ridders' differences: the largest first step along a unit direction (m
 /// and rad, or m/s and rad/s), the ratio between steps, how many steps.
-const FIRST_STEP: f64 = 1.0e-3;
+pub(crate) const FIRST_STEP: f64 = 1.0e-3;
 const STEP_RATIO: f64 = 2.0;
 const STEPS: usize = 12;
 
@@ -725,7 +725,7 @@ fn quotient(plus: &[f64], minus: &[f64], h: f64) -> Vec<f64> {
 /// Ridders' extrapolation of a derivative from central difference
 /// quotients `quotient(h)` at steps shrinking from `first` (Neville's
 /// tableau in `h²`): the entry with the smallest error estimate.
-fn ridders(first: f64, quotient: impl Fn(f64) -> Result<Vec<f64>, MbdError>) -> Result<Vec<f64>, MbdError> {
+pub(crate) fn ridders(first: f64, quotient: impl Fn(f64) -> Result<Vec<f64>, MbdError>) -> Result<Vec<f64>, MbdError> {
     let ratio2 = STEP_RATIO * STEP_RATIO;
     let mut previous: Vec<Vec<f64>> = Vec::new();
     let mut best: Option<(f64, Vec<f64>)> = None;

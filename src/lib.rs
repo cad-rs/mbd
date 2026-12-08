@@ -8,7 +8,7 @@
 //!
 //! Entry points: [`run_study`] (an analysis described as a [`Study`], one
 //! [`StudyResult`]); underneath, [`kinematic_sweep`], [`simulate`],
-//! [`static_equilibrium`], [`modal_analysis`], [`forward_dynamics`],
+//! [`static_equilibrium`], [`modal_analysis`], [`linear_plant`], [`forward_dynamics`],
 //! [`reactions`]. Exports for
 //! cross-checks: [`write_asmt`] (OndselSolver), [`write_mjcf`] (MuJoCo).
 //!
@@ -44,6 +44,7 @@ pub mod measure;
 pub mod merge;
 pub mod mjcf;
 pub mod modal;
+pub mod plant;
 pub mod reaction;
 pub mod sensor;
 pub mod study;
@@ -81,6 +82,7 @@ pub use kinematics::{
 pub use measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 pub use merge::{merge_fixed_groups, MergedSystem, Placement};
 pub use mjcf::write_mjcf;
+pub use plant::{linear_plant, Plant, PlantInput};
 pub use modal::{
     linearize, linearize_in_motion, modal_analysis, modal_analysis_in_motion, Linearization, ModalAnalysis, Mode,
     ModeShape, ReferenceFrame,

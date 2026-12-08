@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Linear plants: state-space models for control design
+
+- `linear_plant(sys, time, state, inputs, outputs)` is Adams/Linear's
+  `STATEMAT`: the mechanism linearized about a static equilibrium as
+  `ẋ = A·x + B·u`, `y = C·x + D·u` (`Plant`).
+  - Inputs (`PlantInput`) are an effort along a joint coordinate (a
+    motor), a force at a marker's origin or a torque on its body.
+  - Outputs are force-function `Argument`s: joint coordinates and rates,
+    distances and their rates.
+  - The states are the linearization's coordinates and their rates.
+    `D = 0`.
+- `Plant::frequency_response(ω)` gives `C·(iω·I − A)⁻¹·B + D`, the
+  transfer functions of a Bode plot (Adams/Vibration).
+- New error code `bad_plant` (an input with a zero or non-finite
+  direction). References to missing joints or markers are
+  `dangling_joint` / `dangling_marker`.
+- Tier A (`tests/plant_benchmarks.rs`), frequency responses against
+  closed forms at several frequencies, to 1e-9:
+  - A damped, sprung pendulum: torque and centre-of-mass force in, and
+    angle, angular rate and a distance out, all from
+    `1/((mgL + k − Iω²) + i·cω)`.
+  - A double pendulum's 2×2 transfer matrix, two hinge torques to two
+    hinge angles, `H·(K − ω²M)⁻¹·E`.
+  - An inverted pendulum's unstable plant.
+  - The structure, the gates and the document.
+  - The position outputs' rate columns are differenced either way, so an
+    operating point off zero (the upright pendulum's π, a distance) does
+    not leak into them. A first version that read the output at a unit
+    velocity did, and the closed forms caught it.
+
 ### Flat-faced cams against Chrono
 
 - Two more cam cases run against Chrono 10.0.0, each with a flat face

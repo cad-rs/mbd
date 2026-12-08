@@ -87,6 +87,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Sensors (stop a run when a measure crosses a value) | after M5 **done** | Adams `SENSOR`, SolidWorks Motion / Inventor sensors: a force function's `Argument` against a threshold, located in the dynamic step control and in the kinematic and static sweeps |
 | Joint limits (end stops) | after M5 **done** | Adams `BISTOP`: the `IMPACT` law on a joint coordinate's overshoot, a force element (`JointLimit`); kinematic ranges are `gcs`'s. Tier C against MuJoCo's joint range and Chrono's lock-joint limit |
 | Modal analysis (natural frequencies, damping, mode shapes) | after M5 **done** | Adams/Linear `LINEAR/EIGENSOL`: the motion linearized about a static equilibrium in the joints' null space, constraint forces as geometric stiffness, eigenvalues by Francis QR; in motion too (rotor whirl, Campbell diagram), in the world frame or one turning with a body |
+| Linear plant (state-space A, B, C, D; frequency response) | after M5 **done** | Adams/Linear `STATEMAT` for control design: joint efforts, forces and torques in, force-function measures out, about a static equilibrium; `C(iωI − A)⁻¹B` for Bode plots (Adams/Vibration) |
 | Flexible bodies / control co-simulation | excluded | Different order of magnitude |
 
 **Red line**: no M5 field is pre-seeded in M0–M4 models.

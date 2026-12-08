@@ -428,6 +428,29 @@ need this.
     linearization, as in Adams.
 - There is no equilibrium gate in motion. Friction is left out, as at rest.
 
+**Linear plants** (`linear_plant(sys, time, state, inputs, outputs)`):
+Adams/Linear's `STATEMAT`, the state-space model `ẋ = A·x + B·u`,
+`y = C·x + D·u` about a static equilibrium, for control design.
+- **Inputs** (`PlantInput`), each a load per unit input:
+  - `JointEffort { joint, slot }`: an effort along a joint coordinate, as a
+    motor's.
+  - `Force { marker, direction }`: a force along a world direction at the
+    marker's origin.
+  - `Torque { marker, direction }`: a torque on the marker's body.
+- **Outputs**: any force-function `Argument`: a joint coordinate or rate,
+  a marker distance or its rate.
+- **States**: `x = (z, ż)` along the linearization's basis, so they are
+  not joint angles. Transfer functions do not depend on the choice.
+  Everything is a deviation from the operating point, and `D = 0`.
+- **Frequency response**: `Plant::frequency_response(ω)` gives
+  `C·(iω·I − A)⁻¹·B + D` per output and input as `[re, im]`, the numbers
+  of a Bode plot (Adams/Vibration's transfer functions). At `ω = 0` it is
+  the static gain.
+- A plant serializes, so its matrices can go to a control design tool.
+  Inputs or outputs on missing joints or markers are
+  `dangling_joint` / `dangling_marker`, a coordinate the joint lacks is
+  `slot_unsupported`, and a zero direction is `bad_plant`.
+
 ## 6. Redundancy
 
 Real assemblies are over-constrained (a planar linkage built from 3D
@@ -463,6 +486,7 @@ codes are stable strings (`codes::*`):
 | `friction_not_converged` | the friction load and the reaction it reads never settled |
 | `contact_unsupported` | a contact between two geometries with no contact model |
 | `not_in_equilibrium` / `modal_not_converged` | a modal analysis away from a static equilibrium / an eigenvalue iteration that did not settle |
+| `bad_plant` | a linear plant's input with a zero or non-finite direction |
 | `asmt_unsupported` / `mjcf_unsupported` | the OndselSolver `.asmt` / MuJoCo MJCF export cannot represent the input |
 
 ## 8. Determinism and serialization
