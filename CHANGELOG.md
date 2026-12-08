@@ -31,6 +31,12 @@
     operating point off zero (the upright pendulum's π, a distance) does
     not leak into them. A first version that read the output at a unit
     velocity did, and the closed forms caught it.
+- Tier C (`tests/tier_c/README.md`, "Linear plants"): the three modal
+  systems as plants from joint efforts to joint coordinates, against
+  MuJoCo 4.0.1's own linearization of the same pose and numpy's solve.
+  Agreement is ≤ 2.2e-10 of the largest response at each frequency, off
+  the diagonal too. `run_mujoco_modal.py` writes the plant references
+  from `plant.txt`, and its modal references are unchanged to the byte.
 
 ### Flat-faced cams against Chrono
 

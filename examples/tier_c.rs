@@ -80,5 +80,23 @@ fn export(dir: &Path) -> Result<(), String> {
 ", case.name));
         println!("wrote {}", path.display());
     }
-    std::fs::write(dir.join("modal.txt"), modal).map_err(|e| e.to_string())
+    std::fs::write(dir.join("modal.txt"), modal).map_err(|e| e.to_string())?;
+    // The plant cases use the modal cases' MJCF: name, case, inputs,
+    // outputs and frequencies per line.
+    let names = |joints: &[(multibody::JointId, multibody::DriverSlot)]| {
+        joints.iter().map(|(j, _)| format!("j{}", j.0)).collect::<Vec<_>>().join(",")
+    };
+    let mut plants = String::new();
+    for case in cases::plant_cases() {
+        let frequencies: Vec<String> = case.frequencies.iter().map(|w| format!("{w}")).collect();
+        plants.push_str(&format!(
+            "{} {} {} {} {}\n",
+            case.name,
+            case.case,
+            names(&case.inputs),
+            names(&case.outputs),
+            frequencies.join(",")
+        ));
+    }
+    std::fs::write(dir.join("plant.txt"), plants).map_err(|e| e.to_string())
 }

@@ -461,3 +461,36 @@ constraints have no load-dependent rest penetration, so their equilibrium
 is not this crate's. Those are checked against closed forms in
 `tests/modal_benchmarks.rs`. PyChrono 10.0.0's conda build ships without
 its `modal` module, so there is no Chrono reference.
+
+### Linear plants
+
+The same three systems are taken as linear plants (`cases::plant_cases`).
+The inputs are efforts on joints and the outputs those joints'
+coordinates:
+- the double pendulum's two hinges;
+- the cart pendulum's slide and hinge;
+- the spatial chain's two hinges. Its ball joint has no scalar coordinate,
+  and its free spin leaves no static gain, so it has no `ω = 0`.
+
+The export lists them in `plant.txt` (name, modal case, input and output
+joints, frequencies), and `run_mujoco_modal.py` writes
+`modal/plant_<case>.json`:
+- It applies a unit generalized force on each input's degree of freedom
+  to MuJoCo's own linearization of the pose, the same `M`, `K` and `C` as
+  above.
+- It solves `C·(iω·I − A)⁻¹·B` with numpy at each frequency.
+
+The joints of these cases all have their child on marker 2, so MuJoCo's
+coordinates and forces run with this crate's. The off-diagonal entries
+confirm it.
+
+`Plant::frequency_response` is matched entry by entry at every frequency,
+relative to the largest entry there:
+
+| case | frequencies (rad/s) | worst \|ΔG\| / largest, MuJoCo 4.0.1 | tolerance |
+|---|---|---|---|
+| `plant_double_pendulum` | 0, 2, 6, 15, 40 | 1.7e-10 | 1e-9 |
+| `plant_cart_pendulum` | 0, 3, 6, 12, 25 | 2.2e-10 | 1e-9 |
+| `plant_spatial_chain` | 1.5, 3, 8, 20 | 3.5e-11 | 1e-9 |
+
+The modal references are byte-identical after the runner learned plants.

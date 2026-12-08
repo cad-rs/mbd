@@ -8,7 +8,12 @@ tangent is its body-frame rotation vector). The mass matrix is MuJoCo's
 (mj_fullM); the stiffness and damping are central differences of its
 inverse dynamics, qfrc_inverse = M·qacc + qfrc_bias - qfrc_passive, in
 position (through mj_integratePos) and in velocity at qacc = 0. The
-eigenvalues of [[0, I], [-M^-1 K, -M^-1 C]] are numpy's (LAPACK)."""
+eigenvalues of [[0, I], [-M^-1 K, -M^-1 C]] are numpy's (LAPACK).
+
+The plant cases listed in <export dir>/plant.txt (name, modal case, input
+joints, output joints, frequencies) take the same linearization and write
+tests/tier_c/modal/<name>.json with its frequency response, a unit force on
+each input joint's degree of freedom to each output joint's coordinate."""
 
 import json
 import pathlib
@@ -20,7 +25,10 @@ import numpy as np
 STEP = 1e-6
 
 
-def linearize(xml: pathlib.Path) -> dict:
+def linearized(xml: pathlib.Path):
+    """MuJoCo's model of a case and its linearization about the keyframe
+    pose: the inverse-dynamics residual there, M, and the first-order form
+    [[0, I], [-M^-1 K, -M^-1 C]]."""
     model = mujoco.MjModel.from_xml_path(str(xml))
     data = mujoco.MjData(model)
     if model.nkey:
@@ -56,11 +64,43 @@ def linearize(xml: pathlib.Path) -> dict:
     state[:nv, nv:] = np.eye(nv)
     state[nv:, :nv] = -np.linalg.solve(mass, stiffness)
     state[nv:, nv:] = -np.linalg.solve(mass, damping)
+    return model, residual, mass, state
+
+
+def linearize(xml: pathlib.Path) -> dict:
+    _, residual, _, state = linearized(xml)
     values = sorted(np.linalg.eigvals(state), key=lambda s: (abs(s), s.real, s.imag))
     return {
         "source": f"MuJoCo {mujoco.__version__} inverse dynamics, central differences {STEP}, numpy {np.__version__} eigvals",
         "residual": residual,
         "eigenvalues": [[float(s.real), float(s.imag)] for s in values],
+    }
+
+
+def plant(xml: pathlib.Path, inputs: list, outputs: list, frequencies: list) -> dict:
+    """The frequency response C (i w I - A)^-1 B of the linearization, from
+    a unit generalized force on each input joint's degree of freedom to each
+    output joint's coordinate (scalar joints: hinges and slides)."""
+    model, residual, mass, state = linearized(xml)
+    nv = model.nv
+    dof = lambda name: int(model.jnt_dofadr[model.joint(name).id])
+    b = np.zeros((2 * nv, len(inputs)))
+    for j, name in enumerate(inputs):
+        force = np.zeros(nv)
+        force[dof(name)] = 1.0
+        b[nv:, j] = np.linalg.solve(mass, force)
+    c = np.zeros((len(outputs), 2 * nv))
+    for k, name in enumerate(outputs):
+        c[k, dof(name)] = 1.0
+    response = []
+    for w in frequencies:
+        g = c @ np.linalg.solve(1j * w * np.eye(2 * nv) - state, b)
+        response.append([[[float(x.real), float(x.imag)] for x in row] for row in g])
+    return {
+        "source": f"MuJoCo {mujoco.__version__} inverse dynamics, central differences {STEP}, numpy {np.__version__} solve",
+        "residual": residual,
+        "frequencies": frequencies,
+        "response": response,
     }
 
 
@@ -71,6 +111,12 @@ def main() -> None:
         ref = linearize(src / f"{name}.xml")
         (dst / f"{name}.json").write_text(json.dumps(ref) + "\n")
         print(f"wrote {dst / (name + '.json')} ({len(ref['eigenvalues'])} eigenvalues, residual {ref['residual']:.2e})")
+    plants = src / "plant.txt"
+    for line in plants.read_text().splitlines() if plants.exists() else []:
+        name, case, inputs, outputs, frequencies = line.split()
+        ref = plant(src / f"{case}.xml", inputs.split(","), outputs.split(","), [float(w) for w in frequencies.split(",")])
+        (dst / f"{name}.json").write_text(json.dumps(ref) + "\n")
+        print(f"wrote {dst / (name + '.json')} ({len(ref['frequencies'])} frequencies)")
 
 
 if __name__ == "__main__":

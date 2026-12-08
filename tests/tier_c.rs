@@ -197,6 +197,50 @@ fn tier_c_modes_match_mujoco() {
     assert!(failures.is_empty(), "{failures:?}");
 }
 
+/// Linear plants against MuJoCo (`cases::plant_cases`): the modal cases
+/// seen from efforts on their joints to the joints' coordinates. MuJoCo's
+/// frequency response comes from its own linearization of the same pose,
+/// a unit force on each input's degree of freedom
+/// (`run_mujoco_modal.py`). At every frequency, each entry is matched
+/// relative to the largest entry. Observed against MuJoCo 4.0.1: see
+/// `tests/tier_c/README.md`.
+#[test]
+fn tier_c_plants_match_mujoco() {
+    let systems: std::collections::BTreeMap<&str, System> =
+        cases::modal_cases().into_iter().map(|c| (c.name, c.system)).collect();
+    let mut failures = Vec::new();
+    for case in cases::plant_cases() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/tier_c/modal/{}.json", case.name));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e} — see tests/tier_c/README.md", path.display()));
+        let reference: cases::PlantReference = serde_json::from_str(&text).unwrap();
+        assert!(reference.residual < 1e-9, "{}: not an equilibrium of MuJoCo's model", case.name);
+        assert_eq!(reference.frequencies, case.frequencies, "{}: regenerate the reference", case.name);
+        let sys = &systems[case.case];
+        let state = position_ic(sys, 0.0).unwrap();
+        let inputs: Vec<PlantInput> =
+            case.inputs.iter().map(|&(joint, slot)| PlantInput::JointEffort { joint, slot }).collect();
+        let outputs: Vec<Argument> =
+            case.outputs.iter().map(|&(joint, slot)| Argument::JointCoordinate { joint, slot }).collect();
+        let plant = linear_plant(sys, 0.0, &state, &inputs, &outputs).unwrap();
+        let mut worst: f64 = 0.0;
+        for (omega, theirs) in case.frequencies.iter().zip(&reference.response) {
+            let ours = plant.frequency_response(*omega);
+            let scale = theirs.iter().flatten().fold(0.0_f64, |m, g| m.max(g[0].hypot(g[1])));
+            for (row_ours, row_theirs) in ours.iter().zip(theirs) {
+                for (a, b) in row_ours.iter().zip(row_theirs) {
+                    worst = worst.max((a[0] - b[0]).hypot(a[1] - b[1]) / scale);
+                }
+            }
+        }
+        println!("{}: worst |ΔG| {worst:.2e} of the largest response ({})", case.name, reference.source);
+        if worst >= case.tolerance {
+            failures.push(format!("{}: {worst:.2e}", case.name));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
 /// A joint spring's MuJoCo `springref` is in MuJoCo's coordinate, which
 /// is zero at the exported pose: the free value less this crate's
 /// coordinate there, turned round when the child holds marker 1.

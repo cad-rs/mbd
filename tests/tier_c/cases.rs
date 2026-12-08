@@ -2000,6 +2000,68 @@ fn sprung(mut sys: System) -> System {
     sys
 }
 
+/// A Tier C plant case: a modal case's system (and its MJCF) seen as a
+/// linear plant, from efforts on joints to their coordinates. MuJoCo's
+/// frequency response from the same linearization
+/// (`run_mujoco_modal.py`, `plant.txt`) is compared with
+/// [`Plant::frequency_response`]. These cases' joints all have their child
+/// on marker 2, so MuJoCo's coordinates run with this crate's.
+pub struct PlantCase {
+    pub name: &'static str,
+    /// The modal case whose system and MJCF it uses.
+    pub case: &'static str,
+    /// Efforts in, coordinates out: hinges and slides.
+    pub inputs: Vec<(JointId, DriverSlot)>,
+    pub outputs: Vec<(JointId, DriverSlot)>,
+    /// rad/s, clear of resonances.
+    pub frequencies: Vec<f64>,
+    /// Worst deviation allowed, relative to the largest response at each
+    /// frequency.
+    pub tolerance: f64,
+}
+
+pub fn plant_cases() -> Vec<PlantCase> {
+    let hinge = |j: u64| (JointId(j), DriverSlot::Rotation);
+    let slide = |j: u64| (JointId(j), DriverSlot::Translation);
+    vec![
+        PlantCase {
+            name: "plant_double_pendulum",
+            case: "modal_double_pendulum",
+            inputs: vec![hinge(1), hinge(2)],
+            outputs: vec![hinge(1), hinge(2)],
+            frequencies: vec![0.0, 2.0, 6.0, 15.0, 40.0],
+            tolerance: 1e-9,
+        },
+        PlantCase {
+            name: "plant_cart_pendulum",
+            case: "modal_cart_pendulum",
+            inputs: vec![slide(1), hinge(2)],
+            outputs: vec![slide(1), hinge(2)],
+            frequencies: vec![0.0, 3.0, 6.0, 12.0, 25.0],
+            tolerance: 1e-9,
+        },
+        // The ball joint's free spin leaves no static gain: no ω = 0.
+        PlantCase {
+            name: "plant_spatial_chain",
+            case: "modal_spatial_chain",
+            inputs: vec![hinge(2), hinge(3)],
+            outputs: vec![hinge(2), hinge(3)],
+            frequencies: vec![1.5, 3.0, 8.0, 20.0],
+            tolerance: 1e-9,
+        },
+    ]
+}
+
+/// A MuJoCo plant reference: the inverse-dynamics residual at the pose,
+/// and per frequency the response `[re, im]` per output and input.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct PlantReference {
+    pub source: String,
+    pub residual: f64,
+    pub frequencies: Vec<f64>,
+    pub response: Vec<Vec<Vec<[f64; 2]>>>,
+}
+
 /// A MuJoCo modal reference: the largest inverse-dynamics force at the
 /// keyframe pose (how well it is an equilibrium of MuJoCo's model) and
 /// every eigenvalue `[re, im]` of the linearized motion.
