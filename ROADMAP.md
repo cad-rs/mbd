@@ -465,6 +465,32 @@ determinism tests (same input → same trajectory).
   the gap doc names (weighted-least-squares IC / redundant-constraint
   reporting / sparse ladder / analytic derivatives) enter `gcs`'s own
   ledger on demand, not as a prerequisite of this card.
+- `gcs`, cams: a cam profile is gcs's sketch curves. Lines, arcs and
+  circles this crate reads from their parameters. gcs 0.2.0 also has
+  ellipses, ellipse arcs, splines (NURBS) and offset curves, but it
+  evaluates them only inside the crate. A cam of those waits on a public
+  curve API in gcs, so the curve mathematics is written once, there:
+  1. **An owned curve value**: a curve taken out of a sketch with all it
+     needs, not borrowed from it.
+     - Its kind and parameters; a spline's degree, knots and weights;
+       for an offset, the curve it is of.
+     - `Clone`, `PartialEq`, `Debug`, and serde under the `serde`
+       feature, because it is stored in a `System` document.
+     - For example `Sketch::curve(id) -> Option<Curve>`.
+  2. **Evaluation**: the point, first and second derivatives at a
+     parameter (`C(t)`, `C′(t)`, `C″(t)`), what `curve::jet` computes
+     now.
+  3. **The piece's parameter range** `(t₀, t₁)`, and whether it closes on
+     itself (a whole circle, ellipse or closed spline).
+  4. **The nearest point** to a given point, global within the range and
+     clamped to it, to rounding (`curve::nearest`, with that promise).
+  5. **The extremes along a direction**: the parameters in the range
+     where `C′(t)·n = 0`, or at least the breaks a spline's pieces meet
+     at. A flat-faced follower rests on the outline's lowest points, and
+     a spline can have several.
+
+  Points 1–4 are what the roller and the knife edge need, and 5 is what
+  the flat face needs.
 - Consumers (any CAD kernel or application): they build `System`s
   from their own assembly models and present the results; their adapters
   and any legacy special-case solvers they retire are their own business.
