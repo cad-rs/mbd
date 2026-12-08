@@ -117,6 +117,39 @@ def disc_path(cx, cy, r):
     return path
 
 
+# A flat face against a cam: a rectangle this wide either way and this deep
+# behind the face, in the follower's plane (m).
+FACE_HALF_WIDTH = 0.2
+FACE_DEPTH = 0.02
+
+
+def face_path(position, rotation):
+    """A flat face (the marker's XY plane, material on its -Z side) as
+    Chrono's 2D path in its body's XY plane, the cam's: a long thin
+    rectangle whose top edge is the face, listed clockwise like any solid
+    here. Returned with the frame it is drawn in, the body's own."""
+    n = quat(rotation).Rotate(chrono.ChVector3d(0, 0, 1))
+    length = math.hypot(n.x, n.y)
+    nx, ny = n.x / length, n.y / length
+    tx, ty = -ny, nx
+    px, py = position[0], position[1]
+    w, h = FACE_HALF_WIDTH, FACE_DEPTH
+    corners = [
+        (px + w * tx, py + w * ty),
+        (px - w * tx, py - w * ty),
+        (px - w * tx - h * nx, py - w * ty - h * ny),
+        (px + w * tx - h * nx, py + w * ty - h * ny),
+    ]
+    area = 0.5 * sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(corners, corners[1:] + corners[:1]))
+    if area > 0.0:
+        corners.reverse()
+    path = chrono.ChLinePath()
+    for a, b in zip(corners, corners[1:] + corners[:1]):
+        path.AddSubLine(chrono.ChLineSegment(point2(*a), point2(*b)))
+    path.SetClosed(True)
+    return path, chrono.ChFramed()
+
+
 def profile_path(segments):
     """A cam profile (gcs's sketch curves) as Chrono's 2D path.
 
@@ -358,6 +391,10 @@ def build(scene):
             elif planar and g["shape"] == "sphere":
                 # A roller centred in the cam's plane: its disc there.
                 shape = chrono.ChCollisionShapePath2D(material, disc_path(0.0, 0.0, g["radius"]))
+            elif planar and g["shape"] == "plane":
+                # A flat-faced follower: the face across the cam's plane.
+                path, shape_frame = face_path(g["position"], g["rotation"])
+                shape = chrono.ChCollisionShapePath2D(material, path)
             elif planar:
                 raise ValueError(f"a cam profile against a {g['shape']} has no Chrono 2D shape")
             elif g["shape"] == "sphere":

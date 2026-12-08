@@ -8,6 +8,9 @@
 //!   against a flat face, quasi-statically: the lift is the support
 //!   function of the two circles' hull, through every hand-over between
 //!   arcs, lines and joins;
+//! - a circular-arc cam (four tangent convex arcs) against a flat face,
+//!   quasi-statically: the lift is the support of the arc whose normals
+//!   face the follower;
 //! - a roller resting in a notch on both flanks;
 //! - the gates and the document.
 
@@ -219,6 +222,66 @@ fn a_tangent_cam_from_a_gcs_sketch_lifts_by_its_hull() {
         worst = worst.max((frame.bodies[&BodyId(3)].position.y - expected).abs());
     }
     println!("tangent cam: worst {worst:.2e} m");
+    assert!(worst < 1e-11, "worst {worst:e} m");
+}
+
+/// A circular-arc cam: base and nose circles joined by convex flank arcs
+/// tangent to both (as in the Tier C cases). It is convex, and each arc's
+/// outward normals sweep its own span of directions, so a flat face above
+/// it rests at the support `h = c_i·u + r_i` of the arc whose span holds
+/// the face's normal `u`, less `mg/k`. The cam turns a full turn in a static
+/// study seeded from each last pose. That takes the hand-over at the four
+/// smooth joins between arcs, and the settling where the cam falls away.
+#[test]
+fn a_circular_arc_cam_lifts_a_flat_face_by_its_arcs() {
+    let (rb, rn, d, rho, k): (f64, f64, f64, f64, f64) = (0.04, 0.015, 0.05, 0.08, 1.0e7);
+    let x = (d * d - (rho - rn).powi(2) + (rho - rb).powi(2)) / (2.0 * d);
+    let y = ((rho - rb).powi(2) - x * x).sqrt();
+    let (upper, lower, nose) = (DVec2::new(x, -y), DVec2::new(x, y), DVec2::new(d, 0.0));
+    let angle = |v: DVec2| v.y.atan2(v.x);
+    let arcs = [
+        (DVec2::ZERO, rb, angle(-upper), angle(-lower)),
+        (lower, rho, angle(-lower), angle(nose - lower)),
+        (nose, rn, angle(nose - lower), angle(nose - upper)),
+        (upper, rho, angle(nose - upper), angle(-upper)),
+    ];
+    let segments: Vec<ProfileSegment> = arcs.iter().map(|&(c, r, a, b)| ProfileSegment::arc(c, r, a, b)).collect();
+    // The support along the cam-frame direction at angle `phi`.
+    let support = |phi: f64| -> f64 {
+        let u = DVec2::new(phi.cos(), phi.sin());
+        let (c, r, _, _) = arcs
+            .iter()
+            .find(|(_, _, a, b)| (phi - a).rem_euclid(2.0 * PI) <= (b - a).rem_euclid(2.0 * PI))
+            .expect("the arcs' normals go all the way round");
+        c.dot(u) + r
+    };
+    let sag = FOLLOWER * G / k;
+    let sys = cam_rig(
+        segments,
+        |m| ContactGeometry::Plane { marker: m },
+        face_down(),
+        (rb - sag, 0.0),
+        linear(k, 0.0),
+    );
+    let study = Study {
+        name: "lift".into(),
+        analysis: Analysis::Static,
+        output: TimeGrid::Uniform {
+            start: 0.0,
+            end: 2.0 * PI / RATE,
+            step: 0.002,
+        },
+        measures: Vec::new(),
+        reactions: false,
+    };
+    let result = run_study(&sys, &study).unwrap();
+    let mut worst: f64 = 0.0;
+    for frame in &result.frames {
+        // World +Y in the cam's frame, turned by −θ.
+        let expected = support(FRAC_PI_2 - RATE * frame.time) - sag;
+        worst = worst.max((frame.bodies[&BodyId(3)].position.y - expected).abs());
+    }
+    println!("circular-arc cam: worst {worst:.2e} m");
     assert!(worst < 1e-11, "worst {worst:e} m");
 }
 

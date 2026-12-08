@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Flat-faced cams against Chrono
+
+- Two more cam cases run against Chrono 10.0.0, each with a flat face
+  under the cam: the eccentric circle (≤ 1.7e-7) and a circular-arc cam
+  (≤ 7.5e-7). The circular-arc cam is the tangent cam's base and nose
+  circles joined by convex flank arcs of radius 80 mm, each internally
+  tangent to both.
+- Chrono's 2D contact has no segment-to-segment pair, so a face is
+  compared against cams of arcs only. `run_chrono.py` builds the face as a
+  thin clockwise rectangle in the follower's plane, its top edge on the
+  face. The knife edge has no Chrono shape and stays checked against
+  closed forms.
+- Tier A (`tests/cam_benchmarks.rs`): the circular-arc cam holds a flat
+  face at the support of the arc whose normals face it, `c_i·u + r_i`, to
+  2.5e-15 m over a turn. The study is seeded from each last pose, so the
+  solves settle where the cam falls away.
+- ROADMAP §7 lists the public curve API cams of ellipses, splines and
+  offsets wait on in gcs, so that the curve mathematics stays there.
+
 ## 0.4.0 (2026-12-08)
 
 Modal analysis in motion, cams, and static solves that settle onto their

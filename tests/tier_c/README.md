@@ -34,8 +34,8 @@ micromamba create -r <root> -p <env> -c projectchrono -c conda-forge pychrono=10
 ```
 
 The export writes the Chrono scenes (`<case>.chrono.json`, listed in
-`chrono.txt`) next to the MJCF files; the twenty cases take about
-seven minutes, half of it the two cams.
+`chrono.txt`) next to the MJCF files; the twenty-two cases take about
+ten minutes, most of it the four cams.
 
 ## What is compared
 
@@ -346,12 +346,12 @@ loading SDL3 library" dialog.
 
 ## Cams against Chrono
 
-Two cam cases (`cases::cam_cases`) run against Chrono only, since MuJoCo
+Four cam cases (`cases::cam_cases`) run against Chrono only, since MuJoCo
 has no cam geometry. A flywheel cam (2 kg, 0.02 kg·m² about its axis)
-turns freely from 10 rad/s on a revolute. A roller follower (0.5 kg,
-radius 10 mm) on a prismatic through the cam's axis is pressed onto it by
-gravity. The contact is linear (1e6 N/m, damped at ζ = 0.3 on the
-follower) and frictionless. The cams:
+turns freely from 10 rad/s on a revolute. A follower (0.5 kg) on a
+prismatic through the cam's axis is pressed onto it by gravity: a roller
+of radius 10 mm or a flat face. The contact is linear (1e6 N/m, damped at
+ζ = 0.3 on the follower) and frictionless. The cams:
 - `cam_eccentric_roller`: a circle of radius 40 mm, 10 mm off the axis. Its
   roller stays on it.
 - `cam_tangent_roller`: the tangent cam of `tests/cam_benchmarks.rs`.
@@ -359,6 +359,13 @@ follower) and frictionless. The cams:
     of radius 15 mm, 50 mm out.
   - On the nose the cam asks −15 m/s² of the roller, more than gravity
     gives. So the roller leaves the nose, flies, and lands again.
+- `cam_eccentric_flat`: the eccentric circle under a flat face.
+- `cam_arc_flat`: a circular-arc cam under a flat face.
+  - Its base and nose circles are the tangent cam's, joined by convex
+    flank arcs of radius 80 mm, each internally tangent to both
+    (`cases::arc_cam`).
+  - Its arcs hand the face on at four smooth joins.
+  - The face stays on it: the cam asks at most 5 m/s² of the follower.
 
 The quantities, measured alike on both tracks: the highest lift and when
 it comes, when the follower falls back through the middle of its travel,
@@ -379,8 +386,12 @@ Chrono 10.0.0's Bullet has some limits here, found by experiment:
 - The paths' radius argument makes no difference.
 - A disc resting on a segment sinks 4.908e-6 m, and on an arc 4.906e-6 m,
   against `mg/k` = 4.905e-6 m.
-- No point and no segment-to-segment contact, so the knife-edge and
-  flat-faced followers are not compared.
+- It has no point shape and no segment-to-segment contact. So the knife
+  edge is not compared, and a flat face is compared only against cams of
+  arcs: the face is a long thin rectangle (0.4 m by 20 mm, clockwise) in
+  the follower's plane, its top edge on the face, and the cam's arcs touch
+  that edge arc to segment. A tangent cam's straight flanks against the
+  face would be segment to segment.
 
 A system with both joints and SMC contact solves its joints with
 `ChSolverSparseQR`. This crate's damping sets in over 1 nm here, close to
@@ -392,6 +403,8 @@ from the nose is gradual.
 |---|---|---|---|
 | `cam_eccentric_roller` | peak lift; peak time; fall time; final lift; turn time | 5.6e-8; 9.4e-7; 1.2e-7; 5.8e-8; 7.3e-8 | 5e-6 |
 | `cam_tangent_roller` | the same | 5.1e-6; 4.5e-6; 1.3e-5; 8.0e-8; 2.7e-6 | 5e-5 |
+| `cam_eccentric_flat` | the same | 1.1e-7; 2.4e-8; 1.7e-7; 1.2e-7; 1.0e-7 | 5e-6 |
+| `cam_arc_flat` | the same | 3.2e-8; 7.5e-7; 5.8e-8; 4.7e-7; 1.7e-7 | 5e-6 |
 
 The tangent cam's differences sit where the roller leaves the nose and
 lands. Halving Chrono's step moves them by up to 4e-6: 4.5e-6, 4.1e-6,

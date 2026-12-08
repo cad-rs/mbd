@@ -1746,9 +1746,44 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
 /// pressed on it by gravity. Only Chrono has a contact for them (its 2D
 /// paths, `run_chrono.py`); MuJoCo has no cam geometry.
 pub fn cam_cases() -> Vec<ContactCase> {
+    use Follower::*;
     vec![
-        cam_case("cam_eccentric_roller", eccentric_cam(), 0.03, 5e-6),
-        cam_case("cam_tangent_roller", tangent_cam(), 0.04, 5e-5),
+        cam_case("cam_eccentric_roller", eccentric_cam(), 0.03, Roller, 5e-6),
+        cam_case("cam_tangent_roller", tangent_cam(), 0.04, Roller, 5e-5),
+        cam_case("cam_eccentric_flat", eccentric_cam(), 0.03, Flat, 5e-6),
+        cam_case("cam_arc_flat", arc_cam(), 0.04, Flat, 5e-6),
+    ]
+}
+
+/// What rides on a cam case's cam: a roller of radius [`ROLLER`] centred
+/// on the follower's origin, or a flat face through it, looking down.
+#[derive(Clone, Copy)]
+pub enum Follower {
+    Roller,
+    Flat,
+}
+
+/// A circular-arc cam: the tangent cam's base circle (0.04 about the
+/// axis) and nose circle (0.015 at 0.05) joined by convex flank arcs of
+/// radius 0.08, each internally tangent to both. It is arcs only, so
+/// Chrono's 2D contact takes it against a flat face's segment. Each tangent
+/// point lies on the line through the two centres, so neighbouring arcs
+/// share their end angles.
+pub fn arc_cam() -> Vec<ProfileSegment> {
+    use glam::DVec2;
+    let (rb, rn, d, rho): (f64, f64, f64, f64) = (0.04, 0.015, 0.05, 0.08);
+    // The flank centres: |c| = ρ − R_b and |c − N| = ρ − R_n.
+    let x = (d * d - (rho - rn).powi(2) + (rho - rb).powi(2)) / (2.0 * d);
+    let y = ((rho - rb).powi(2) - x * x).sqrt();
+    let (upper, lower, nose) = (DVec2::new(x, -y), DVec2::new(x, y), DVec2::new(d, 0.0));
+    let angle = |v: DVec2| v.y.atan2(v.x);
+    let (to_base_upper, to_nose_upper) = (angle(-upper), angle(nose - upper));
+    let (to_base_lower, to_nose_lower) = (angle(-lower), angle(nose - lower));
+    vec![
+        ProfileSegment::arc(DVec2::ZERO, rb, to_base_upper, to_base_lower),
+        ProfileSegment::arc(lower, rho, to_base_lower, to_nose_lower),
+        ProfileSegment::arc(nose, rn, to_nose_lower, to_nose_upper),
+        ProfileSegment::arc(upper, rho, to_nose_upper, to_base_upper),
     ]
 }
 
@@ -1779,27 +1814,42 @@ fn tangent_cam() -> Vec<ProfileSegment> {
     ]
 }
 
-/// `lift` is the cam's height under the roller at the start, where the
-/// roller is at rest; `tolerance` the relative difference allowed against
+/// `lift` is the cam's height under the follower at the start, where the
+/// follower is at rest; `tolerance` the relative difference allowed against
 /// Chrono. The damping sets in over a nanometre: Chrono's damps from first
 /// touch, which matters where the tangent cam throws the roller off its
 /// nose and catches it again (README).
-fn cam_case(name: &'static str, segments: Vec<ProfileSegment>, lift: f64, tolerance: f64) -> ContactCase {
+fn cam_case(
+    name: &'static str,
+    segments: Vec<ProfileSegment>,
+    lift: f64,
+    follower_kind: Follower,
+    tolerance: f64,
+) -> ContactCase {
     let (k, follower) = (1.0e6, 0.5);
     let mut sys = System::new(name);
     gravity(&mut sys, -DVec3::Y);
     ground(&mut sys);
     link(&mut sys, 2, 2.0, DVec3::ZERO, DVec3::new(0.01, 0.01, 0.02), DVec3::ZERO, DQuat::IDENTITY);
     sys.bodies.get_mut(&BodyId(2)).unwrap().angular_velocity = DVec3::new(0.0, 0.0, CAM_RATE);
-    // The roller starts at rest on its contact.
-    let start = lift + ROLLER - follower * STANDARD_GRAVITY / k;
+    // The follower starts at rest on its contact.
+    let reach = match follower_kind {
+        Follower::Roller => ROLLER,
+        Follower::Flat => 0.0,
+    };
+    let start = lift + reach - follower * STANDARD_GRAVITY / k;
     link(&mut sys, 3, follower, DVec3::ZERO, DVec3::splat(0.001), DVec3::new(0.0, start, 0.0), DQuat::IDENTITY);
     let along_y = DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2);
     marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
     marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
     marker(&mut sys, 3, 1, DVec3::ZERO, along_y);
     marker(&mut sys, 4, 3, DVec3::ZERO, along_y);
-    marker(&mut sys, 5, 3, DVec3::ZERO, DQuat::IDENTITY);
+    // A flat face looks down: the marker's Z (its outward normal) onto −Y.
+    let face = match follower_kind {
+        Follower::Roller => DQuat::IDENTITY,
+        Follower::Flat => DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+    };
+    marker(&mut sys, 5, 3, DVec3::ZERO, face);
     joint(&mut sys, 1, JointKind::Revolute, 1, 2);
     joint(&mut sys, 2, JointKind::Prismatic, 3, 4);
     sys.add_force(ForceElement::Contact {
@@ -1809,9 +1859,12 @@ fn cam_case(name: &'static str, segments: Vec<ProfileSegment>, lift: f64, tolera
             marker: MarkerId(2),
             segments,
         },
-        second: ContactGeometry::Sphere {
-            marker: MarkerId(5),
-            radius: ROLLER,
+        second: match follower_kind {
+            Follower::Roller => ContactGeometry::Sphere {
+                marker: MarkerId(5),
+                radius: ROLLER,
+            },
+            Follower::Flat => ContactGeometry::Plane { marker: MarkerId(5) },
         },
         impact: Impact {
             stiffness: k,
