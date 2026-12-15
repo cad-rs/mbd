@@ -25,17 +25,20 @@ import numpy as np
 STEP = 1e-6
 
 
-def linearized(xml: pathlib.Path):
+def linearized(xml: pathlib.Path, spin: dict = None):
     """MuJoCo's model of a case and its linearization about the keyframe
-    pose: the inverse-dynamics residual there, M, and the first-order form
-    [[0, I], [-M^-1 K, -M^-1 C]]."""
+    pose, at rest or with the joints of `spin` turning at their rates (a
+    steady motion): the inverse-dynamics residual there, M, and the
+    first-order form [[0, I], [-M^-1 K, -M^-1 C]]."""
     model = mujoco.MjModel.from_xml_path(str(xml))
     data = mujoco.MjData(model)
     if model.nkey:
         mujoco.mj_resetDataKeyframe(model, data, 0)
     nv = model.nv
     qpos0 = data.qpos.copy()
-    rest = np.zeros(nv)
+    qvel0 = np.zeros(nv)
+    for name, rate in (spin or {}).items():
+        qvel0[int(model.jnt_dofadr[model.joint(name).id])] = rate
 
     def inverse(qpos: np.ndarray, qvel: np.ndarray) -> np.ndarray:
         data.qpos[:] = qpos
@@ -49,15 +52,15 @@ def linearized(xml: pathlib.Path):
         mujoco.mj_integratePos(model, q, dq, 1.0)
         return q
 
-    residual = float(np.max(np.abs(inverse(qpos0, rest)))) if nv else 0.0
+    residual = float(np.max(np.abs(inverse(qpos0, qvel0)))) if nv else 0.0
     stiffness = np.zeros((nv, nv))
     damping = np.zeros((nv, nv))
     for i in range(nv):
         dq = np.zeros(nv)
         dq[i] = STEP
-        stiffness[:, i] = (inverse(moved(dq), rest) - inverse(moved(-dq), rest)) / (2 * STEP)
-        damping[:, i] = (inverse(qpos0, dq) - inverse(qpos0, -dq)) / (2 * STEP)
-    inverse(qpos0, rest)
+        stiffness[:, i] = (inverse(moved(dq), qvel0) - inverse(moved(-dq), qvel0)) / (2 * STEP)
+        damping[:, i] = (inverse(qpos0, qvel0 + dq) - inverse(qpos0, qvel0 - dq)) / (2 * STEP)
+    inverse(qpos0, qvel0)
     mass = np.zeros((nv, nv))
     mujoco.mj_fullM(model, data, mass)
     state = np.zeros((2 * nv, 2 * nv))
@@ -77,11 +80,13 @@ def linearize(xml: pathlib.Path) -> dict:
     }
 
 
-def plant(xml: pathlib.Path, inputs: list, outputs: list, frequencies: list) -> dict:
+def plant(xml: pathlib.Path, inputs: list, outputs: list, frequencies: list, spin: dict) -> dict:
     """The frequency response C (i w I - A)^-1 B of the linearization, from
     a unit generalized force on each input joint's degree of freedom to each
-    output joint's coordinate (scalar joints: hinges and slides)."""
-    model, residual, mass, state = linearized(xml)
+    output joint's coordinate (scalar joints: hinges and slides). In minimal
+    coordinates a spinning joint's angle is cyclic, so a steady spin is a
+    steady state here."""
+    model, residual, mass, state = linearized(xml, spin)
     nv = model.nv
     dof = lambda name: int(model.jnt_dofadr[model.joint(name).id])
     b = np.zeros((2 * nv, len(inputs)))
@@ -113,8 +118,11 @@ def main() -> None:
         print(f"wrote {dst / (name + '.json')} ({len(ref['eigenvalues'])} eigenvalues, residual {ref['residual']:.2e})")
     plants = src / "plant.txt"
     for line in plants.read_text().splitlines() if plants.exists() else []:
-        name, case, inputs, outputs, frequencies = line.split()
-        ref = plant(src / f"{case}.xml", inputs.split(","), outputs.split(","), [float(w) for w in frequencies.split(",")])
+        name, case, inputs, outputs, frequencies, spin = line.split()
+        spins = {} if spin == "-" else {k: float(v) for k, v in (s.split("=") for s in spin.split(","))}
+        ref = plant(
+            src / f"{case}.xml", inputs.split(","), outputs.split(","), [float(w) for w in frequencies.split(",")], spins
+        )
         (dst / f"{name}.json").write_text(json.dumps(ref) + "\n")
         print(f"wrote {dst / (name + '.json')} ({len(ref['frequencies'])} frequencies)")
 

@@ -201,7 +201,9 @@ fn tier_c_modes_match_mujoco() {
 /// seen from efforts on their joints to the joints' coordinates. MuJoCo's
 /// frequency response comes from its own linearization of the same pose,
 /// a unit force on each input's degree of freedom
-/// (`run_mujoco_modal.py`). At every frequency, each entry is matched
+/// (`run_mujoco_modal.py`). The gyroscope's plant is about its rotor's
+/// spin (`linear_plant_in_motion`; MuJoCo about the joint rate, its spin
+/// angle cyclic). At every frequency, each entry is matched
 /// relative to the largest entry. Observed against MuJoCo 4.0.1: see
 /// `tests/tier_c/README.md`.
 #[test]
@@ -222,7 +224,23 @@ fn tier_c_plants_match_mujoco() {
             case.inputs.iter().map(|&(joint, slot)| PlantInput::JointEffort { joint, slot }).collect();
         let outputs: Vec<Argument> =
             case.outputs.iter().map(|&(joint, slot)| Argument::JointCoordinate { joint, slot }).collect();
-        let plant = linear_plant(sys, 0.0, &state, &inputs, &outputs).unwrap();
+        let plant = match &case.spin {
+            None => linear_plant(sys, 0.0, &state, &inputs, &outputs).unwrap(),
+            Some(spin) => {
+                // The same steady motion as MuJoCo's joint rate: the body
+                // turning about the joint's world axis.
+                let velocity: std::collections::BTreeMap<BodyId, Twist> = state
+                    .order()
+                    .iter()
+                    .map(|id| {
+                        let angular = if *id == spin.body { spin.axis * spin.rate } else { DVec3::ZERO };
+                        (*id, Twist { linear: DVec3::ZERO, angular })
+                    })
+                    .collect();
+                let frame = forward_dynamics(sys, 0.0, &state, &velocity).unwrap();
+                linear_plant_in_motion(sys, &frame, ReferenceFrame::Inertial, &inputs, &outputs).unwrap()
+            }
+        };
         let mut worst: f64 = 0.0;
         for (omega, theirs) in case.frequencies.iter().zip(&reference.response) {
             let ours = plant.frequency_response(*omega);

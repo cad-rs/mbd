@@ -423,6 +423,11 @@ linearization of the same pose. The cases:
 - `modal_spatial_chain`: the spatial chain with damped torsion springs on
   its two hinges, relaxed off the hanging pose. It has coupled damped
   modes in 3D, and the ball joint's spin about the vertical is free.
+- `modal_gyroscope`: a gimballed gyroscope at rest (`cases::gyroscope`).
+  - The outer gimbal yaws about Z and the inner gimbal pitches about X in
+    it, each on a torsion spring.
+  - The rotor, axisymmetric about Y, turns freely on a third hinge.
+  - The linear plant below spins the rotor.
 
 ```sh
 <mujoco env>/python -I tests/tier_c/run_mujoco_modal.py <dir> tests/tier_c/modal
@@ -450,6 +455,7 @@ The deviation is measured relative to the spectral radius:
 | `modal_double_pendulum` | 10.03 | 8.4e-14 | 1e-12 |
 | `modal_cart_pendulum` | 12.93 | 2.3e-11 | 1e-10 |
 | `modal_spatial_chain` | 47.81 | 6.3e-10 | 5e-9 |
+| `modal_gyroscope` | 12.65 | 1.4e-11 | 1e-10 |
 
 The spatial chain's figure is MuJoCo's rounding of the free spin, ±3e-8 i
 against this crate's exact zero. Its other eight eigenvalues agree to
@@ -470,10 +476,21 @@ coordinates:
 - the double pendulum's two hinges;
 - the cart pendulum's slide and hinge;
 - the spatial chain's two hinges. Its ball joint has no scalar coordinate,
-  and its free spin leaves no static gain, so it has no `ω = 0`.
+  and its free spin leaves no static gain, so it has no `ω = 0`;
+- the gyroscope's two gimbals with the rotor spinning at 50 rad/s, a
+  plant about a steady motion (`linear_plant_in_motion`, the world
+  frame).
+  - In MuJoCo's minimal coordinates the spin angle is cyclic, so the spin
+    is a steady state there too. `plant.txt` gives it as `j3=50`, and the
+    runner linearizes its inverse dynamics about that joint rate.
+  - The gimbals' yaw and pitch couple through the rotor's angular
+    momentum, and the off-diagonal responses carry the coupling.
+  - A ball joint's tangent would turn with a spinning body, so a spinning
+    top would not do here. Hinges keep MuJoCo's coordinates from turning
+    with the spin.
 
 The export lists them in `plant.txt` (name, modal case, input and output
-joints, frequencies), and `run_mujoco_modal.py` writes
+joints, frequencies, a joint rate to spin at or `-`), and `run_mujoco_modal.py` writes
 `modal/plant_<case>.json`:
 - It applies a unit generalized force on each input's degree of freedom
   to MuJoCo's own linearization of the pose, the same `M`, `K` and `C` as
@@ -492,5 +509,6 @@ relative to the largest entry there:
 | `plant_double_pendulum` | 0, 2, 6, 15, 40 | 1.7e-10 | 1e-9 |
 | `plant_cart_pendulum` | 0, 3, 6, 12, 25 | 2.2e-10 | 1e-9 |
 | `plant_spatial_chain` | 1.5, 3, 8, 20 | 3.5e-11 | 1e-9 |
+| `plant_gyroscope` (spinning) | 1, 6, 15, 60 | 7.9e-10 | 4e-9 |
 
 The modal references are byte-identical after the runner learned plants.

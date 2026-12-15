@@ -1958,7 +1958,56 @@ pub fn modal_cases() -> Vec<ModalCase> {
         at_rest("modal_double_pendulum", double_pendulum().system, 1e-12),
         at_rest("modal_cart_pendulum", cart_pendulum().system, 1e-10),
         at_rest("modal_spatial_chain", sprung(spatial_chain().system), 5e-9),
+        at_rest("modal_gyroscope", gyroscope(), 1e-10),
     ]
+}
+
+/// The gyroscope's rotor spin for the plant case (rad/s about its axis,
+/// world Y).
+pub const GYRO_SPIN: f64 = 50.0;
+
+/// A gimballed gyroscope, all centres of mass at the origin, no gravity.
+/// - The outer gimbal (body 2) turns about world Z on joint 1 (yaw).
+/// - The inner gimbal (body 3) turns about X in it on joint 2 (pitch).
+///   Torsion springs (5 and 4 N·m/rad) hold both at zero.
+/// - The rotor (body 4), axisymmetric about Y, spins freely on joint 3.
+///
+/// It is authored at rest: the plant case spins it.
+pub fn gyroscope() -> System {
+    let mut sys = System::new("gyroscope");
+    ground(&mut sys);
+    link(&mut sys, 2, 1.0, DVec3::ZERO, DVec3::new(0.02, 0.02, 0.03), DVec3::ZERO, DQuat::IDENTITY);
+    link(&mut sys, 3, 0.8, DVec3::ZERO, DVec3::new(0.015, 0.01, 0.012), DVec3::ZERO, DQuat::IDENTITY);
+    link(&mut sys, 4, 2.0, DVec3::ZERO, DVec3::new(0.01, 0.02, 0.01), DVec3::ZERO, DQuat::IDENTITY);
+    let to_x = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let to_y = DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2);
+    for (id, body, frame) in [
+        (1, 1, DQuat::IDENTITY),
+        (2, 2, DQuat::IDENTITY),
+        (3, 2, to_x),
+        (4, 3, to_x),
+        (5, 3, to_y),
+        (6, 4, to_y),
+    ] {
+        marker(&mut sys, id, body, DVec3::ZERO, frame);
+    }
+    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+    joint(&mut sys, 2, JointKind::Revolute, 3, 4);
+    joint(&mut sys, 3, JointKind::Revolute, 5, 6);
+    for (id, j, k) in [(11, 1, 5.0), (12, 2, 4.0)] {
+        sys.add_force(ForceElement::JointSpringDamper {
+            id: ForceId(id),
+            name: format!("gimbal spring {j}"),
+            joint: JointId(j),
+            slot: DriverSlot::Rotation,
+            stiffness: k,
+            damping: 0.0,
+            free_value: 0.0,
+            preload: 0.0,
+        })
+        .unwrap();
+    }
+    sys
 }
 
 /// `sys` authored at rest at the static equilibrium its authored pose
@@ -2018,6 +2067,20 @@ pub struct PlantCase {
     /// Worst deviation allowed, relative to the largest response at each
     /// frequency.
     pub tolerance: f64,
+    /// A steady motion to linearize about instead of the rest pose: a
+    /// joint spinning at a rate, its child body turning at it about the
+    /// world axis given ([`crate::cases::gyroscope`]'s rotor). Without
+    /// it, the plant is the static one.
+    pub spin: Option<Spin>,
+}
+
+/// A spinning joint: MuJoCo's joint rate, and this crate's body angular
+/// velocity that is the same motion.
+pub struct Spin {
+    pub joint: JointId,
+    pub body: BodyId,
+    pub axis: DVec3,
+    pub rate: f64,
 }
 
 pub fn plant_cases() -> Vec<PlantCase> {
@@ -2031,6 +2094,7 @@ pub fn plant_cases() -> Vec<PlantCase> {
             outputs: vec![hinge(1), hinge(2)],
             frequencies: vec![0.0, 2.0, 6.0, 15.0, 40.0],
             tolerance: 1e-9,
+            spin: None,
         },
         PlantCase {
             name: "plant_cart_pendulum",
@@ -2039,6 +2103,7 @@ pub fn plant_cases() -> Vec<PlantCase> {
             outputs: vec![slide(1), hinge(2)],
             frequencies: vec![0.0, 3.0, 6.0, 12.0, 25.0],
             tolerance: 1e-9,
+            spin: None,
         },
         // The ball joint's free spin leaves no static gain: no ω = 0.
         PlantCase {
@@ -2048,6 +2113,24 @@ pub fn plant_cases() -> Vec<PlantCase> {
             outputs: vec![hinge(2), hinge(3)],
             frequencies: vec![1.5, 3.0, 8.0, 20.0],
             tolerance: 1e-9,
+            spin: None,
+        },
+        // The rotor spinning at speed: the gimbals' yaw and pitch couple
+        // through its angular momentum. Clear of the whirls at 3.9 and
+        // 31.8 rad/s; the free spin leaves no ω = 0.
+        PlantCase {
+            name: "plant_gyroscope",
+            case: "modal_gyroscope",
+            inputs: vec![hinge(2), hinge(1)],
+            outputs: vec![hinge(2), hinge(1)],
+            frequencies: vec![1.0, 6.0, 15.0, 60.0],
+            tolerance: 4e-9,
+            spin: Some(Spin {
+                joint: JointId(3),
+                body: BodyId(4),
+                axis: DVec3::Y,
+                rate: GYRO_SPIN,
+            }),
         },
     ]
 }

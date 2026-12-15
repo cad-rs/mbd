@@ -11,6 +11,8 @@
 //!   shaft in the shaft's frame.
 //! - as a study: the frames of a static and of a dynamic plant study, the
 //!   CSV, the documents and the gates.
+//! - a gimballed gyroscope spinning, its gimbals coupled through the
+//!   rotor's angular momentum.
 
 mod common;
 
@@ -536,4 +538,73 @@ fn a_linear_plant_study_gates() {
         slot: DriverSlot::Rotation,
     };
     assert_eq!(run_study(&sys, &study(vec![missing], vec![1.0])).unwrap_err().code, codes::DANGLING_JOINT);
+}
+
+/// A gimballed gyroscope: an outer gimbal yawing about Z (`ψ`, spring
+/// `k_ψ`), an inner gimbal pitching about X in it (`θ`, `k_θ`), and a rotor
+/// spinning about Y at `Ω` with angular momentum `H = I_a·Ω`, all centred
+/// at the origin. Its angular momentum `I_ψ·ψ̇·Z + I_θ·θ̇·X + H·(Y + θ·Z −
+/// ψ·X)` gives
+/// `I_θ·θ̈ − H·ψ̇ + k_θ·θ = τ_θ` and `I_ψ·ψ̈ + H·θ̇ + k_ψ·ψ = τ_ψ`, so from
+/// the gimbals' torques to their angles
+/// `[[I_θ·s² + k_θ, −H·s], [H·s, I_ψ·s² + k_ψ]]⁻¹` at `s = iω`, with
+/// `I_ψ` the yawing inertias about Z and `I_θ` the pitching ones about X.
+/// The same case is compared with MuJoCo in Tier C.
+#[test]
+fn a_gimballed_gyroscope_plant_couples_its_gimbals() {
+    let (k_psi, k_theta, spin) = (5.0, 4.0, 50.0);
+    let (outer, inner, rotor) = (DVec3::new(0.02, 0.02, 0.03), DVec3::new(0.015, 0.01, 0.012), DVec3::new(0.01, 0.02, 0.01));
+    let mut sys = System::new("gyroscope");
+    sys.add_body(ground()).unwrap();
+    sys.add_body(part(2, 1.0, DVec3::ZERO, outer, DVec3::ZERO, DQuat::IDENTITY)).unwrap();
+    sys.add_body(part(3, 0.8, DVec3::ZERO, inner, DVec3::ZERO, DQuat::IDENTITY)).unwrap();
+    let mut wheel = part(4, 2.0, DVec3::ZERO, rotor, DVec3::ZERO, DQuat::IDENTITY);
+    wheel.angular_velocity = DVec3::new(0.0, spin, 0.0);
+    sys.add_body(wheel).unwrap();
+    let to_x = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let to_y = DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2);
+    for (id, body, frame) in [(1, 1, DQuat::IDENTITY), (2, 2, DQuat::IDENTITY), (3, 2, to_x), (4, 3, to_x), (5, 3, to_y), (6, 4, to_y)] {
+        marker(&mut sys, id, body, DVec3::ZERO, frame);
+    }
+    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+    joint(&mut sys, 2, JointKind::Revolute, 3, 4);
+    joint(&mut sys, 3, JointKind::Revolute, 5, 6);
+    for (id, j, k) in [(11, 1, k_psi), (12, 2, k_theta)] {
+        sys.add_force(ForceElement::JointSpringDamper {
+            id: ForceId(id),
+            name: format!("gimbal spring {j}"),
+            joint: JointId(j),
+            slot: DriverSlot::Rotation,
+            stiffness: k,
+            damping: 0.0,
+            free_value: 0.0,
+            preload: 0.0,
+        })
+        .unwrap();
+    }
+    let frame = dynamic_ic(&sys, 0.0).unwrap();
+    let hinge = |j: u64| (JointId(j), DriverSlot::Rotation);
+    let inputs = [hinge(2), hinge(1)].map(|(joint, slot)| PlantInput::JointEffort { joint, slot });
+    let outputs = [hinge(2), hinge(1)].map(|(joint, slot)| Argument::JointCoordinate { joint, slot });
+    let plant = linear_plant_in_motion(&sys, &frame, ReferenceFrame::Inertial, &inputs, &outputs).unwrap();
+    let (i_psi, i_theta, h) = (outer.z + inner.z + rotor.z, inner.x + rotor.x, rotor.y * spin);
+    for omega in [1.0, 6.0, 15.0, 60.0] {
+        // [[a, −H·s], [H·s, d]] with s = iω; its inverse over the determinant.
+        let a = k_theta - i_theta * omega * omega;
+        let d = k_psi - i_psi * omega * omega;
+        let hs = (0.0, h * omega);
+        // det = a·d − (−H·s)(H·s) = a·d + H²s², and s² = −ω².
+        let det = (a * d - h * h * omega * omega, 0.0);
+        let inv_det = inv(det);
+        let want = [
+            [mul((d, 0.0), inv_det), mul(hs, inv_det)],
+            [mul((-hs.0, -hs.1), inv_det), mul((a, 0.0), inv_det)],
+        ];
+        let response = plant.frequency_response(omega);
+        for (o, row) in want.iter().enumerate() {
+            for (i, w) in row.iter().enumerate() {
+                close_cx(response[o][i], *w, 1e-8, &format!("H[{o}][{i}] at {omega}"));
+            }
+        }
+    }
 }

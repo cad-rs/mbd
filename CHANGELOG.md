@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### A gyroscope against MuJoCo, at rest and spinning
+
+- A gimballed gyroscope (`cases::gyroscope`) joins the Tier C cases. It
+  has a yawing outer gimbal and a pitching inner gimbal on torsion
+  springs, and an axisymmetric rotor on a free hinge.
+  - At rest its modes agree with MuJoCo's linearization to 1.4e-11.
+  - With the rotor spinning at 50 rad/s, `linear_plant_in_motion` from the
+    gimbals' torques to their angles agrees with MuJoCo's frequency
+    response to 7.9e-10, the gyroscopic off-diagonal terms included. It
+    is the first Tier C check of a plant about a motion.
+- `run_mujoco_modal.py` linearizes about a joint rate given in
+  `plant.txt` (`j3=50`). In minimal coordinates a spinning hinge's angle is
+  cyclic, so the spin is a steady state there. The earlier references are
+  unchanged to the byte.
+- Tier A (`tests/plant_benchmarks.rs`): the same gyroscope against its
+  closed form `[[I_θ·s² + k_θ, −H·s], [H·s, I_ψ·s² + k_ψ]]⁻¹`, to 1e-8.
+  The first test had the determinant's sign wrong (`a·d + H²ω²`). The
+  plant, already in line with MuJoCo, showed it.
+
 ### Linear plants in studies
 
 - `Analysis::LinearPlant { inputs, outputs, frequencies, motion }` runs a
