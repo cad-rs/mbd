@@ -511,4 +511,12 @@ relative to the largest entry there:
 | `plant_spatial_chain` | 1.5, 3, 8, 20 | 3.5e-11 | 1e-9 |
 | `plant_gyroscope` (spinning) | 1, 6, 15, 60 | 7.9e-10 | 4e-9 |
 
+Each case also runs as a study (`Analysis::LinearPlant` at t = 0). The
+static cases go through the static sweep, and the gyroscope through the
+dynamic run from its authored spin (`PlantMotion`). Each study frame's
+`PlantFrame` response is matched the same way, to the same tolerance:
+2.0e-11, 2.2e-10, 1.3e-10 and 7.9e-10. Where they differ from the direct
+call, it is because the study solves its own equilibrium, to the static
+solve's tolerance.
+
 The modal references are byte-identical after the runner learned plants.

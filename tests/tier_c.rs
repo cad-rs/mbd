@@ -203,7 +203,9 @@ fn tier_c_modes_match_mujoco() {
 /// a unit force on each input's degree of freedom
 /// (`run_mujoco_modal.py`). The gyroscope's plant is about its rotor's
 /// spin (`linear_plant_in_motion`; MuJoCo about the joint rate, its spin
-/// angle cyclic). At every frequency, each entry is matched
+/// angle cyclic). Each case runs again as a study (`Analysis::LinearPlant`
+/// at t = 0) and its frame's response is held to the same tolerance. At
+/// every frequency, each entry is matched
 /// relative to the largest entry. Observed against MuJoCo 4.0.1: see
 /// `tests/tier_c/README.md`.
 #[test]
@@ -241,19 +243,45 @@ fn tier_c_plants_match_mujoco() {
                 linear_plant_in_motion(sys, &frame, ReferenceFrame::Inertial, &inputs, &outputs).unwrap()
             }
         };
-        let mut worst: f64 = 0.0;
-        for (omega, theirs) in case.frequencies.iter().zip(&reference.response) {
-            let ours = plant.frequency_response(*omega);
-            let scale = theirs.iter().flatten().fold(0.0_f64, |m, g| m.max(g[0].hypot(g[1])));
-            for (row_ours, row_theirs) in ours.iter().zip(theirs) {
-                for (a, b) in row_ours.iter().zip(row_theirs) {
-                    worst = worst.max((a[0] - b[0]).hypot(a[1] - b[1]) / scale);
+        // The same plant through a study at t = 0: the static sweep, or
+        // the dynamic run from the authored spin.
+        let mut authored = sys.clone();
+        if let Some(spin) = &case.spin {
+            authored.bodies.get_mut(&spin.body).unwrap().angular_velocity = spin.axis * spin.rate;
+        }
+        let study = Study {
+            name: case.name.into(),
+            analysis: Analysis::LinearPlant {
+                inputs: inputs.clone(),
+                outputs: outputs.clone(),
+                frequencies: case.frequencies.clone(),
+                motion: case.spin.as_ref().map(|_| PlantMotion::default()),
+            },
+            output: TimeGrid::Times { times: vec![0.0] },
+            measures: Vec::new(),
+            reactions: false,
+        };
+        let studied = run_study(&authored, &study).unwrap().frames.remove(0).plant.unwrap();
+        let worst = |response: &dyn Fn(usize) -> Vec<Vec<[f64; 2]>>| -> f64 {
+            let mut worst: f64 = 0.0;
+            for (k, theirs) in reference.response.iter().enumerate() {
+                let scale = theirs.iter().flatten().fold(0.0_f64, |m, g| m.max(g[0].hypot(g[1])));
+                for (row_ours, row_theirs) in response(k).iter().zip(theirs) {
+                    for (a, b) in row_ours.iter().zip(row_theirs) {
+                        worst = worst.max((a[0] - b[0]).hypot(a[1] - b[1]) / scale);
+                    }
                 }
             }
-        }
-        println!("{}: worst |ΔG| {worst:.2e} of the largest response ({})", case.name, reference.source);
-        if worst >= case.tolerance {
-            failures.push(format!("{}: {worst:.2e}", case.name));
+            worst
+        };
+        let direct = worst(&|k| plant.frequency_response(case.frequencies[k]));
+        let through_study = worst(&|k| studied.response[k].clone());
+        println!(
+            "{}: worst |ΔG| {direct:.2e} of the largest response, {through_study:.2e} through a study ({})",
+            case.name, reference.source
+        );
+        if direct >= case.tolerance || through_study >= case.tolerance {
+            failures.push(format!("{}: {direct:.2e} / {through_study:.2e}", case.name));
         }
     }
     assert!(failures.is_empty(), "{failures:?}");

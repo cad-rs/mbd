@@ -12,6 +12,10 @@
     gimbals' torques to their angles agrees with MuJoCo's frequency
     response to 7.9e-10, the gyroscopic off-diagonal terms included. It
     is the first Tier C check of a plant about a motion.
+- The plant cases also run through a study (`Analysis::LinearPlant` at
+  t = 0, the gyroscope with `PlantMotion`). Each frame's response agrees
+  with MuJoCo to the same tolerances (≤ 7.9e-10), so the study layer is
+  checked against an outside reference too.
 - `run_mujoco_modal.py` linearizes about a joint rate given in
   `plant.txt` (`j3=50`). In minimal coordinates a spinning hinge's angle is
   cyclic, so the spin is a steady state there. The earlier references are
