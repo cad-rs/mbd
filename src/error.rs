@@ -110,4 +110,7 @@ pub mod codes {
     pub const MODAL_NOT_CONVERGED: &str = "modal_not_converged";
     /// A linear plant's input is unusable (a zero or non-finite direction).
     pub const BAD_PLANT: &str = "bad_plant";
+    /// A plant's steady random response is unbounded: a mode does not decay
+    /// (undamped, free or unstable), or the inputs feed straight through.
+    pub const UNBOUNDED_RESPONSE: &str = "unbounded_response";
 }

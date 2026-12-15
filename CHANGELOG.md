@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### Forced and random vibration
+
+Adams/Vibration on a linear plant (`src/vibration.rs`).
+- `Plant::forced_response(ω, amplitudes)`: the outputs' complex
+  amplitudes `G(iω)·u` for inputs oscillating with complex amplitudes
+  (amplitude and phase).
+- `Plant::output_psd(ω, S_u)`: the outputs' spectral density matrix
+  `G·S_u·Gᴴ`, cross spectra between the inputs included.
+- `Plant::random_response(frequencies, densities)` → `RandomResponse`:
+  the outputs' density matrix at each frequency, their covariance
+  `∫ Re S_y dω` (trapezoid, one-sided densities per rad/s) and RMS
+  values.
+- `Plant::white_noise_covariance(W)`: the outputs' steady covariance under
+  white noise of intensity `W`, exactly. It solves the Lyapunov equation
+  `A·P + P·Aᵀ + B·W·Bᵀ = 0` by Smith's doubling on the Cayley transform,
+  which needs no eigenvectors and is O(n³) per doubling.
+- New error code `unbounded_response`: a mode that does not decay
+  (undamped, free or unstable), or feedthrough, has no steady random
+  response. Mismatched sizes, a density that is not Hermitian or not
+  positive, a grid that does not ascend: `bad_plant`.
+- Tier A (`tests/vibration_benchmarks.rs`, four tests):
+  - a damped slider's receptance `u/(k − mω² + icω)` and its phase,
+    a quarter turn behind at resonance;
+  - under white noise `σ_x² = W/2ck`, `σ_v² = W/2cm`, uncorrelated, to
+    1e-10. A dense band of the same noise integrates to it.
+  - two masses under correlated forces: `G·S·Gᴴ` entry by entry, and the
+    white-noise covariance against the band's;
+  - the gates and the document.
+- Tier C against GNU Octave: `run_octave_plant.m` also runs the control
+  package's `covar` (SLICOT's Lyapunov solver) wherever `isstable`. For
+  the cart pendulum, the only plant case whose modes all decay, it agrees
+  with `white_noise_covariance` to 2.0e-14. The other three, with an
+  undamped or a free mode, are unbounded on both sides.
+
 ### Modal energy distribution
 
 - `energy_distribution(sys, state, &modal)` gives Adams/Linear's

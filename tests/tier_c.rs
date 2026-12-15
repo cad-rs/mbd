@@ -380,6 +380,10 @@ fn tier_c_plants_match_mujoco() {
 ///   its control package's `freqresp` gives, are this crate's
 ///   `frequency_response`, each entry relative to the largest at its
 ///   frequency.
+/// - the white-noise covariance its control package's `covar` gives
+///   (SLICOT's Lyapunov solver) is `white_noise_covariance`'s, where
+///   `isstable` holds; where it does not, this crate refuses with
+///   `unbounded_response`.
 ///
 /// Observed with Octave 11.3.0: see `tests/tier_c/README.md`.
 #[test]
@@ -420,12 +424,33 @@ fn tier_c_plant_scripts_run_in_octave() {
             worst
         };
         let (direct, model) = (worst(&reference.direct), worst(&reference.model));
+        // White noise: Octave's covar against `white_noise_covariance`, or
+        // both refusing a plant whose modes do not all decay.
+        let m = case.inputs.len();
+        let intensity: Vec<Vec<f64>> = (0..m)
+            .map(|i| (0..m).map(|j| if i == j { 1.0 / (i + 1) as f64 } else { 0.3 }).collect())
+            .collect();
+        let covariance = match (&reference.covariance, plant.white_noise_covariance(&intensity)) {
+            (Some(theirs), Ok(ours)) => {
+                let scale = theirs.iter().flatten().fold(0.0_f64, |a, v| a.max(v.abs()));
+                let gap = ours
+                    .iter()
+                    .flatten()
+                    .zip(theirs.iter().flatten())
+                    .fold(0.0_f64, |a, (o, t)| a.max((o - t).abs()));
+                gap / scale
+            }
+            (None, Err(e)) if e.code == codes::UNBOUNDED_RESPONSE => 0.0,
+            (theirs, ours) => panic!("{}: covariance {theirs:?} vs {ours:?}", case.name),
+        };
         println!(
-            "{}: worst |ΔG| {direct:.2e} solved directly, {model:.2e} through freqresp ({})",
-            case.name, reference.source
+            "{}: worst |ΔG| {direct:.2e} solved directly, {model:.2e} through freqresp, covariance {} ({})",
+            case.name,
+            reference.covariance.as_ref().map_or("unbounded on both sides".to_string(), |_| format!("{covariance:.2e}")),
+            reference.source
         );
-        if direct >= OCTAVE_TOLERANCE || model >= OCTAVE_TOLERANCE {
-            failures.push(format!("{}: {direct:.2e} / {model:.2e}", case.name));
+        if direct >= OCTAVE_TOLERANCE || model >= OCTAVE_TOLERANCE || covariance >= OCTAVE_TOLERANCE {
+            failures.push(format!("{}: {direct:.2e} / {model:.2e} / {covariance:.2e}", case.name));
         }
     }
     assert!(failures.is_empty(), "{failures:?}");

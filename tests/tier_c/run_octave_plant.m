@@ -10,6 +10,10 @@
 %   from its header comment, with the control package;
 % - the frequency response two ways: C*((i*w*I - A)\B) + D solved
 %   directly, and the control package's freqresp of that model.
+% - the outputs' steady covariance under white noise of intensity
+%   W = 0.3 off the diagonal and 1/i on it (the control package's covar,
+%   SLICOT's Lyapunov solver), or null where a mode does not decay
+%   (isstable).
 % Each response is [frequency][output][input] = [re, im].
 1;
 
@@ -49,6 +53,15 @@ function run_case(dir, out, name, source)
     direct(:, :, k) = C * ((1i * frequencies(k) * eye(n) - A) \ B) + D;
   end
   model = freqresp(sys, frequencies);
+  % White noise of intensity W (1/i on the diagonal, 0.3 off it): the
+  % outputs' steady covariance where every mode decays, null where not.
+  m = columns(B);
+  W = 0.3 * (ones(m) - eye(m)) + diag(1 ./ (1:m));
+  if isstable(sys)
+    covariance = ['[' strjoin(arrayfun(@(o) ['[' numbers(covar(sys, W)(o, :)) ']'], 1:rows(C), 'UniformOutput', false), ', ') ']'];
+  else
+    covariance = 'null';
+  end
   fid = fopen(fullfile(out, [name '.json']), 'w');
   fprintf(fid, '{\n  "source": "%s",\n', source);
   fprintf(fid, '  "frequencies": [%s],\n', numbers(frequencies));
@@ -56,7 +69,8 @@ function run_case(dir, out, name, source)
   fprintf(fid, '  "outputs": [%s],\n', quoted(sys.outputname));
   fprintf(fid, '  "states": [%s],\n', quoted(sys.statename));
   fprintf(fid, '  "direct": %s,\n', response(direct));
-  fprintf(fid, '  "model": %s\n}\n', response(model));
+  fprintf(fid, '  "model": %s,\n', response(model));
+  fprintf(fid, '  "covariance": %s\n}\n', covariance);
   fclose(fid);
   printf('wrote %s\n', fullfile(out, [name '.json']));
 end
@@ -67,7 +81,7 @@ if numel(args) ~= 2
 end
 pkg load control
 control = pkg('list', 'control');
-source = sprintf('GNU Octave %s, control %s; direct solve and freqresp', OCTAVE_VERSION, control{1}.version);
+source = sprintf('GNU Octave %s, control %s; direct solve, freqresp and covar', OCTAVE_VERSION, control{1}.version);
 if ~exist(args{2}, 'dir')
   mkdir(args{2});
 end

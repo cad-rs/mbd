@@ -588,18 +588,30 @@ mirror, checked against its `.sig` with the GNU keyring
 `ftp.gnu.org/gnu/gnu-keyring.gpg`). It ships the control package. conda-forge
 has no Windows Octave.
 
+The runner also takes the outputs' steady covariance under white noise
+of intensity `W` (0.3 off the diagonal, `1/i` on it) from the control
+package's `covar`, which uses SLICOT's Lyapunov solver. It does so
+wherever `isstable` holds, and writes `null` elsewhere.
+
 `tier_c_plant_scripts_run_in_octave` holds the names to the plant's
-(inputs, outputs, states) and both responses to `frequency_response`,
-entry by entry relative to the largest at each frequency:
+(inputs, outputs, states). It compares both responses with
+`frequency_response`, entry by entry relative to the largest at each
+frequency. It compares the covariance with `white_noise_covariance`
+(Smith's doubling), relative to its largest entry. Where Octave has no
+covariance, this crate must refuse with `unbounded_response`.
 
-| case | solved directly | `freqresp` | tolerance |
-|---|---|---|---|
-| `plant_double_pendulum` | 9.3e-16 | 5.5e-16 | 1e-10 |
-| `plant_cart_pendulum` | 2.2e-15 | 7.3e-16 | 1e-10 |
-| `plant_spatial_chain` | 3.4e-15 | 3.2e-15 | 1e-10 |
-| `plant_gyroscope` | 3.2e-15 | 6.9e-16 | 1e-10 |
+| case | solved directly | `freqresp` | white-noise covariance | tolerance |
+|---|---|---|---|---|
+| `plant_double_pendulum` | 9.3e-16 | 5.5e-16 | unbounded both sides (undamped) | 1e-10 |
+| `plant_cart_pendulum` | 2.2e-15 | 7.3e-16 | 2.0e-14 | 1e-10 |
+| `plant_spatial_chain` | 3.4e-15 | 3.2e-15 | unbounded both sides (free spin) | 1e-10 |
+| `plant_gyroscope` | 3.2e-15 | 6.9e-16 | unbounded both sides (free spin) | 1e-10 |
 
-Octave 11.3.0 with control 4.2.1. It reads the same matrices, so only
-rounding separates them. The tolerance leaves room for the plant's own
-numbers to move by a solve's tolerance before the references need
-regenerating. A rerun writes the same files to the byte.
+The figures are for Octave 11.3.0 with control 4.2.1.
+- Octave reads the same matrices, so only rounding separates the
+  responses.
+- The covariance comes from another algorithm (Bartels–Stewart in SLICOT
+  against Smith's doubling here) and agrees as closely.
+- The tolerance leaves room for the plant's own numbers to move by a
+  solve's tolerance before the references need regenerating.
+- A rerun writes the same files to the byte.

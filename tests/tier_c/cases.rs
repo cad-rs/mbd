@@ -2219,6 +2219,10 @@ pub struct OctaveReference {
     pub states: Vec<String>,
     pub direct: Vec<Vec<Vec<[f64; 2]>>>,
     pub model: Vec<Vec<Vec<[f64; 2]>>>,
+    /// The outputs' steady covariance under white noise of intensity
+    /// `W` (0.3 off the diagonal, `1/i` on it, `i` from 1): the control
+    /// package's `covar`, or `None` where a mode does not decay.
+    pub covariance: Option<Vec<Vec<f64>>>,
 }
 
 /// A MuJoCo modal reference: the largest inverse-dynamics force at the

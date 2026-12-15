@@ -52,6 +52,7 @@ pub mod study;
 mod linalg;
 mod sparse;
 pub mod system;
+pub mod vibration;
 
 pub use asmt::{write_asmt, AsmtSimulation};
 pub use body::{Body, BodyId, Marker, MarkerId};
@@ -96,6 +97,7 @@ pub use study::{
     StudyResult, TimeGrid,
 };
 pub use system::{System, STANDARD_GRAVITY};
+pub use vibration::RandomResponse;
 
 #[cfg(test)]
 mod tests {

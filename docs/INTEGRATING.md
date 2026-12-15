@@ -515,6 +515,32 @@ Adams/Linear's `STATEMAT`, the state-space model `ẋ = A·x + B·u`,
   `dangling_joint` / `dangling_marker`, a coordinate the joint lacks is
   `slot_unsupported`, and a zero direction is `bad_plant`.
 
+**Vibration** (Adams/Vibration), on a `Plant`:
+- **Forced response**: `forced_response(ω, amplitudes)`. Inputs
+  oscillating at `ω` with complex amplitudes `u` (amplitude and phase,
+  `Re(u·e^{iωt})`) drive the outputs at `G(iω)·u`.
+- **Spectral density**: `output_psd(ω, S_u)` is `G·S_u·Gᴴ`, from the
+  inputs' spectral density matrix (their power spectral densities on the
+  diagonal, their cross spectra off it, Hermitian) to the outputs'.
+- **Random response over a band**: `random_response(frequencies,
+  densities)` gives a `RandomResponse` holding:
+  - the outputs' density matrix at each frequency;
+  - their covariance `∫ Re S_y dω`, by the trapezoid rule on the grid;
+  - their RMS values.
+  Densities are one-sided, per rad/s (a density per Hz is `S_f/2π` per
+  rad/s).
+- **White noise, exactly**: `white_noise_covariance(W)` gives the outputs'
+  steady covariance for inputs with `E[u(t)·u(t+τ)ᵀ] = W·δ(τ)`. It solves
+  the Lyapunov equation `A·P + P·Aᵀ + B·W·Bᵀ = 0` by Smith's doubling, so
+  there is no band and no grid.
+  - A one-sided density `S` per rad/s is `W = π·S`, and one per Hz is
+    `W = S/2`.
+  - A mode that does not decay (undamped, free or unstable) has no
+    steady response: `unbounded_response`.
+- Sizes that do not match the plant's inputs, a density that is not
+  Hermitian or has a negative diagonal, a grid that does not ascend, and
+  a negative frequency are `bad_plant`.
+
 ## 6. Redundancy
 
 Real assemblies are over-constrained (a planar linkage built from 3D
@@ -550,7 +576,8 @@ codes are stable strings (`codes::*`):
 | `friction_not_converged` | the friction load and the reaction it reads never settled |
 | `contact_unsupported` | a contact between two geometries with no contact model |
 | `not_in_equilibrium` / `modal_not_converged` | a modal analysis away from a static equilibrium / an eigenvalue iteration that did not settle |
-| `bad_plant` | a linear plant's input with a zero or non-finite direction |
+| `bad_plant` | a linear plant's input with a zero or non-finite direction; a vibration input that does not fit the plant |
+| `unbounded_response` | a plant's steady random response has no bound: a mode does not decay, or the inputs feed straight through |
 | `asmt_unsupported` / `mjcf_unsupported` | the OndselSolver `.asmt` / MuJoCo MJCF export cannot represent the input |
 
 ## 8. Determinism and serialization
