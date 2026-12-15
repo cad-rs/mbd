@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-15)
+
+Linear plants for control design, and more cam cross-checks.
+
+- **Linear plants** (Adams/Linear `STATEMAT`): `linear_plant` builds the
+  state-space `A, B, C, D` about a static equilibrium, and
+  `linear_plant_in_motion` builds it about a steady motion. Inputs are
+  joint efforts, forces and torques; outputs are force-function measures.
+  `Plant::frequency_response` gives the Bode plot's numbers.
+  - Checked against closed forms (pendulums, a double pendulum, an
+    inverted pendulum, a spinning top, a pendulum on a driven shaft).
+  - Checked against MuJoCo's own linearization to ≤ 2.2e-10.
+- **Cams**: flat faces against Chrono's 2D paths (≤ 7.5e-7), and a
+  circular-arc cam's closed form.
+- **Waiting on gcs**: cams of ellipses, splines and offsets wait on a
+  public curve API there (ROADMAP §7).
+- No breaking changes: everything is new API.
 
 ### Linear plants in motion
 
