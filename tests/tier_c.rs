@@ -221,28 +221,8 @@ fn tier_c_plants_match_mujoco() {
         assert!(reference.residual < 1e-9, "{}: not an equilibrium of MuJoCo's model", case.name);
         assert_eq!(reference.frequencies, case.frequencies, "{}: regenerate the reference", case.name);
         let sys = &systems[case.case];
-        let state = position_ic(sys, 0.0).unwrap();
-        let inputs: Vec<PlantInput> =
-            case.inputs.iter().map(|&(joint, slot)| PlantInput::JointEffort { joint, slot }).collect();
-        let outputs: Vec<Argument> =
-            case.outputs.iter().map(|&(joint, slot)| Argument::JointCoordinate { joint, slot }).collect();
-        let plant = match &case.spin {
-            None => linear_plant(sys, 0.0, &state, &inputs, &outputs).unwrap(),
-            Some(spin) => {
-                // The same steady motion as MuJoCo's joint rate: the body
-                // turning about the joint's world axis.
-                let velocity: std::collections::BTreeMap<BodyId, Twist> = state
-                    .order()
-                    .iter()
-                    .map(|id| {
-                        let angular = if *id == spin.body { spin.axis * spin.rate } else { DVec3::ZERO };
-                        (*id, Twist { linear: DVec3::ZERO, angular })
-                    })
-                    .collect();
-                let frame = forward_dynamics(sys, 0.0, &state, &velocity).unwrap();
-                linear_plant_in_motion(sys, &frame, ReferenceFrame::Inertial, &inputs, &outputs).unwrap()
-            }
-        };
+        let (inputs, outputs) = (case.plant_inputs(), case.plant_outputs());
+        let plant = case.plant(sys);
         // The same plant through a study at t = 0: the static sweep, or
         // the dynamic run from the authored spin.
         let mut authored = sys.clone();
@@ -286,6 +266,69 @@ fn tier_c_plants_match_mujoco() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+/// The plants' MATLAB scripts (`Plant::to_matlab`) run in GNU Octave
+/// (`run_octave_plant.m`, from the scripts `examples/tier_c.rs` exports):
+/// - the script runs, and the `ss` call its header gives makes a model
+///   that keeps the inputs', outputs' and states' names;
+/// - the response Octave solves from the script's matrices, and the one
+///   its control package's `freqresp` gives, are this crate's
+///   `frequency_response`, each entry relative to the largest at its
+///   frequency.
+///
+/// Observed with Octave 11.3.0: see `tests/tier_c/README.md`.
+#[test]
+fn tier_c_plant_scripts_run_in_octave() {
+    let systems: std::collections::BTreeMap<&str, System> =
+        cases::modal_cases().into_iter().map(|c| (c.name, c.system)).collect();
+    let slot = |s: DriverSlot| match s {
+        DriverSlot::Rotation => "rotation",
+        DriverSlot::Translation => "translation",
+    };
+    let mut failures = Vec::new();
+    for case in cases::plant_cases() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/tier_c/octave/{}.json", case.name));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e} — see tests/tier_c/README.md", path.display()));
+        let reference: cases::OctaveReference = serde_json::from_str(&text).unwrap();
+        assert_eq!(reference.frequencies, case.frequencies, "{}: regenerate the reference", case.name);
+        let inputs: Vec<String> = case.inputs.iter().map(|(j, s)| format!("j{}.{} effort", j.0, slot(*s))).collect();
+        let outputs: Vec<String> = case.outputs.iter().map(|(j, s)| format!("j{}.{}", j.0, slot(*s))).collect();
+        assert_eq!(reference.inputs, inputs, "{}", case.name);
+        assert_eq!(reference.outputs, outputs, "{}", case.name);
+        let plant = case.plant(&systems[case.case]);
+        let n = plant.a.len() / 2;
+        let states: Vec<String> =
+            (1..=n).map(|k| format!("z{k}")).chain((1..=n).map(|k| format!("z{k}_dot"))).collect();
+        assert_eq!(reference.states, states, "{}", case.name);
+        let worst = |theirs: &[Vec<Vec<[f64; 2]>>]| -> f64 {
+            let mut worst: f64 = 0.0;
+            for (omega, theirs) in case.frequencies.iter().zip(theirs) {
+                let ours = plant.frequency_response(*omega);
+                let scale = theirs.iter().flatten().fold(0.0_f64, |m, g| m.max(g[0].hypot(g[1])));
+                for (row_ours, row_theirs) in ours.iter().zip(theirs) {
+                    for (a, b) in row_ours.iter().zip(row_theirs) {
+                        worst = worst.max((a[0] - b[0]).hypot(a[1] - b[1]) / scale);
+                    }
+                }
+            }
+            worst
+        };
+        let (direct, model) = (worst(&reference.direct), worst(&reference.model));
+        println!(
+            "{}: worst |ΔG| {direct:.2e} solved directly, {model:.2e} through freqresp ({})",
+            case.name, reference.source
+        );
+        if direct >= OCTAVE_TOLERANCE || model >= OCTAVE_TOLERANCE {
+            failures.push(format!("{}: {direct:.2e} / {model:.2e}", case.name));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// Octave reads the same matrices: only the solves' rounding and the
+/// plant's own drift since the reference was written separate them.
+const OCTAVE_TOLERANCE: f64 = 1e-10;
 
 /// A joint spring's MuJoCo `springref` is in MuJoCo's coordinate, which
 /// is zero at the exported pose: the free value less this crate's

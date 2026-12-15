@@ -9,7 +9,7 @@ not an alignment (roadmap §6): loops are closed in MuJoCo by soft `connect`
 equalities, so the four-bar agrees to the equality stiffness only.
 
 The references are the committed `<case>.json` files; `cargo test` never
-needs Python or MuJoCo.
+needs Python, MuJoCo, Chrono or Octave.
 
 ## Regenerating
 
@@ -520,3 +520,48 @@ call, it is because the study solves its own equilibrium, to the static
 solve's tolerance.
 
 The modal references are byte-identical after the runner learned plants.
+
+### Linear plants in Octave
+
+The same four plants also go out as MATLAB scripts (`Plant::to_matlab`),
+and GNU Octave runs them (`octave/<case>.json`). This checks the export:
+- the scripts are valid MATLAB-language code;
+- the `ss` call their header gives works;
+- the numbers mean what they say.
+
+The export writes each script as `<dir>/<case>.m`, with its frequencies
+appended, and lists them in `octave.txt`. `run_octave_plant.m` then, for
+each script:
+- runs it;
+- evaluates the `ss(A, B, C, D, 'InputName', inputs, 'OutputName',
+  outputs, 'StateName', states)` line taken verbatim from its header
+  comment, with the control package;
+- writes the names the model keeps, and the frequency response two ways:
+  `C*((i*w*I - A)\B) + D` solved directly, and the control package's
+  `freqresp` of the model.
+
+```sh
+octave-cli --no-gui --norc tests/tier_c/run_octave_plant.m <dir> tests/tier_c/octave
+```
+
+On Windows the official portable build is enough
+(`octave-11.3.0-w64.7z` from `ftp.gnu.org/gnu/octave/windows/` or a GNU
+mirror, checked against its `.sig` with the GNU keyring
+`ftp.gnu.org/gnu/gnu-keyring.gpg`). It ships the control package. conda-forge
+has no Windows Octave.
+
+`tier_c_plant_scripts_run_in_octave` holds the names to the plant's
+(inputs, outputs, states) and both responses to `frequency_response`,
+entry by entry relative to the largest at each frequency:
+
+| case | solved directly | `freqresp` | tolerance |
+|---|---|---|---|
+| `plant_double_pendulum` | 9.3e-16 | 5.5e-16 | 1e-10 |
+| `plant_cart_pendulum` | 2.2e-15 | 7.3e-16 | 1e-10 |
+| `plant_spatial_chain` | 3.4e-15 | 3.2e-15 | 1e-10 |
+| `plant_gyroscope` | 3.2e-15 | 6.9e-16 | 1e-10 |
+
+Octave 11.3.0 with control 4.2.1. It reads the same matrices, so only
+rounding separates them. The tolerance leaves room for the plant's own
+numbers to move by a solve's tolerance before the references need
+regenerating. A rerun writes the same files to the byte.

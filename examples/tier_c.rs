@@ -11,6 +11,9 @@
 //! <mujoco env>/python -I tests/tier_c/run_mujoco_modal.py <dir> tests/tier_c/modal
 //!     MuJoCo's linearization writes tests/tier_c/modal/<case>.json for the
 //!     modal cases <dir>/<case>.xml listed in <dir>/modal.txt
+//! octave-cli --no-gui --norc tests/tier_c/run_octave_plant.m <dir> tests/tier_c/octave
+//!     GNU Octave runs the plants' MATLAB scripts <dir>/<case>.m listed in
+//!     <dir>/octave.txt and writes tests/tier_c/octave/<case>.json
 //! ```
 //!
 //! The JSON references are committed; `cargo test` never needs Python.
@@ -103,5 +106,23 @@ fn export(dir: &Path) -> Result<(), String> {
             spin
         ));
     }
-    std::fs::write(dir.join("plant.txt"), plants).map_err(|e| e.to_string())
+    std::fs::write(dir.join("plant.txt"), plants).map_err(|e| e.to_string())?;
+    // The same plants as MATLAB scripts (`Plant::to_matlab`) for Octave,
+    // each with its frequencies appended.
+    let systems: std::collections::BTreeMap<&str, multibody::System> =
+        cases::modal_cases().into_iter().map(|c| (c.name, c.system)).collect();
+    let mut octave = String::new();
+    for case in cases::plant_cases() {
+        let frequencies: Vec<String> = case.frequencies.iter().map(|w| format!("{w}")).collect();
+        let script = format!(
+            "{}frequencies = [{}];\n",
+            case.plant(&systems[case.case]).to_matlab(),
+            frequencies.join(", ")
+        );
+        let path = dir.join(format!("{}.m", case.name));
+        std::fs::write(&path, script).map_err(|e| e.to_string())?;
+        octave.push_str(&format!("{}\n", case.name));
+        println!("wrote {}", path.display());
+    }
+    std::fs::write(dir.join("octave.txt"), octave).map_err(|e| e.to_string())
 }

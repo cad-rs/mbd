@@ -18,6 +18,13 @@
     matrix is `zeros(r, c)`.
 - `PlantFrame::to_matlab(time, inputs, outputs)` writes a study frame's
   plant the same way, and `matlab_script` writes one from bare matrices.
+- Tier C against GNU Octave 11.3.0 (`tests/tier_c/run_octave_plant.m`).
+  The four MuJoCo plant cases' scripts run in Octave, and the header's
+  `ss` call, run verbatim with the control package (4.2.1), keeps the
+  names. Octave's response agrees with `frequency_response` to ≤ 3.4e-15
+  of the largest entry, both solved directly and through `freqresp`.
+  The export writes the scripts (`<dir>/<case>.m`, listed in
+  `octave.txt`).
 - Tier A (`tests/plant_benchmarks.rs`): the script parses back to the
   plant's matrices bit for bit, with the right names and units. Awkward
   numbers (subnormal, `-0`, `f64::MAX`, non-finite) and empty matrices

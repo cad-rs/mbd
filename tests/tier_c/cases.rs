@@ -2135,6 +2135,41 @@ pub fn plant_cases() -> Vec<PlantCase> {
     ]
 }
 
+impl PlantCase {
+    pub fn plant_inputs(&self) -> Vec<PlantInput> {
+        self.inputs.iter().map(|&(joint, slot)| PlantInput::JointEffort { joint, slot }).collect()
+    }
+
+    pub fn plant_outputs(&self) -> Vec<Argument> {
+        self.outputs.iter().map(|&(joint, slot)| Argument::JointCoordinate { joint, slot }).collect()
+    }
+
+    /// The case's plant of `sys` (its modal case's system), about the
+    /// authored pose, or about the spin through `linear_plant_in_motion`
+    /// in the world frame.
+    pub fn plant(&self, sys: &System) -> Plant {
+        let state = position_ic(sys, 0.0).unwrap();
+        let (inputs, outputs) = (self.plant_inputs(), self.plant_outputs());
+        match &self.spin {
+            None => linear_plant(sys, 0.0, &state, &inputs, &outputs).unwrap(),
+            Some(spin) => {
+                // The same steady motion as MuJoCo's joint rate: the body
+                // turning about the joint's world axis.
+                let velocity: BTreeMap<BodyId, Twist> = state
+                    .order()
+                    .iter()
+                    .map(|id| {
+                        let angular = if *id == spin.body { spin.axis * spin.rate } else { DVec3::ZERO };
+                        (*id, Twist { linear: DVec3::ZERO, angular })
+                    })
+                    .collect();
+                let frame = forward_dynamics(sys, 0.0, &state, &velocity).unwrap();
+                linear_plant_in_motion(sys, &frame, ReferenceFrame::Inertial, &inputs, &outputs).unwrap()
+            }
+        }
+    }
+}
+
 /// A MuJoCo plant reference: the inverse-dynamics residual at the pose,
 /// and per frequency the response `[re, im]` per output and input.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -2143,6 +2178,21 @@ pub struct PlantReference {
     pub residual: f64,
     pub frequencies: Vec<f64>,
     pub response: Vec<Vec<Vec<[f64; 2]>>>,
+}
+
+/// What GNU Octave made of a plant's MATLAB script
+/// (`run_octave_plant.m`): the names its `ss` model keeps, and the
+/// frequency response solved directly and through the control package's
+/// `freqresp`, per frequency, output and input `[re, im]`.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct OctaveReference {
+    pub source: String,
+    pub frequencies: Vec<f64>,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub states: Vec<String>,
+    pub direct: Vec<Vec<Vec<[f64; 2]>>>,
+    pub model: Vec<Vec<Vec<[f64; 2]>>>,
 }
 
 /// A MuJoCo modal reference: the largest inverse-dynamics force at the
