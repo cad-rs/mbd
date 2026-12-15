@@ -306,6 +306,25 @@ pub fn linearize_in_motion(
     frame: &DynamicFrame,
     reference: ReferenceFrame,
 ) -> Result<Linearization, MbdError> {
+    Ok(motion_linearization(sys, frame, reference)?.linearization)
+}
+
+/// A linearization in motion with what a plant also needs: per basis
+/// vector the velocity change a displacement along it carries (`P·e_b`,
+/// full tangent length), and `Ω_z = Nᵀ(W − Ω̂)N` (rows), with `ż = w + Ω_z·z`
+/// (see the module notes).
+pub(crate) struct MotionParts {
+    pub linearization: Linearization,
+    pub carried: Vec<Vec<f64>>,
+    pub drift: Vec<Vec<f64>>,
+}
+
+/// [`linearize_in_motion`] with its [`MotionParts`].
+pub(crate) fn motion_linearization(
+    sys: &System,
+    frame: &DynamicFrame,
+    reference: ReferenceFrame,
+) -> Result<MotionParts, MbdError> {
     sys.validate()?;
     check_state(sys, &frame.state)?;
     let turning = match reference {
@@ -403,13 +422,17 @@ pub fn linearize_in_motion(
     let restore: Vec<Vec<f64>> = (0..d).map(|a| (0..d).map(|b| b_mat[a][b] - d_drift[a][b]).collect()).collect();
     let damping = mat_mul(&mass, &gyro).into_iter().map(|r| r.into_iter().map(|v| -v).collect()).collect();
     let stiffness = mat_mul(&mass, &restore).into_iter().map(|r| r.into_iter().map(|v| -v).collect()).collect();
-    Ok(Linearization {
-        time: frame.time,
-        bodies: free_bodies(&problem),
-        basis,
-        mass,
-        damping,
-        stiffness,
+    Ok(MotionParts {
+        linearization: Linearization {
+            time: frame.time,
+            bodies: free_bodies(&problem),
+            basis,
+            mass,
+            damping,
+            stiffness,
+        },
+        carried,
+        drift,
     })
 }
 

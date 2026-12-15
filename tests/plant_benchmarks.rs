@@ -5,7 +5,10 @@
 //! - a double pendulum's 2×2 transfer matrix from two joint torques to two
 //!   joint angles;
 //! - an inverted pendulum's unstable plant;
-//! - the model's structure, the gates and the document.
+//! - the model's structure, the gates and the document;
+//! - in motion: the static plant at rest, a spinning top's gyroscopic
+//!   response (its tip and its tip's rate), and a pendulum on a driven
+//!   shaft in the shaft's frame.
 
 mod common;
 
@@ -244,4 +247,163 @@ fn plant_structure_gates_and_document() {
         linear_plant(&swinging, 0.0, &posed, &[torque], &[angle]).unwrap_err().code,
         codes::NOT_IN_EQUILIBRIUM
     );
+}
+
+// ---------------------------------------------------------------------
+// In motion.
+
+/// At rest, the plant in motion is the static one.
+#[test]
+fn a_plant_in_motion_at_rest_is_the_static_plant() {
+    let sys = sprung_pendulum(30.0, 0.4);
+    let eq = at_rest(&sys);
+    let rest: std::collections::BTreeMap<BodyId, Twist> =
+        eq.state.order().iter().map(|id| (*id, Twist::default())).collect();
+    let frame = forward_dynamics(&sys, 0.0, &eq.state, &rest).unwrap();
+    let torque = PlantInput::JointEffort {
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+    };
+    let outputs = [
+        Argument::JointCoordinate {
+            joint: JointId(1),
+            slot: DriverSlot::Rotation,
+        },
+        Argument::DistanceRate {
+            marker1: MarkerId(4),
+            marker2: MarkerId(3),
+        },
+    ];
+    let still = linear_plant(&sys, eq.time, &eq.state, &[torque], &outputs).unwrap();
+    let moving = linear_plant_in_motion(&sys, &frame, ReferenceFrame::Inertial, &[torque], &outputs).unwrap();
+    for omega in [0.0, 2.0, 9.0] {
+        for (a, b) in still.frequency_response(omega).iter().zip(moving.frequency_response(omega)) {
+            close_cx(b[0], (a[0][0], a[0][1]), 1e-8, &format!("at {omega}"));
+        }
+    }
+}
+
+/// The top's inertia about its centre of mass: across and about its axis.
+const I_ACROSS: f64 = 0.05;
+const I_AXIAL: f64 = 0.08;
+/// The top's tip, `H` down its axis, and a ground point `R` from it.
+const H: f64 = 0.4;
+const R: f64 = 0.5;
+
+/// A top hanging from a spherical joint at the origin, centre of mass `l`
+/// below, spinning at `spin` about its vertical axis; marker 3 at its tip,
+/// marker 4 on the ground at `(0, −R, −H)`.
+fn hanging_top(l: f64, spin: f64) -> System {
+    let mut body = part(2, M, DVec3::new(0.0, 0.0, -l), DVec3::new(I_ACROSS, I_ACROSS, I_AXIAL), DVec3::ZERO, DQuat::IDENTITY);
+    body.angular_velocity = DVec3::new(0.0, 0.0, spin);
+    let mut sys = jointed("top", JointKind::Spherical, Some(DVec3::new(0.0, 0.0, -G)), body, (DQuat::IDENTITY, DQuat::IDENTITY));
+    marker(&mut sys, 3, 2, DVec3::new(0.0, 0.0, -H), DQuat::IDENTITY);
+    marker(&mut sys, 4, 1, DVec3::new(0.0, -R, -H), DQuat::IDENTITY);
+    sys
+}
+
+/// A spinning top driven by a torque `τ` about world X tilts by `α` about
+/// X and `β` about Y. With `e = mgl − I_t·ω²`:
+/// `e·α + I_a·Ω·iω·β = τ` and `−I_a·Ω·iω·α + e·β = 0`, so
+/// `α/τ = e/(e² − (I_a·Ω·ω)²)`. Its tip moves `H·α` along Y, the distance from
+/// the ground point at `(0, −R, −H)`, and that distance's rate is `iω`
+/// times it. A tilted top spinning about its own axis keeps its tip still.
+/// So the rate needs the spin's drift taken out of the tilt's rate, and
+/// with it left in the rate would be wrong.
+#[test]
+fn a_spinning_top_plant_has_its_gyroscopic_response() {
+    let (l, spin) = (0.3, 40.0);
+    let sys = hanging_top(l, spin);
+    let frame = dynamic_ic(&sys, 0.0).unwrap();
+    let torque = PlantInput::Torque {
+        marker: MarkerId(3),
+        direction: DVec3::X,
+    };
+    let outputs = [
+        Argument::Distance {
+            marker1: MarkerId(4),
+            marker2: MarkerId(3),
+        },
+        Argument::DistanceRate {
+            marker1: MarkerId(4),
+            marker2: MarkerId(3),
+        },
+    ];
+    let plant = linear_plant_in_motion(&sys, &frame, ReferenceFrame::Inertial, &[torque], &outputs).unwrap();
+    let i_t = I_ACROSS + M * l * l;
+    for omega in [0.0, 1.0, 3.0, 20.0, 60.0] {
+        let e = M * G * l - i_t * omega * omega;
+        let alpha = e / (e * e - (I_AXIAL * spin * omega).powi(2));
+        let response = plant.frequency_response(omega);
+        close_cx(response[0][0], (H * alpha, 0.0), 1e-8, &format!("tip at {omega}"));
+        close_cx(response[1][0], (0.0, omega * H * alpha), 1e-8, &format!("tip rate at {omega}"));
+    }
+}
+
+/// The pendulum's inertia about its centre of mass (hinge axis X, then Y, Z).
+const PENDULUM_INERTIA: DVec3 = DVec3::new(0.03, 0.02, 0.006);
+
+/// A vertical shaft (body 2) driven about world Z at `rate`, carrying a
+/// pendulum (body 3) hinged on the shaft's axis about X (joint 2), its
+/// centre of mass `L` along its −Z, hanging and turning with the shaft.
+fn shaft_pendulum(rate: f64) -> System {
+    let mut sys = System::new("shaft pendulum");
+    sys.gravity = Some(DVec3::new(0.0, 0.0, -G));
+    sys.add_body(ground()).unwrap();
+    let mut shaft = part(2, 1.0, DVec3::ZERO, DVec3::new(0.01, 0.01, 0.02), DVec3::ZERO, DQuat::IDENTITY);
+    shaft.angular_velocity = DVec3::new(0.0, 0.0, rate);
+    sys.add_body(shaft).unwrap();
+    let mut bob = part(3, M, DVec3::new(0.0, 0.0, -L), PENDULUM_INERTIA, DVec3::ZERO, DQuat::IDENTITY);
+    bob.angular_velocity = DVec3::new(0.0, 0.0, rate);
+    sys.add_body(bob).unwrap();
+    let z_to_x = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 3, 2, DVec3::ZERO, z_to_x);
+    marker(&mut sys, 4, 3, DVec3::ZERO, z_to_x);
+    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+    joint(&mut sys, 2, JointKind::Revolute, 3, 4);
+    sys.add_driver(Driver {
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+        profile: DriverProfile::Constant { start: 0.0, rate },
+    });
+    sys
+}
+
+/// Seen from the driven shaft, the pendulum hinged on it is an oscillator
+/// with `I_h·ω_n² = mgL − Ω²κ` (`κ = I_y − I_z + mL²`, `I_h = I_x + mL²`).
+/// From its hinge's torque to its hinge's angle, `1/(I_h·(ω_n² − ω²))`, and
+/// to the angle's rate `iω` times that.
+#[test]
+fn a_pendulum_on_a_driven_shaft_plant_in_the_shaft_frame() {
+    let kappa = PENDULUM_INERTIA.y - PENDULUM_INERTIA.z + M * L * L;
+    let i_h = PENDULUM_INERTIA.x + M * L * L;
+    let rate = 0.7 * (M * G * L / kappa).sqrt();
+    let sys = shaft_pendulum(rate);
+    let frame = dynamic_ic(&sys, 0.0).unwrap();
+    let hinge = (JointId(2), DriverSlot::Rotation);
+    let torque = PlantInput::JointEffort {
+        joint: hinge.0,
+        slot: hinge.1,
+    };
+    let outputs = [
+        Argument::JointCoordinate {
+            joint: hinge.0,
+            slot: hinge.1,
+        },
+        Argument::JointRate {
+            joint: hinge.0,
+            slot: hinge.1,
+        },
+    ];
+    let shaft = ReferenceFrame::Body { body: BodyId(2) };
+    let plant = linear_plant_in_motion(&sys, &frame, shaft, &[torque], &outputs).unwrap();
+    let stiffness = M * G * L - rate * rate * kappa;
+    for omega in [0.0, 1.0, 9.0, 30.0] {
+        let g = 1.0 / (stiffness - i_h * omega * omega);
+        let response = plant.frequency_response(omega);
+        close_cx(response[0][0], (g, 0.0), 1e-8, &format!("angle at {omega}"));
+        close_cx(response[1][0], (0.0, omega * g), 1e-8, &format!("rate at {omega}"));
+    }
 }

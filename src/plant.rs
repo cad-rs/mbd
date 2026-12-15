@@ -33,13 +33,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::body::MarkerId;
 use crate::driver::DriverSlot;
-use crate::dynamics::{argument_value, coordinate_gradient, flatten, point_force};
+use crate::dynamics::{argument_value, coordinate_gradient, flatten, point_force, slot_twists, DynamicFrame};
 use crate::eigen::{cholesky, ComplexLu, C64};
 use crate::error::{codes, MbdError};
 use crate::force::Argument;
 use crate::joint::JointId;
 use crate::kinematics::{KinematicState, Problem, Twist};
-use crate::modal::{linearize, ridders, Linearization, FIRST_STEP};
+use crate::modal::{linearize, motion_linearization, ridders, Linearization, ReferenceFrame, FIRST_STEP};
 use crate::system::System;
 
 /// An input of a linear plant: a load of unit magnitude per unit input,
@@ -86,6 +86,59 @@ pub fn linear_plant(
 ) -> Result<Plant, MbdError> {
     check(sys, inputs, outputs)?;
     let linearization = linearize(sys, time, state)?;
+    let rest = vec![Twist::default(); sys.bodies.len()];
+    assemble(sys, time, state, &rest, linearization, None, inputs, outputs)
+}
+
+/// The linear plant of `sys` about the moving state `frame`, perturbations
+/// measured in `reference`: the linearization in motion
+/// ([`crate::linearize_in_motion`]) seen from `inputs` to `outputs`, for
+/// control design about a steady motion (a rotor at speed, a mechanism on
+/// a driven shaft). The state is again `(z, ż)`, and a displacement carries
+/// the velocity change the joints impose with it. So a rate output reads
+/// `ż` and also the displacement. In a turning frame the transfer
+/// functions are those of the motion seen from that frame. Its inputs
+/// should then be loads that turn with it, such as joint efforts. Gates as
+/// [`linear_plant`]'s and [`crate::linearize_in_motion`]'s.
+pub fn linear_plant_in_motion(
+    sys: &System,
+    frame: &DynamicFrame,
+    reference: ReferenceFrame,
+    inputs: &[PlantInput],
+    outputs: &[Argument],
+) -> Result<Plant, MbdError> {
+    check(sys, inputs, outputs)?;
+    let parts = motion_linearization(sys, frame, reference)?;
+    let v0 = slot_twists(sys, &frame.velocity);
+    assemble(
+        sys,
+        frame.time,
+        &frame.state,
+        &v0,
+        parts.linearization,
+        Some((parts.carried.as_slice(), parts.drift.as_slice())),
+        inputs,
+        outputs,
+    )
+}
+
+/// In motion: the velocity each basis displacement carries, and `Ω_z`.
+type Motion<'a> = (&'a [Vec<f64>], &'a [Vec<f64>]);
+
+/// A plant from its linearization at pose `state` and per-slot velocity
+/// `v0`; in motion, with the velocity each basis displacement carries and
+/// `Ω_z` ([`crate::modal`]'s motion parts).
+#[allow(clippy::too_many_arguments)]
+fn assemble(
+    sys: &System,
+    time: f64,
+    state: &KinematicState,
+    v0: &[Twist],
+    linearization: Linearization,
+    motion: Option<Motion<'_>>,
+    inputs: &[PlantInput],
+    outputs: &[Argument],
+) -> Result<Plant, MbdError> {
     let problem = Problem::new(sys, time, &state.angles);
     let params = &state.params;
     let basis = &linearization.basis;
@@ -142,26 +195,45 @@ pub fn linear_plant(
     }
 
     // C: each output's gradient along the basis, by position then rate.
-    let rest = vec![Twist::default(); problem.n_bodies()];
+    let at = |p: &[f64], v: &[Twist]| -> Vec<f64> {
+        outputs.iter().map(|o| argument_value(&problem, p, v, o)).collect()
+    };
+    // v₀ + h·x for a tangent vector x.
+    let moving = |x: &[f64], h: f64| -> Vec<Twist> {
+        v0.iter()
+            .zip(problem.twists(x))
+            .map(|(a, b)| Twist {
+                linear: a.linear + b.linear * h,
+                angular: a.angular + b.angular * h,
+            })
+            .collect()
+    };
+    // `∂y/∂v·x`: rates are linear in the velocities, so a unit step either
+    // way is exact, and a position output does not move with them.
+    let rate_along = |x: &[f64]| -> Vec<f64> {
+        let (forward, backward) = (at(params, &moving(x, 1.0)), at(params, &moving(x, -1.0)));
+        forward.iter().zip(&backward).map(|(f, b)| 0.5 * (f - b)).collect()
+    };
+    let by_rate: Vec<Vec<f64>> = basis.iter().map(|u| rate_along(u)).collect();
     let mut c = vec![vec![0.0; 2 * d]; outputs.len()];
     for (k, u) in basis.iter().enumerate() {
         let scaled = |h: f64| -> Vec<f64> { u.iter().map(|v| v * h).collect() };
-        let at = |p: &[f64], v: &[Twist]| -> Vec<f64> {
-            outputs.iter().map(|o| argument_value(&problem, p, v, o)).collect()
-        };
-        let by_pose = ridders(FIRST_STEP, |h| {
-            let plus = at(&problem.retract(params, &scaled(h)), &rest);
-            let minus = at(&problem.retract(params, &scaled(-h)), &rest);
+        let mut by_pose = ridders(FIRST_STEP, |h| {
+            let plus = at(&problem.retract(params, &scaled(h)), &moving(u, 0.0));
+            let minus = at(&problem.retract(params, &scaled(-h)), &moving(u, 0.0));
             Ok(plus.iter().zip(&minus).map(|(p, m)| (p - m) / (2.0 * h)).collect())
         })?;
-        // Rates are linear in the velocities, so a unit step either way is
-        // exact; a position output does not move with them and cancels.
-        let minus: Vec<f64> = u.iter().map(|v| -v).collect();
-        let (forward, backward) = (at(params, &problem.twists(u)), at(params, &problem.twists(&minus)));
-        let by_rate: Vec<f64> = forward.iter().zip(&backward).map(|(f, b)| 0.5 * (f - b)).collect();
-        for (row, (p, r)) in c.iter_mut().zip(by_pose.iter().zip(&by_rate)) {
-            row[k] = *p;
-            row[d + k] = *r;
+        // In motion the velocity perturbation is N·w + P·z with
+        // w = ż − Ω_z·z: a displacement also reads ∂y/∂v·(P − N·Ω_z).
+        if let Some((carried, drift)) = motion {
+            let carry = rate_along(&carried[k]);
+            for (o, value) in by_pose.iter_mut().enumerate() {
+                *value += carry[o] - (0..d).map(|a| by_rate[a][o] * drift[a][k]).sum::<f64>();
+            }
+        }
+        for (o, row) in c.iter_mut().enumerate() {
+            row[k] = by_pose[o];
+            row[d + k] = by_rate[k][o];
         }
     }
     let feedthrough = vec![vec![0.0; inputs.len()]; outputs.len()];

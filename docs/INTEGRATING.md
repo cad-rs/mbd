@@ -446,6 +446,16 @@ Adams/Linear's `STATEMAT`, the state-space model `ẋ = A·x + B·u`,
   `C·(iω·I − A)⁻¹·B + D` per output and input as `[re, im]`, the numbers
   of a Bode plot (Adams/Vibration's transfer functions). At `ω = 0` it is
   the static gain.
+- **In motion** (`linear_plant_in_motion(sys, frame, reference, inputs,
+  outputs)`): the plant about a steady motion, such as a rotor at speed or
+  a mechanism on a driven shaft. It is built on the linearization in
+  motion and its `ReferenceFrame`.
+  - A displacement carries the velocity change the joints impose with it.
+  - A rotation's rate drifts with the spin.
+  - A rate output reads both. So a tilted top spinning about its own axis
+    has a still tip, as it should.
+  - In a turning frame, give it inputs that turn with the frame, such as
+    joint efforts.
 - A plant serializes, so its matrices can go to a control design tool.
   Inputs or outputs on missing joints or markers are
   `dangling_joint` / `dangling_marker`, a coordinate the joint lacks is

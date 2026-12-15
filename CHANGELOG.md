@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Linear plants in motion
+
+- `linear_plant_in_motion(sys, frame, reference, inputs, outputs)` is the
+  linear plant about a steady motion: a rotor at speed, a mechanism on a
+  driven shaft. It is built on the linearization in motion and its
+  `ReferenceFrame`.
+  - The states are again `(z, ż)`.
+  - A displacement carries the velocity change the joints impose with it
+    (`P`), and the quasi-velocity is `ż − Ω_z·z`. So a position column of
+    `C` also reads `∂y/∂v·(P − N·Ω_z)`.
+  - `B` is the static plant's, a load's reduced acceleration.
+- Tier A (`tests/plant_benchmarks.rs`), to 1e-8:
+  - At rest it is the static plant.
+  - A spinning top driven by a torque about X tilts by
+    `α/τ = e/(e² − (I_a·Ω·ω)²)` (`e = mgl − I_t·ω²`). Its tip's distance
+    from a ground point moves `H·α`, and that distance's rate `iω·H·α`.
+    Without the `Ω_z` term the rate is wrong, by −2.25 against 0.104 at
+    1 rad/s.
+  - A pendulum on a driven shaft, in the shaft's frame: angle and rate,
+    `1/(I_h·(ω_n² − ω²))` and `iω` times it.
+- `linearize_in_motion` is unchanged. Its velocity carry and drift are
+  shared with the plant inside the crate.
+
 ### Linear plants: state-space models for control design
 
 - `linear_plant(sys, time, state, inputs, outputs)` is Adams/Linear's
