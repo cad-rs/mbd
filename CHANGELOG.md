@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-15)
+
+Linear plants in studies, and a spinning gyroscope against MuJoCo.
+
+- **Linear plant studies**: `Analysis::LinearPlant` puts the state-space
+  model and its frequency response on every frame, about the static
+  equilibria of the output times or, with `PlantMotion`, about the
+  dynamic run's states. The CSV tables the responses.
+- **A gyroscope against MuJoCo**: a gimballed gyroscope's modes at rest
+  agree to 1.4e-11. Its plant with the rotor at 50 rad/s agrees to 7.9e-10,
+  gyroscopic coupling included: the first outside check of a plant about
+  a motion.
+- **The study layer against MuJoCo**: every plant case also runs as a
+  study, and agrees to the same tolerances.
+- **Breaking (Rust only)**: `Analysis` has a new variant, so an exhaustive
+  `match` on it needs an arm. `ResultFrame` has a new field (`plant`), so
+  a struct literal needs it. Study and result documents read as before.
 
 ### A gyroscope against MuJoCo, at rest and spinning
 
