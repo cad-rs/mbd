@@ -437,7 +437,7 @@ pub(crate) fn motion_linearization(
 }
 
 /// The free bodies in the order of their tangent columns.
-fn free_bodies(problem: &Problem) -> Vec<BodyId> {
+pub(crate) fn free_bodies(problem: &Problem) -> Vec<BodyId> {
     let mut bodies: Vec<(usize, BodyId)> = problem
         .sys
         .bodies
@@ -502,7 +502,7 @@ fn mat_mul(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
 /// differences may not step across a change of it (a point touching or
 /// letting go, a damping force clamped at zero), where the loads have a
 /// kink.
-fn loaded(problem: &Problem, p: &[f64], v: &[Twist]) -> Result<Vec<bool>, MbdError> {
+pub(crate) fn loaded(problem: &Problem, p: &[f64], v: &[Twist]) -> Result<Vec<bool>, MbdError> {
     let mut on: Vec<bool> = contact_report(problem, p, v)?
         .iter()
         .map(|c| c.normal_force > 0.0)
@@ -513,7 +513,7 @@ fn loaded(problem: &Problem, p: &[f64], v: &[Twist]) -> Result<Vec<bool>, MbdErr
 
 /// The first difference step: [`FIRST_STEP`], quartered until a step
 /// either way along the direction leaves [`loaded`] as it is at `base`.
-fn first_step(base: &[bool], moved: impl Fn(f64) -> Result<Vec<bool>, MbdError>) -> Result<f64, MbdError> {
+pub(crate) fn first_step(base: &[bool], moved: impl Fn(f64) -> Result<Vec<bool>, MbdError>) -> Result<f64, MbdError> {
     let mut h = FIRST_STEP;
     while h > SMALLEST_FIRST_STEP && (moved(h)? != base || moved(-h)? != base) {
         h *= 0.25;
@@ -717,7 +717,7 @@ impl Linearization {
 
 /// The system without its friction (see the module notes): joint friction
 /// elements left out, contacts frictionless.
-fn frictionless(sys: &System) -> System {
+pub(crate) fn frictionless(sys: &System) -> System {
     let mut lin = sys.clone();
     lin.forces.retain(|_, f| f.friction_joint().is_none());
     for f in lin.forces.values_mut() {
@@ -741,7 +741,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// The central difference quotient `(plus − minus)/2h`.
-fn quotient(plus: &[f64], minus: &[f64], h: f64) -> Vec<f64> {
+pub(crate) fn quotient(plus: &[f64], minus: &[f64], h: f64) -> Vec<f64> {
     plus.iter().zip(minus).map(|(p, m)| (p - m) / (2.0 * h)).collect()
 }
 

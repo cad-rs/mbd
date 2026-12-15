@@ -9,8 +9,9 @@
 //!     Chrono writes tests/tier_c/chrono/<case>.json from the scenes
 //!     <dir>/<case>.chrono.json listed in <dir>/chrono.txt
 //! <mujoco env>/python -I tests/tier_c/run_mujoco_modal.py <dir> tests/tier_c/modal
-//!     MuJoCo's linearization writes tests/tier_c/modal/<case>.json for the
-//!     modal cases <dir>/<case>.xml listed in <dir>/modal.txt
+//!     MuJoCo's linearization writes tests/tier_c/modal/<case>.json (and
+//!     <case>.energy.json, the energy distribution) for the modal cases
+//!     <dir>/<case>.xml listed in <dir>/modal.txt
 //! octave-cli --no-gui --norc tests/tier_c/run_octave_plant.m <dir> tests/tier_c/octave
 //!     GNU Octave runs the plants' MATLAB scripts <dir>/<case>.m listed in
 //!     <dir>/octave.txt and writes tests/tier_c/octave/<case>.json

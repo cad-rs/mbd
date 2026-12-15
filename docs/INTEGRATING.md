@@ -432,6 +432,42 @@ need this.
     linearization, as in Adams.
 - There is no equilibrium gate in motion. Friction is left out, as at rest.
 
+**Energy distribution** (`energy_distribution(sys, state, &modal)`):
+Adams/Linear's `KINETIC`, `STRAIN` and `DISSIPAT` tables for a static
+modal analysis of the same system and state. Per mode, a `ModeEnergy` gives
+shares of the mode's total (× 100 for Adams' percentages):
+- `kinetic`: per free body, its share of the kinetic energy. It is split
+  into its centre of mass's motion along world x, y and z and its
+  rotation's inertia terms xx, yy, zz, xy, xz and yz (world frame, about
+  the centre of mass; a cross term may be negative).
+- `strain`: gravity's and each force element's share of the stored
+  energy, `None` for a mode at 0 Hz. A share can be negative, such as
+  gravity's on an inverted pendulum that a spring holds up.
+- `dissipation`: each force element's share of the energy its damping
+  takes out of the mode, `None` when nothing damps it.
+
+Which part moves in a mode, and which spring or damper to change to move
+or damp it, can be read off these tables.
+- A complex shape's energies are the sum of its real and imaginary parts':
+  the cycle average, independent of the mode's phase and scale.
+- **Strain** is the second derivative of each load's potential along the
+  mode, taken along the motion the mechanism would coast through from that
+  shape with no load at all.
+  - A load in balance on its own stores the same along any path.
+  - One that is not, such as a preloaded spring holding a weight off its
+    hanging pose, stores an amount that depends on the path at second
+    order.
+  - The coasting motion is the path that does not depend on the
+    coordinates, on the bodies' origins or on the units. A model in joint
+    coordinates gets the same shares when it adds `∇V·q̈`, with `q̈` the
+    coasting acceleration, to its Hessian.
+  - The shares add up to the mode's stiffness `φᴴ·K·φ`. A preloaded
+    spring's geometric stiffness (a stretched spring across a slider, `T/l`)
+    is its own.
+- An analysis of another system or of other motions is `state_mismatch`.
+  The shapes of a repeated frequency are any mass-orthogonal pair, so their
+  shares are those of that pair.
+
 **Linear plants** (`linear_plant(sys, time, state, inputs, outputs)`):
 Adams/Linear's `STATEMAT`, the state-space model `ẋ = A·x + B·u`,
 `y = C·x + D·u` about a static equilibrium, for control design.

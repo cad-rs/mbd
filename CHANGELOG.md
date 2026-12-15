@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+### Modal energy distribution
+
+- `energy_distribution(sys, state, &modal)` gives Adams/Linear's
+  `KINETIC`, `STRAIN` and `DISSIPAT` tables for a static modal analysis.
+  For each mode, a `ModeEnergy` holds:
+  - `kinetic`: per free body, its share of the kinetic energy, split into
+    its centre of mass's motion along world x, y and z and its rotation's
+    six inertia terms;
+  - `strain`: gravity's and each force element's share of the stored
+    energy (`LoadShares`);
+  - `dissipation`: each force element's share of the energy its damping
+    takes out.
+  Shares are fractions of the mode's total, and a complex shape's energy
+  is its cycle average.
+- **Strain** is taken along the motion the mechanism would coast through
+  from the mode's shape with no load: the geodesic of its kinetic energy.
+  - A load that is not in balance on its own (a preloaded spring holding
+    a weight off its hanging pose) stores an amount that depends on the
+    path at second order.
+  - The coasting motion is the path that depends neither on the
+    coordinates nor on the bodies' origins.
+  - The shares add up to the mode's stiffness. A spring's geometric
+    stiffness is its own.
+  - Without that path, the pendulum's shares in the Tier A tests would
+    move by up to 0.05 with the link's origin.
+- Tier A (`tests/modal_energy_benchmarks.rs`, six tests):
+  - a sprung, damped pendulum: `mgL : k`, the swing `mL²` and the turn
+    `I_zz` of `I_O`, for two link origins;
+  - a pendulum a preloaded spring holds off its hanging pose:
+    `mgL·cos θ : k`, for three link origins;
+  - an inverted pendulum a spring holds up: gravity's share
+    `−mgL/(k − mgL)`;
+  - two masses with non-proportional dampers: `k·|Δx|²` and `c·|Δx|²` from
+    the complex shapes;
+  - a stretched spring across a slider: `T/l`;
+  - the gates: a free spin and an undamped swing have `None`, another
+    system's analysis is `state_mismatch`, and the shares serialize.
+- Tier C against MuJoCo 4.0.1 (`<case>.energy.json`):
+  - `run_mujoco_modal.py` computes the same shares in MuJoCo's joint
+    coordinates. Each spring and damper is isolated by zeroing the others,
+    and the coasting acceleration is taken from `qfrc_bias`.
+  - Every share agrees to ≤ 1.7e-9. That includes the spatial chain, whose
+    springs and gravity are not in balance on their own. There, the path
+    term moves MuJoCo's shares by up to 5.7e-4.
+  - The earlier references are unchanged to the byte.
+- Additive: a new module, function and types.
+
 ### Linear plants to MATLAB and Octave
 
 - `Plant::to_matlab()` writes the plant as a MATLAB or GNU Octave script,

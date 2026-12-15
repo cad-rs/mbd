@@ -2180,6 +2180,32 @@ pub struct PlantReference {
     pub response: Vec<Vec<Vec<[f64; 2]>>>,
 }
 
+/// MuJoCo's modal energy distribution of a modal case
+/// (`run_mujoco_modal.py`, `<case>.energy.json`): per mode at a nonzero
+/// frequency, its eigenvalue, each body's kinetic share (by MuJoCo body
+/// name, `b<id>`), and the strain and dissipation shares by load
+/// (`gravity`, or the joint `j<id>` whose spring or damper it is).
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct EnergyReference {
+    pub source: String,
+    pub modes: Vec<EnergyModeReference>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct EnergyModeReference {
+    pub eigenvalue: [f64; 2],
+    pub kinetic: BTreeMap<String, KineticReference>,
+    pub strain: Option<BTreeMap<String, f64>>,
+    pub dissipation: Option<BTreeMap<String, f64>>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct KineticReference {
+    pub total: f64,
+    pub translation: [f64; 3],
+    pub rotation: [f64; 6],
+}
+
 /// What GNU Octave made of a plant's MATLAB script
 /// (`run_octave_plant.m`): the names its `ss` model keeps, and the
 /// frequency response solved directly and through the control package's

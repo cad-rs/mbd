@@ -468,6 +468,44 @@ is not this crate's. Those are checked against closed forms in
 `tests/modal_benchmarks.rs`. PyChrono 10.0.0's conda build ships without
 its `modal` module, so there is no Chrono reference.
 
+### Modal energy distribution
+
+`run_mujoco_modal.py` also writes `modal/<case>.energy.json`: the
+energy distribution of each mode at a nonzero frequency, computed in
+MuJoCo's own coordinates from its own loads.
+- **Kinetic**, per body: `mj_jacBodyCom` gives the centre of mass's
+  velocity and the angular velocity in the mode. The inertia is turned
+  into the world frame (`ximat`, `body_inertia`).
+- **Strain**, per load: gravity is `−qfrc_bias` at rest. Each joint's
+  spring, and the tendon a spring between markers becomes, is isolated by
+  zeroing the others' stiffness and reading `qfrc_spring`.
+  - The second derivative along the mode is the central difference of
+    that load along `mj_integratePos` (a curve of constant `qvel`), less
+    the load times the coasting acceleration `q̈`. That acceleration is
+    `−M⁻¹` times the velocity part of `qfrc_bias`.
+- **Dissipation**, per damper: each joint's or tendon's damping alone,
+  through `qfrc_damper`, differenced in the velocity.
+
+`tier_c_modal_energy_matches_mujoco` matches each mode by its eigenvalue.
+It compares every share: each body's total, its translation's three and
+its rotation's six terms, and each load's strain and dissipation. The
+worst difference:
+
+| case | modes | worst share difference, MuJoCo 4.0.1 | tolerance |
+|---|---|---|---|
+| `modal_double_pendulum` | 2 | 6.7e-16 | 1e-7 |
+| `modal_cart_pendulum` | 2 | 4.5e-11 | 1e-7 |
+| `modal_spatial_chain` | 4 | 1.7e-9 | 1e-7 |
+| `modal_gyroscope` | 2 | 5.6e-16 | 1e-7 |
+
+The spatial chain is the telling case. Its springs are relaxed off the
+hanging pose, so neither they nor gravity are in balance on their own,
+and their split depends on the path the second derivative is taken
+along. In MuJoCo's joint coordinates, dropping the coasting term moves a
+strain share by up to 5.7e-4. With it, MuJoCo's straight lines in joint
+space and this crate's maximal coordinates give the same shares, to
+1.7e-9. The free spin (0 Hz) has no reference and is left out.
+
 ### Linear plants
 
 The same three systems are taken as linear plants (`cases::plant_cases`).

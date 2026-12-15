@@ -197,6 +197,111 @@ fn tier_c_modes_match_mujoco() {
     assert!(failures.is_empty(), "{failures:?}");
 }
 
+/// The modal energy distribution against MuJoCo's, in its own coordinates
+/// (`run_mujoco_modal.py`, `<case>.energy.json`). Each mode at a nonzero
+/// frequency is matched to this crate's by its eigenvalue, then:
+/// - each body's kinetic share, its translation along world x, y and z
+///   and its rotation's six inertia terms;
+/// - the strain shares of gravity and of each joint's spring, MuJoCo's
+///   taken along the coasting motion in joint space (its Hessian plus
+///   `∇V·q̈`), this crate's in maximal coordinates;
+/// - each joint damper's share of the energy dissipated.
+///
+/// The spatial chain's springs are relaxed off the hanging pose, so
+/// gravity and the springs are not in balance on their own there. Their
+/// split is the one that depends on the path, and the coasting motion is
+/// the path both sides take. The largest difference in any share is
+/// compared. Observed against MuJoCo 4.0.1: see `tests/tier_c/README.md`.
+#[test]
+fn tier_c_modal_energy_matches_mujoco() {
+    let mut failures = Vec::new();
+    for case in cases::modal_cases() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/tier_c/modal/{}.energy.json", case.name));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e} — see tests/tier_c/README.md", path.display()));
+        let reference: cases::EnergyReference = serde_json::from_str(&text).unwrap();
+        let state = position_ic(&case.system, 0.0).unwrap();
+        let modal = modal_analysis(&case.system, 0.0, &state).unwrap();
+        let energy = energy_distribution(&case.system, &state, &modal).unwrap();
+        // A load's MuJoCo name: the joint its spring is on, or the tendon
+        // a spring between markers becomes.
+        let joint_of = |id: &ForceId| match &case.system.forces[id] {
+            ForceElement::JointSpringDamper { joint, .. } => format!("j{}", joint.0),
+            ForceElement::SpringDamper { id, .. } => format!("t{}", id.0),
+            other => panic!("{}: no MuJoCo counterpart for {other:?}", case.name),
+        };
+        let mut worst: f64 = 0.0;
+        let mut note = |what: &str, ours: f64, theirs: f64| {
+            let gap = (ours - theirs).abs();
+            assert!(gap.is_finite(), "{}: {what}", case.name);
+            worst = worst.max(gap);
+        };
+        for theirs in &reference.modes {
+            let [re, im] = theirs.eigenvalue;
+            let (k, gap) = modal
+                .modes
+                .iter()
+                .enumerate()
+                .map(|(k, m)| (k, (m.real - re).hypot(m.imag - im)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            assert!(gap <= 1e-6 * re.hypot(im), "{}: no mode at {re} + {im}i", case.name);
+            let ours = &energy[k];
+            assert_eq!(ours.kinetic.len(), theirs.kinetic.len(), "{}: bodies", case.name);
+            for (name, t) in &theirs.kinetic {
+                let id = BodyId(name.trim_start_matches('b').parse().unwrap());
+                let o = &ours.kinetic[&id];
+                note("kinetic", o.total, t.total);
+                for (a, b) in o.translation.to_array().iter().zip(&t.translation) {
+                    note("translation", *a, *b);
+                }
+                for (a, b) in o.rotation.iter().zip(&t.rotation) {
+                    note("rotation", *a, *b);
+                }
+            }
+            for (what, o, t) in [("strain", &ours.strain, &theirs.strain), ("dissipation", &ours.dissipation, &theirs.dissipation)] {
+                match (o, t) {
+                    (None, None) => {}
+                    (Some(o), Some(t)) => {
+                        note(what, o.gravity, t.get("gravity").copied().unwrap_or(0.0));
+                        let mut named = 0;
+                        for (id, share) in &o.elements {
+                            match t.get(&joint_of(id)) {
+                                Some(v) => {
+                                    named += 1;
+                                    note(what, *share, *v);
+                                }
+                                None => note(what, *share, 0.0),
+                            }
+                        }
+                        assert_eq!(
+                            named + usize::from(t.contains_key("gravity")),
+                            t.len(),
+                            "{}: {what} loads {t:?}",
+                            case.name
+                        );
+                    }
+                    _ => panic!("{}: {what} {o:?} vs {t:?}", case.name),
+                }
+            }
+        }
+        println!(
+            "{}: {} modes, worst share difference {worst:.2e} ({})",
+            case.name,
+            reference.modes.len(),
+            reference.source
+        );
+        if worst >= ENERGY_TOLERANCE {
+            failures.push(format!("{}: {worst:.2e}", case.name));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The largest difference allowed in any energy share.
+const ENERGY_TOLERANCE: f64 = 1e-7;
+
 /// Linear plants against MuJoCo (`cases::plant_cases`): the modal cases
 /// seen from efforts on their joints to the joints' coordinates. MuJoCo's
 /// frequency response comes from its own linearization of the same pose,
