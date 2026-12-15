@@ -9,6 +9,8 @@
 //! - in motion: the static plant at rest, a spinning top's gyroscopic
 //!   response (its tip and its tip's rate), and a pendulum on a driven
 //!   shaft in the shaft's frame.
+//! - as a study: the frames of a static and of a dynamic plant study, the
+//!   CSV, the documents and the gates.
 
 mod common;
 
@@ -406,4 +408,132 @@ fn a_pendulum_on_a_driven_shaft_plant_in_the_shaft_frame() {
         close_cx(response[0][0], (g, 0.0), 1e-8, &format!("angle at {omega}"));
         close_cx(response[1][0], (0.0, omega * g), 1e-8, &format!("rate at {omega}"));
     }
+}
+
+// ---------------------------------------------------------------------
+// As a study.
+
+/// A linear plant study about the static equilibria of its output times:
+/// every frame carries the plant and its response at the study's
+/// frequencies, the same as `linear_plant` at that equilibrium. The CSV
+/// tables the response as `plant.y{o}.u{i}@{ω}.{re,im}`. The study and its
+/// result round-trip.
+#[test]
+fn a_linear_plant_study_reports_every_frame() {
+    let sys = sprung_pendulum(30.0, 0.4);
+    let torque = PlantInput::JointEffort {
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+    };
+    let angle = Argument::JointCoordinate {
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+    };
+    let study = Study {
+        name: "plant".into(),
+        analysis: Analysis::LinearPlant {
+            inputs: vec![torque],
+            outputs: vec![angle],
+            frequencies: vec![0.0, 2.0, 9.0],
+            motion: None,
+        },
+        output: TimeGrid::Times { times: vec![0.0, 1.0] },
+        measures: Vec::new(),
+        reactions: false,
+    };
+    let result = run_study(&sys, &study).unwrap();
+    let eq = at_rest(&sys);
+    let direct = linear_plant(&sys, eq.time, &eq.state, &[torque], &[angle]).unwrap();
+    for frame in &result.frames {
+        let plant = frame.plant.as_ref().expect("a plant on every frame");
+        for (w, response) in [0.0, 2.0, 9.0].iter().zip(&plant.response) {
+            close_cx(response[0][0], { let h = direct.frequency_response(*w)[0][0]; (h[0], h[1]) }, 1e-10, "study vs direct");
+        }
+        assert_eq!(plant.a.len(), 2);
+    }
+    let csv = result.to_csv();
+    let header = csv.lines().next().unwrap();
+    assert!(header.contains("plant.y1.u1@2.re") && header.contains("plant.y1.u1@9.im"), "{header}");
+    let back: StudyResult = serde_json::from_str(&serde_json::to_string(&result).unwrap()).unwrap();
+    assert_eq!(back, result);
+    let again: Study = serde_json::from_str(&serde_json::to_string(&study).unwrap()).unwrap();
+    assert_eq!(again, study);
+}
+
+/// With `motion`, the study runs the dynamics and takes the plant about
+/// each frame's state: the spinning top's gyroscopic response holds at
+/// every frame of its steady spin.
+#[test]
+fn a_linear_plant_study_in_motion_follows_the_run() {
+    let (l, spin) = (0.3, 40.0);
+    let sys = hanging_top(l, spin);
+    let torque = PlantInput::Torque {
+        marker: MarkerId(3),
+        direction: DVec3::X,
+    };
+    let tip = Argument::Distance {
+        marker1: MarkerId(4),
+        marker2: MarkerId(3),
+    };
+    let study = Study {
+        name: "top".into(),
+        analysis: Analysis::LinearPlant {
+            inputs: vec![torque],
+            outputs: vec![tip],
+            frequencies: vec![3.0],
+            motion: Some(PlantMotion {
+                integrator: Integrator {
+                    error_tol: Some(1e-10),
+                    ..Integrator::default()
+                },
+                reference: ReferenceFrame::Inertial,
+            }),
+        },
+        output: TimeGrid::Uniform { start: 0.0, end: 0.1, step: 0.05 },
+        measures: Vec::new(),
+        reactions: false,
+    };
+    let result = run_study(&sys, &study).unwrap();
+    assert_eq!(result.frames.len(), 3);
+    let i_t = I_ACROSS + M * l * l;
+    let e = M * G * l - i_t * 9.0;
+    let alpha = e / (e * e - (I_AXIAL * spin * 3.0).powi(2));
+    for frame in &result.frames {
+        let h = frame.plant.as_ref().unwrap().response[0][0][0];
+        close_cx(h, (H * alpha, 0.0), 1e-7, &format!("tip at t = {}", frame.time));
+    }
+}
+
+/// A frequency that is not a finite, non-negative number is a bad study;
+/// a plant input on a missing joint is refused with its own code.
+#[test]
+fn a_linear_plant_study_gates() {
+    let sys = sprung_pendulum(30.0, 0.4);
+    let angle = Argument::JointCoordinate {
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+    };
+    let study = |inputs: Vec<PlantInput>, frequencies: Vec<f64>| Study {
+        name: "plant".into(),
+        analysis: Analysis::LinearPlant {
+            inputs,
+            outputs: vec![angle],
+            frequencies,
+            motion: None,
+        },
+        output: TimeGrid::Times { times: vec![0.0] },
+        measures: Vec::new(),
+        reactions: false,
+    };
+    let torque = PlantInput::JointEffort {
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+    };
+    assert_eq!(run_study(&sys, &study(vec![torque], vec![-1.0])).unwrap_err().code, codes::BAD_STUDY);
+    assert_eq!(run_study(&sys, &study(vec![torque], vec![f64::NAN])).unwrap_err().code, codes::BAD_STUDY);
+    let missing = PlantInput::JointEffort {
+        joint: JointId(7),
+        slot: DriverSlot::Rotation,
+    };
+    assert_eq!(run_study(&sys, &study(vec![missing], vec![1.0])).unwrap_err().code, codes::DANGLING_JOINT);
 }

@@ -21,7 +21,10 @@
 //!   their values: a quasi-static sweep, each solve seeded from the last);
 //! - **modal** — the static sweep, and at every equilibrium the natural
 //!   frequencies, damping ratios and mode shapes of the motion linearized
-//!   about it ([`crate::modal`], Adams/Linear).
+//!   about it ([`crate::modal`], Adams/Linear);
+//! - **linear plant** — the state-space model and its frequency response
+//!   at every equilibrium of the static sweep, or at every frame of a
+//!   dynamic run ([`crate::plant`], Adams/Linear `STATEMAT`).
 
 use std::collections::BTreeMap;
 
@@ -41,7 +44,9 @@ use crate::integrate::{simulate, HhtSettings, IntegrationStats};
 use crate::joint::JointId;
 use crate::kinematics::{predict, solve_frame, EquationOwner, EquationRef, KinematicFrame, Twist};
 use crate::measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
+use crate::force::Argument;
 use crate::modal::{modal_analysis, modal_analysis_in_motion, Mode, ReferenceFrame};
+use crate::plant::{linear_plant, linear_plant_in_motion, Plant, PlantInput};
 use crate::reaction::Reaction;
 use crate::sensor::SensorEvent;
 use crate::system::System;
@@ -90,6 +95,54 @@ pub enum Analysis {
     /// Static equilibrium at every output time, and the modes of the
     /// motion linearized about it ([`ResultFrame::modes`]).
     Modal,
+    /// A linear plant ([`crate::plant`]) at every output time, with its
+    /// frequency response at `frequencies` (rad/s) ([`ResultFrame::plant`]).
+    /// Without `motion` it is about the static equilibrium there, solved
+    /// as `Static` solves it. With `motion` it is about the dynamic run's
+    /// state there ([`crate::linear_plant_in_motion`]).
+    LinearPlant {
+        inputs: Vec<PlantInput>,
+        outputs: Vec<Argument>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        frequencies: Vec<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        motion: Option<PlantMotion>,
+    },
+}
+
+/// A linear plant study's dynamic run: its integrator, and the frame the
+/// perturbations are measured in.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct PlantMotion {
+    #[serde(default)]
+    pub integrator: Integrator,
+    #[serde(default)]
+    pub reference: ReferenceFrame,
+}
+
+/// A linear plant at one output time ([`crate::Plant`]'s matrices, rows),
+/// and its frequency response at the study's frequencies: per frequency,
+/// per output and input `[re, im]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlantFrame {
+    pub a: Vec<Vec<f64>>,
+    pub b: Vec<Vec<f64>>,
+    pub c: Vec<Vec<f64>>,
+    pub d: Vec<Vec<f64>>,
+    pub response: Vec<Vec<Vec<[f64; 2]>>>,
+}
+
+impl PlantFrame {
+    fn of(plant: Plant, frequencies: &[f64]) -> Self {
+        let response = frequencies.iter().map(|w| plant.frequency_response(*w)).collect();
+        Self {
+            a: plant.a,
+            b: plant.b,
+            c: plant.c,
+            d: plant.d,
+            response,
+        }
+    }
 }
 
 /// Integrator settings as data (the serializable face of [`HhtSettings`];
@@ -374,6 +427,9 @@ pub struct ResultFrame {
     /// (modal studies; see [`crate::modal`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<Mode>,
+    /// The linear plant at this frame (linear plant studies).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plant: Option<PlantFrame>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measures: Vec<MeasureValue>,
     pub energy: Energy,
@@ -408,6 +464,7 @@ struct FrameLoads {
     contacts: Vec<ContactLoad>,
     limits: Vec<LimitLoad>,
     modes: Vec<Mode>,
+    plant: Option<PlantFrame>,
 }
 
 impl FrameLoads {
@@ -418,6 +475,7 @@ impl FrameLoads {
             contacts: if touches(sys) { frame.contacts(sys)? } else { Vec::new() },
             limits: if crate::limit::any(sys) { frame.limits(sys)? } else { Vec::new() },
             modes: Vec::new(),
+            plant: None,
         })
     }
 }
@@ -438,6 +496,15 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
         m.check(sys)?;
     }
     let times = study.output.times()?;
+    if let Analysis::LinearPlant { frequencies, .. } = &study.analysis {
+        if frequencies.iter().any(|w| !(w.is_finite() && *w >= 0.0)) {
+            return Err(MbdError::new(
+                codes::BAD_STUDY,
+                format!("a linear plant study's frequencies must be finite and not negative: {frequencies:?}"),
+                "give the frequencies in rad/s, 0 for the static gain",
+            ));
+        }
+    }
     let mut stats = None;
     let stopped: Option<SensorEvent>;
     let mut frames = Vec::with_capacity(times.len());
@@ -467,14 +534,28 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                 push(frame, loads)?;
             }
         }
-        Analysis::Dynamic { integrator, modes } => {
-            let sim = simulate(sys, &times, &HhtSettings::from(integrator))?;
+        Analysis::Dynamic { .. } | Analysis::LinearPlant { motion: Some(_), .. } => {
+            let (integrator, modes, plant) = match &study.analysis {
+                Analysis::Dynamic { integrator, modes } => (*integrator, *modes, None),
+                Analysis::LinearPlant {
+                    inputs,
+                    outputs,
+                    frequencies,
+                    motion: Some(motion),
+                } => (motion.integrator, None, Some((motion.reference, inputs, outputs, frequencies))),
+                _ => unreachable!("the arm's patterns"),
+            };
+            let sim = simulate(sys, &times, &HhtSettings::from(&integrator))?;
             stats = Some(sim.stats);
             stopped = sim.stopped;
             for frame in sim.frames {
                 let mut loads = FrameLoads::of(sys, study, &frame)?;
                 if let Some(reference) = modes {
-                    loads.modes = modal_analysis_in_motion(sys, &frame, *reference)?.modes;
+                    loads.modes = modal_analysis_in_motion(sys, &frame, reference)?.modes;
+                }
+                if let Some((reference, inputs, outputs, frequencies)) = plant {
+                    let plant = linear_plant_in_motion(sys, &frame, reference, inputs, outputs)?;
+                    loads.plant = Some(PlantFrame::of(plant, frequencies));
                 }
                 push(
                     KinematicFrame {
@@ -488,7 +569,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                 )?;
             }
         }
-        Analysis::Static | Analysis::Modal => {
+        Analysis::Static | Analysis::Modal | Analysis::LinearPlant { motion: None, .. } => {
             let rest = |eq: &crate::dynamics::StaticEquilibrium| -> BTreeMap<BodyId, Twist> {
                 eq.state
                     .order()
@@ -516,6 +597,18 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                         modal_analysis(sys, time, &eq.state)?.modes
                     } else {
                         Vec::new()
+                    },
+                    plant: match &study.analysis {
+                        Analysis::LinearPlant {
+                            inputs,
+                            outputs,
+                            frequencies,
+                            ..
+                        } => Some(PlantFrame::of(
+                            linear_plant(sys, time, &eq.state, inputs, outputs)?,
+                            frequencies,
+                        )),
+                        _ => None,
                     },
                 };
                 let rest = rest(&eq);
@@ -574,6 +667,7 @@ fn result_frame(
         contacts: loads.contacts,
         limits: loads.limits,
         modes: loads.modes,
+        plant: loads.plant,
         measures: study
             .measures
             .iter()
@@ -618,7 +712,9 @@ impl StudyResult {
     /// limit element `e{id}.{q,overshoot,effort}` ([`LimitLoad`]), per
     /// mode `mode{k}.{hz,zeta}` (natural frequency and damping ratio, `k`
     /// from 1; as many as the frame with the most modes has, `NaN` past a
-    /// frame's own), per measure its name with its components, then the
+    /// frame's own), per linear plant response `plant.y{o}.u{i}@{ω}.{re,im}`
+    /// (output `o` from input `i`, both from 1, at each of the study's
+    /// frequencies), per measure its name with its components, then the
     /// energy (`kinetic`, `gravity`, `elastic`) and momentum
     /// (`px..pz`, `hx..hz`). World frame, SI; values in Rust's shortest
     /// round-trip decimal form.
@@ -687,6 +783,15 @@ impl StudyResult {
                     .get(k)
                     .map_or([f64::NAN; 2], |m| [m.frequency_hz, m.damping_ratio]);
                 push(&format!("mode{}", k + 1), &values, &["hz", "zeta"]);
+            }
+            if let (Some(plant), Analysis::LinearPlant { frequencies, .. }) = (&frame.plant, &self.analysis) {
+                for (w, response) in frequencies.iter().zip(&plant.response) {
+                    for (o, row) in response.iter().enumerate() {
+                        for (i, h) in row.iter().enumerate() {
+                            push(&format!("plant.y{}.u{}@{w}", o + 1, i + 1), h, &["re", "im"]);
+                        }
+                    }
+                }
             }
             for m in &frame.measures {
                 match m {

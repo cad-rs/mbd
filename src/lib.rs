@@ -90,7 +90,7 @@ pub use modal::{
 pub use reaction::{reactions, Reaction};
 pub use sensor::{Crossing, Sensor, SensorEvent, SensorId};
 pub use study::{
-    run_study, Analysis, BodyResult, Integrator, MeasureRequest, MeasureValue, ReactionResult, ResultFrame, Study,
+    run_study, Analysis, BodyResult, Integrator, MeasureRequest, MeasureValue, PlantFrame, PlantMotion, ReactionResult, ResultFrame, Study,
     StudyResult, TimeGrid,
 };
 pub use system::{System, STANDARD_GRAVITY};

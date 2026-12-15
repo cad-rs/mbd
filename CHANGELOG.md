@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Linear plants in studies
+
+- `Analysis::LinearPlant { inputs, outputs, frequencies, motion }` runs a
+  linear plant at every output time:
+  - without `motion`, about the static equilibrium there (the static
+    sweep);
+  - with `motion` (`PlantMotion`: an integrator and a `ReferenceFrame`),
+    about the dynamic run's state there.
+- Every frame carries a `PlantFrame` (`ResultFrame::plant`): `A, B, C, D`
+  and the frequency response at the study's frequencies. The CSV adds
+  `plant.y{o}.u{i}@{ω}.{re,im}`, so one study tables how a plant changes
+  over a quasi-static sweep or a run-up.
+- A negative or non-finite frequency is `bad_study`. The plant's own
+  gates pass through (`dangling_joint` and the rest).
+- Adding the variant and the `ResultFrame` field is additive. Existing
+  study and result documents read as before.
+- Tier A (`tests/plant_benchmarks.rs`):
+  - A static plant study's frames equal `linear_plant` at their
+    equilibria, to 1e-10.
+  - A study in motion holds the spinning top's gyroscopic response on
+    every frame of its run, to 1e-7.
+  - Also covered: the CSV columns, both documents' round trip, and the
+    gates.
+
 ## 0.5.0 (2026-12-15)
 
 Linear plants for control design, and more cam cross-checks.

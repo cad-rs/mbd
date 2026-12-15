@@ -123,6 +123,10 @@ let result = run_study(&sys, &Study {
 - **Modal**: the static sweep, and at every equilibrium the natural
   frequencies, damping ratios and mode shapes of the motion linearized
   about it (§5d).
+- **LinearPlant** `{ inputs, outputs, frequencies, motion }`: at every
+  equilibrium of the static sweep, or with `motion` (an integrator and a
+  `ReferenceFrame`) at every frame of a dynamic run, the linear plant and
+  its frequency response (§5d).
 
 The lower-level entry points (`position_ic`, `solve_frame`,
 `kinematic_sweep`, `dynamic_ic`, `forward_dynamics`, `simulate`,
@@ -456,6 +460,11 @@ Adams/Linear's `STATEMAT`, the state-space model `ẋ = A·x + B·u`,
     has a still tip, as it should.
   - In a turning frame, give it inputs that turn with the frame, such as
     joint efforts.
+- **In a study**: `Analysis::LinearPlant` puts a `PlantFrame` on every
+  frame, with `A, B, C, D` and the response at the study's frequencies.
+  The CSV columns are `plant.y{o}.u{i}@{ω}.re` and `.im`, so one run tables
+  how the plant changes over a quasi-static sweep or a run-up. A negative
+  or non-finite frequency is `bad_study`.
 - A plant serializes, so its matrices can go to a control design tool.
   Inputs or outputs on missing joints or markers are
   `dangling_joint` / `dangling_marker`, a coordinate the joint lacks is
