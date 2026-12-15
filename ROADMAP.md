@@ -492,6 +492,11 @@ determinism tests (same input → same trajectory).
 
   Points 1–4 are what the roller and the knife edge need, and 5 is what
   the flat face needs.
+
+  Requested upstream as [cad-rs/gcs#4](https://github.com/cad-rs/gcs/issues/4)
+  (2026-12-15). At that date gcs main (`f6210cd`) has `Spline` and
+  `Entity::spline` public with serde, but `curve::jet` and `curve::nearest`
+  are still `pub(crate)`.
 - Consumers (any CAD kernel or application): they build `System`s
   from their own assembly models and present the results; their adapters
   and any legacy special-case solvers they retire are their own business.
