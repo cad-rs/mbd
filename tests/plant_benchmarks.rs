@@ -13,6 +13,7 @@
 //!   CSV, the documents and the gates.
 //! - a gimballed gyroscope spinning, its gimbals coupled through the
 //!   rotor's angular momentum.
+//! - the MATLAB / Octave script, read back bit for bit.
 
 mod common;
 
@@ -607,4 +608,141 @@ fn a_gimballed_gyroscope_plant_couples_its_gimbals() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------
+// The MATLAB / Octave script.
+
+/// The matrix `name` of a script `matlab_script` wrote: `name = [ ... ];`
+/// one row per line, or `zeros(r, c)`.
+fn script_matrix(script: &str, name: &str) -> Vec<Vec<f64>> {
+    let mut lines = script.lines().skip_while(|l| !l.starts_with(&format!("{name} = ")));
+    let first = lines.next().unwrap_or_else(|| panic!("no {name}"));
+    if let Some(shape) = first.strip_prefix(&format!("{name} = zeros(")) {
+        let rows: usize = shape.split(',').next().unwrap().trim().parse().unwrap();
+        return vec![Vec::new(); rows];
+    }
+    assert_eq!(first, format!("{name} = ["));
+    lines
+        .take_while(|l| *l != "];")
+        .map(|l| {
+            assert!(l.starts_with("  "), "{name}: {l}");
+            l.trim().split(", ").map(|x| x.parse::<f64>().unwrap()).collect()
+        })
+        .collect()
+}
+
+/// The cell array `name`: `name = {'a'; 'b'};`.
+fn script_cells(script: &str, name: &str) -> Vec<String> {
+    let line = script.lines().find(|l| l.starts_with(&format!("{name} = "))).unwrap();
+    let body = line.strip_prefix(&format!("{name} = {{")).unwrap().strip_suffix("};").unwrap();
+    body.split("; ").map(|s| s.strip_prefix('\'').unwrap().strip_suffix('\'').unwrap().replace("''", "'")).collect()
+}
+
+fn bits(m: &[Vec<f64>]) -> Vec<Vec<u64>> {
+    m.iter().map(|r| r.iter().map(|x| x.to_bits()).collect()).collect()
+}
+
+/// `Plant::to_matlab` (Adams/Linear `STATEMAT`, `FORMAT=MATLAB`) writes
+/// every matrix so that it reads back to the same bits, with the inputs',
+/// outputs' and states' names and units, and nothing a MATLAB or Octave
+/// reader would stumble on. A study frame writes the same script.
+#[test]
+fn a_plant_writes_a_matlab_script() {
+    let sys = sprung_pendulum(30.0, 0.4);
+    let eq = at_rest(&sys);
+    let inputs = [
+        PlantInput::JointEffort {
+            joint: JointId(1),
+            slot: DriverSlot::Rotation,
+        },
+        PlantInput::Force {
+            marker: MarkerId(3),
+            direction: DVec3::X,
+        },
+        PlantInput::Torque {
+            marker: MarkerId(3),
+            direction: DVec3::new(0.0, 0.0, 2.0),
+        },
+    ];
+    let outputs = [
+        Argument::JointCoordinate {
+            joint: JointId(1),
+            slot: DriverSlot::Rotation,
+        },
+        Argument::JointRate {
+            joint: JointId(1),
+            slot: DriverSlot::Rotation,
+        },
+        Argument::Distance {
+            marker1: MarkerId(4),
+            marker2: MarkerId(3),
+        },
+        Argument::DistanceRate {
+            marker1: MarkerId(4),
+            marker2: MarkerId(3),
+        },
+    ];
+    let plant = linear_plant(&sys, eq.time, &eq.state, &inputs, &outputs).unwrap();
+    let script = plant.to_matlab();
+    for (name, m) in [("A", &plant.a), ("B", &plant.b), ("C", &plant.c), ("D", &plant.d)] {
+        assert_eq!(bits(&script_matrix(&script, name)), bits(m), "{name}");
+    }
+    assert_eq!(
+        script_cells(&script, "inputs"),
+        ["j1.rotation effort", "m3 force [1 0 0]", "m3 torque [0 0 2]"]
+    );
+    assert_eq!(script_cells(&script, "input_units"), ["N*m", "N", ""]);
+    assert_eq!(
+        script_cells(&script, "outputs"),
+        ["j1.rotation", "j1.rotation rate", "m4-m3 distance", "m4-m3 distance rate"]
+    );
+    assert_eq!(script_cells(&script, "output_units"), ["rad", "rad/s", "m", "m/s"]);
+    assert_eq!(script_cells(&script, "states"), ["z1", "z1_dot"]);
+    // Every line is a comment, an assignment, a matrix row or a matrix's end.
+    for line in script.lines() {
+        let ok = line.starts_with('%')
+            || line.ends_with(" = [")
+            || line == "];"
+            || (line.starts_with("  ") && !line.contains(" - "))
+            || (line.contains(" = ") && line.ends_with(';'));
+        assert!(ok, "{line}");
+    }
+    assert!(script.contains("sys = ss(A, B, C, D, 'InputName', inputs, 'OutputName', outputs, 'StateName', states);"));
+
+    let frame = PlantFrame {
+        a: plant.a.clone(),
+        b: plant.b.clone(),
+        c: plant.c.clone(),
+        d: plant.d.clone(),
+        response: Vec::new(),
+    };
+    assert_eq!(frame.to_matlab(plant.linearization.time, &inputs, &outputs), script);
+
+    // Awkward numbers, empty matrices and quotes in nothing but names.
+    let odd = vec![
+        vec![0.1, -0.0, 1e-300, f64::MIN_POSITIVE / 8.0],
+        vec![123_456.789_012_345_6, 1e6, -9.999_999e-5, 2.0f64.sqrt()],
+        vec![f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX],
+        vec![1e-4, 0.0, -1.0, 7.0 / 3.0],
+    ];
+    let one = [PlantInput::JointEffort {
+        joint: JointId(2),
+        slot: DriverSlot::Translation,
+    }];
+    let column = vec![vec![1.0]; 4];
+    let script = matlab_script(0.25, &odd, &column, &[], &[], &one, &[]);
+    let back = script_matrix(&script, "A");
+    for (r, (got, want)) in back.iter().zip(&odd).enumerate() {
+        for (k, (g, w)) in got.iter().zip(want).enumerate() {
+            assert!(g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan()), "A[{r}][{k}]: {g} vs {w}");
+        }
+    }
+    assert_eq!(script_matrix(&script, "B"), column);
+    assert!(script.contains("C = zeros(0, 4);"), "{script}");
+    assert!(script.contains("D = zeros(0, 1);"), "{script}");
+    assert!(script.contains("outputs = cell(0, 1);"), "{script}");
+    assert_eq!(script_cells(&script, "inputs"), ["j2.translation effort"]);
+    assert_eq!(script_cells(&script, "input_units"), ["N"]);
+    assert!(script.contains("at t = 0.25 s."));
 }

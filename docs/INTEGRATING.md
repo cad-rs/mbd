@@ -465,7 +465,16 @@ Adams/Linear's `STATEMAT`, the state-space model `ẋ = A·x + B·u`,
   The CSV columns are `plant.y{o}.u{i}@{ω}.re` and `.im`, so one run tables
   how the plant changes over a quasi-static sweep or a run-up. A negative
   or non-finite frequency is `bad_study`.
-- A plant serializes, so its matrices can go to a control design tool.
+- **To MATLAB or Octave** (Adams/Linear `STATEMAT` with
+  `FORMAT=MATLAB`): `Plant::to_matlab()` writes a script that defines
+  `A`, `B`, `C`, `D` and the names and SI units of the inputs, outputs
+  and states, ready for
+  `ss(A, B, C, D, 'InputName', inputs, 'OutputName', outputs, 'StateName', states)`.
+  - Every number reads back to the same bits.
+  - A study frame writes the same with `PlantFrame::to_matlab(time,
+    inputs, outputs)`, its inputs and outputs from the study's analysis.
+  - `matlab_script` writes one from the bare matrices.
+- A plant also serializes, so its matrices can go to any other tool.
   Inputs or outputs on missing joints or markers are
   `dangling_joint` / `dangling_marker`, a coordinate the joint lacks is
   `slot_unsupported`, and a zero direction is `bad_plant`.

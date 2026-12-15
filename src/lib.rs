@@ -82,7 +82,7 @@ pub use kinematics::{
 pub use measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 pub use merge::{merge_fixed_groups, MergedSystem, Placement};
 pub use mjcf::write_mjcf;
-pub use plant::{linear_plant, linear_plant_in_motion, Plant, PlantInput};
+pub use plant::{linear_plant, linear_plant_in_motion, matlab_script, Plant, PlantInput};
 pub use modal::{
     linearize, linearize_in_motion, modal_analysis, modal_analysis_in_motion, Linearization, ModalAnalysis, Mode,
     ModeShape, ReferenceFrame,

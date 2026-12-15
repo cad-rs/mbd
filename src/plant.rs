@@ -286,6 +286,175 @@ impl Plant {
     }
 }
 
+impl Plant {
+    /// The plant as a MATLAB or GNU Octave script, the counterpart of
+    /// Adams/Linear's `STATEMAT` with `FORMAT=MATLAB`. Running it defines:
+    /// - `A`, `B`, `C` and `D`;
+    /// - the column cell arrays `inputs`, `outputs` and `states` (names) and
+    ///   `input_units` and `output_units` (SI).
+    ///
+    /// A comment gives the `ss` call that makes a named model of them. See
+    /// [`matlab_script`] for the names, the units and the numbers.
+    pub fn to_matlab(&self) -> String {
+        matlab_script(self.linearization.time, &self.a, &self.b, &self.c, &self.d, &self.inputs, &self.outputs)
+    }
+}
+
+/// A linear plant as a MATLAB or GNU Octave script: what
+/// [`Plant::to_matlab`] writes, from the matrices alone. A study's
+/// [`crate::PlantFrame`] carries them, and its analysis the inputs and
+/// outputs. The matrices are rows, shaped as [`Plant`] holds them: `A`
+/// 2n×2n, `B` 2n×m, `C` p×2n and `D` p×m for `m` inputs and `p` outputs.
+///
+/// - **Numbers**: each reads back to the same `f64`, positional between
+///   1e-4 and 1e6 and with an exponent outside. Non-finite values are
+///   written `NaN`, `Inf` and `-Inf`. An empty matrix is `zeros(r, c)`.
+/// - **Names** follow the ids, as the CSV columns do:
+///   - inputs: `j1.rotation effort`, `m3 force [1 0 0]`, `m3 torque [0 0 1]`;
+///   - outputs: `j1.rotation`, `j1.rotation rate`, `m4-m3 distance`,
+///     `m4-m3 distance rate`, `time`;
+///   - states: `z1 … zn`, then `z1_dot … zn_dot`.
+/// - **Units**: `N*m` and `N` for efforts, `rad`, `m`, `rad/s` and `m/s`
+///   for outputs. A force or torque along a direction that is not a unit
+///   vector has none: one unit of input applies `direction`.
+pub fn matlab_script(
+    time: f64,
+    a: &[Vec<f64>],
+    b: &[Vec<f64>],
+    c: &[Vec<f64>],
+    d: &[Vec<f64>],
+    inputs: &[PlantInput],
+    outputs: &[Argument],
+) -> String {
+    let n = a.len() / 2;
+    let states: Vec<String> =
+        (1..=n).map(|k| format!("z{k}")).chain((1..=n).map(|k| format!("z{k}_dot"))).collect();
+    let (input_names, input_units): (Vec<String>, Vec<String>) = inputs.iter().map(input_label).unzip();
+    let (output_names, output_units): (Vec<String>, Vec<String>) = outputs.iter().map(output_label).unzip();
+    let mut out = String::new();
+    out.push_str(&format!(
+        "% A linear plant from multibody {}: dx/dt = A*x + B*u, y = C*x + D*u,\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    out.push_str(&format!(
+        "% deviations from the operating point at t = {} s.\n",
+        matlab_number(time)
+    ));
+    out.push_str(&format!(
+        "% x = [z; dz/dt], z the {n} coordinates along the joints' null space: not\n\
+         % joint angles, and a transfer function does not depend on them.\n"
+    ));
+    out.push_str(
+        "% A named model (MATLAB's Control System Toolbox, Octave's control package):\n\
+         %   sys = ss(A, B, C, D, 'InputName', inputs, 'OutputName', outputs, 'StateName', states);\n\
+         % MATLAB also takes 'InputUnit', input_units, 'OutputUnit', output_units.\n",
+    );
+    for (name, rows, columns) in [
+        ("A", a, 2 * n),
+        ("B", b, inputs.len()),
+        ("C", c, 2 * n),
+        ("D", d, inputs.len()),
+    ] {
+        out.push_str(&matlab_matrix(name, rows, columns));
+    }
+    for (name, items) in [
+        ("inputs", &input_names),
+        ("outputs", &output_names),
+        ("states", &states),
+        ("input_units", &input_units),
+        ("output_units", &output_units),
+    ] {
+        out.push_str(&matlab_cells(name, items));
+    }
+    out
+}
+
+/// A real number that reads back to the same bits.
+fn matlab_number(x: f64) -> String {
+    if x.is_nan() {
+        "NaN".into()
+    } else if x.is_infinite() {
+        if x > 0.0 { "Inf" } else { "-Inf" }.into()
+    } else if x == 0.0 || (1e-4..1e6).contains(&x.abs()) {
+        format!("{x}")
+    } else {
+        format!("{x:e}")
+    }
+}
+
+/// `name = [...];`, one row per line, or `zeros(r, c)` when empty.
+fn matlab_matrix(name: &str, rows: &[Vec<f64>], columns: usize) -> String {
+    if rows.is_empty() || columns == 0 {
+        return format!("{name} = zeros({}, {columns});\n", rows.len());
+    }
+    let mut out = format!("{name} = [\n");
+    for row in rows {
+        let entries: Vec<String> = row.iter().map(|x| matlab_number(*x)).collect();
+        out.push_str(&format!("  {}\n", entries.join(", ")));
+    }
+    out.push_str("];\n");
+    out
+}
+
+/// `name = {'a'; 'b'};`, a column of quoted strings.
+fn matlab_cells(name: &str, items: &[String]) -> String {
+    if items.is_empty() {
+        return format!("{name} = cell(0, 1);\n");
+    }
+    let quoted: Vec<String> = items.iter().map(|s| format!("'{}'", s.replace('\'', "''"))).collect();
+    format!("{name} = {{{}}};\n", quoted.join("; "))
+}
+
+fn slot_name(slot: DriverSlot) -> &'static str {
+    match slot {
+        DriverSlot::Rotation => "rotation",
+        DriverSlot::Translation => "translation",
+    }
+}
+
+fn input_label(input: &PlantInput) -> (String, String) {
+    let direction = |d: DVec3| format!("[{} {} {}]", matlab_number(d.x), matlab_number(d.y), matlab_number(d.z));
+    let per_unit = |d: DVec3, unit: &str| if (d.length() - 1.0).abs() <= 1e-12 { unit.into() } else { String::new() };
+    match *input {
+        PlantInput::JointEffort { joint, slot } => (
+            format!("j{}.{} effort", joint.0, slot_name(slot)),
+            match slot {
+                DriverSlot::Rotation => "N*m",
+                DriverSlot::Translation => "N",
+            }
+            .into(),
+        ),
+        PlantInput::Force { marker, direction: d } => {
+            (format!("m{} force {}", marker.0, direction(d)), per_unit(d, "N"))
+        }
+        PlantInput::Torque { marker, direction: d } => {
+            (format!("m{} torque {}", marker.0, direction(d)), per_unit(d, "N*m"))
+        }
+    }
+}
+
+fn output_label(output: &Argument) -> (String, String) {
+    let unit = |slot: DriverSlot, rotation: &str, translation: &str| -> String {
+        match slot {
+            DriverSlot::Rotation => rotation.into(),
+            DriverSlot::Translation => translation.into(),
+        }
+    };
+    match *output {
+        Argument::Time => ("time".into(), "s".into()),
+        Argument::JointCoordinate { joint, slot } => {
+            (format!("j{}.{}", joint.0, slot_name(slot)), unit(slot, "rad", "m"))
+        }
+        Argument::JointRate { joint, slot } => {
+            (format!("j{}.{} rate", joint.0, slot_name(slot)), unit(slot, "rad/s", "m/s"))
+        }
+        Argument::Distance { marker1, marker2 } => (format!("m{}-m{} distance", marker1.0, marker2.0), "m".into()),
+        Argument::DistanceRate { marker1, marker2 } => {
+            (format!("m{}-m{} distance rate", marker1.0, marker2.0), "m/s".into())
+        }
+    }
+}
+
 /// The inputs' and outputs' references and numbers.
 fn check(sys: &System, inputs: &[PlantInput], outputs: &[Argument]) -> Result<(), MbdError> {
     let marker = |m: MarkerId, what: &str| -> Result<(), MbdError> {

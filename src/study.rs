@@ -46,7 +46,7 @@ use crate::kinematics::{predict, solve_frame, EquationOwner, EquationRef, Kinema
 use crate::measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 use crate::force::Argument;
 use crate::modal::{modal_analysis, modal_analysis_in_motion, Mode, ReferenceFrame};
-use crate::plant::{linear_plant, linear_plant_in_motion, Plant, PlantInput};
+use crate::plant::{linear_plant, linear_plant_in_motion, matlab_script, Plant, PlantInput};
 use crate::reaction::Reaction;
 use crate::sensor::SensorEvent;
 use crate::system::System;
@@ -133,6 +133,13 @@ pub struct PlantFrame {
 }
 
 impl PlantFrame {
+    /// The frame's plant as a MATLAB or GNU Octave script, as
+    /// [`Plant::to_matlab`] writes it, given the frame's `time` and the
+    /// study's inputs and outputs ([`Analysis::LinearPlant`]).
+    pub fn to_matlab(&self, time: f64, inputs: &[PlantInput], outputs: &[Argument]) -> String {
+        matlab_script(time, &self.a, &self.b, &self.c, &self.d, inputs, outputs)
+    }
+
     fn of(plant: Plant, frequencies: &[f64]) -> Self {
         let response = frequencies.iter().map(|w| plant.frequency_response(*w)).collect();
         Self {

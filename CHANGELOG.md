@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Linear plants to MATLAB and Octave
+
+- `Plant::to_matlab()` writes the plant as a MATLAB or GNU Octave script,
+  the counterpart of Adams/Linear's `STATEMAT` with `FORMAT=MATLAB`.
+  - It defines `A`, `B`, `C` and `D`, and the column cell arrays `inputs`,
+    `outputs`, `states`, `input_units` and `output_units`.
+  - A header comment gives the operating point's time, what the states
+    are, and the `ss` call for a named model.
+  - Names follow the ids, as the CSV columns do: `j1.rotation effort`,
+    `m3 force [1 0 0]`, `j1.rotation rate`, `m4-m3 distance`. Units are
+    SI. A load along a direction that is not a unit vector has none.
+  - Every number reads back to the same `f64`: positional between 1e-4
+    and 1e6, with an exponent outside, and `NaN`, `Inf`, `-Inf`. An empty
+    matrix is `zeros(r, c)`.
+- `PlantFrame::to_matlab(time, inputs, outputs)` writes a study frame's
+  plant the same way, and `matlab_script` writes one from bare matrices.
+- Tier A (`tests/plant_benchmarks.rs`): the script parses back to the
+  plant's matrices bit for bit, with the right names and units. Awkward
+  numbers (subnormal, `-0`, `f64::MAX`, non-finite) and empty matrices
+  round-trip too. A study frame writes the same script.
+- Additive: new methods and a new function.
+
 ## 0.6.0 (2026-12-15)
 
 Linear plants in studies, and a spinning gyroscope against MuJoCo.
