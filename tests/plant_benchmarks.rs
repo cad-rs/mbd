@@ -14,6 +14,11 @@
 //! - a gimballed gyroscope spinning, its gimbals coupled through the
 //!   rotor's angular momentum.
 //! - the MATLAB / Octave script, read back bit for bit.
+//! - modal truncation: a chain of sliders held from a wall, undamped and
+//!   with proportional damping, against the closed-form modal sum of the
+//!   modes kept; a free chain's rigid slide; a repeated mode's copies, and
+//!   twelve identical sliders (every Krylov space closing at once); every
+//!   mode of a spinning top kept; and the study's `lowest`.
 
 mod common;
 
@@ -440,6 +445,8 @@ fn a_linear_plant_study_reports_every_frame() {
             frequencies: vec![0.0, 2.0, 9.0],
             motion: None,
             random: None,
+            lowest: None,
+            static_correction: true,
         },
         output: TimeGrid::Times { times: vec![0.0, 1.0] },
         measures: Vec::new(),
@@ -493,6 +500,8 @@ fn a_linear_plant_study_in_motion_follows_the_run() {
                 reference: ReferenceFrame::Inertial,
             }),
             random: None,
+            lowest: None,
+            static_correction: true,
         },
         output: TimeGrid::Uniform { start: 0.0, end: 0.1, step: 0.05 },
         measures: Vec::new(),
@@ -526,6 +535,8 @@ fn a_linear_plant_study_gates() {
             frequencies,
             motion: None,
             random: None,
+            lowest: None,
+            static_correction: true,
         },
         output: TimeGrid::Times { times: vec![0.0] },
         measures: Vec::new(),
@@ -749,4 +760,298 @@ fn a_plant_writes_a_matlab_script() {
     assert_eq!(script_cells(&script, "inputs"), ["j2.translation effort"]);
     assert_eq!(script_cells(&script, "input_units"), ["N"]);
     assert!(script.contains("at t = 0.25 s."));
+}
+
+/// `copies` identical chains of `count` sliders of mass `m` along X, side
+/// by side, each slider joined to the next by a spring `k` and a damper `c`
+/// (and the first to its chain's wall, if `fixed`). Slider `i` (from 1) of
+/// chain `n` is body and joint `100·n + i + 1`, its marker ten times that.
+fn slider_chains(copies: u64, count: u64, m: f64, k: f64, c: f64, fixed: bool) -> System {
+    let mut sys = System::new("slider chains");
+    sys.add_body(ground()).unwrap();
+    let along_x = DQuat::from_rotation_y(PI / 2.0);
+    for n in 0..copies {
+        let wall = 5 + n;
+        marker(&mut sys, wall, 1, DVec3::new(0.0, n as f64, 0.0), along_x);
+        for i in 1..=count {
+            let id = 100 * n + i + 1;
+            let at = DVec3::new(0.1 * i as f64, n as f64, 0.0);
+            sys.add_body(part(id, m, DVec3::ZERO, DVec3::splat(0.01), at, DQuat::IDENTITY)).unwrap();
+            marker(&mut sys, 10 * id, id, DVec3::ZERO, along_x);
+            joint(&mut sys, id, JointKind::Prismatic, wall, 10 * id);
+            if i > 1 || fixed {
+                sys.add_force(ForceElement::SpringDamper {
+                    id: ForceId(id),
+                    name: format!("spring {id}"),
+                    marker1: MarkerId(if i == 1 { wall } else { 10 * (id - 1) }),
+                    marker2: MarkerId(10 * id),
+                    stiffness: k,
+                    damping: c,
+                    free_length: 0.1,
+                    preload: 0.0,
+                })
+                .unwrap();
+            }
+        }
+    }
+    sys
+}
+
+/// Slider `i` of chain `n`'s coordinate, and an effort along it.
+fn slide(n: u64, i: u64) -> (Argument, PlantInput) {
+    let joint = JointId(100 * n + i + 1);
+    let slot = DriverSlot::Translation;
+    (Argument::JointCoordinate { joint, slot }, PlantInput::JointEffort { joint, slot })
+}
+
+/// A chain's modes in closed form: `(ω_j, φ_j)` with `φ_j(i)` the shape at
+/// slider `i` (from 1), lowest first. Held from the wall,
+/// `θ_j = (2j − 1)π/(2N + 1)` and `φ_j(i) = sin(i·θ_j)`; free,
+/// `θ_j = jπ/N` from `j = 0` and `φ_j(i) = cos((i − ½)·θ_j)`; and
+/// `ω_j = 2·√(k/m)·sin(θ_j/2)`.
+fn chain_modes(count: u64, m: f64, k: f64, fixed: bool) -> Vec<(f64, Vec<f64>)> {
+    let n = count as f64;
+    (0..count)
+        .map(|j| {
+            let j = j as f64;
+            let theta = if fixed { (2.0 * j + 1.0) * PI / (2.0 * n + 1.0) } else { j * PI / n };
+            let shape = (1..=count)
+                .map(|i| if fixed { (i as f64 * theta).sin() } else { ((i as f64 - 0.5) * theta).cos() })
+                .collect();
+            (2.0 * (k / m).sqrt() * (theta / 2.0).sin(), shape)
+        })
+        .collect()
+}
+
+/// The modal sum of the first `kept` modes: slider `b`'s displacement per
+/// unit effort on slider `a` at `omega`, with damping `c = β·k` (each mode
+/// `ω_j² − ω² + iω·β·ω_j²` over its modal mass `m·Σφ²`).
+fn modal_sum(modes: &[(f64, Vec<f64>)], kept: usize, m: f64, beta: f64, a: usize, b: usize, omega: f64) -> Cx {
+    modes[..kept].iter().fold((0.0, 0.0), |acc, (w, phi)| {
+        let mass = m * phi.iter().map(|x| x * x).sum::<f64>();
+        let term = mul((phi[a - 1] * phi[b - 1] / mass, 0.0), inv((w * w - omega * omega, omega * beta * w * w)));
+        (acc.0 + term.0, acc.1 + term.1)
+    })
+}
+
+/// Modal truncation (`Plant::truncated`) of 40 sliders held from a wall,
+/// driven at the tip and seen at the tip and the first slider: the truncated
+/// plant's response is the closed-form modal sum of the modes kept, the
+/// whole plant's that of them all, and its modes are the lowest of the
+/// whole. With every mode kept it is the whole plant. Damping proportional
+/// to the stiffness (`c = β·k`) leaves the modes uncoupled, so the modes
+/// kept are exactly the whole's damped modes too.
+#[test]
+fn a_truncated_chain_plant_is_its_lowest_modes_summed() {
+    let (count, m, k) = (40, 0.5, 2.0e3);
+    let modes = chain_modes(count, m, k, true);
+    for beta in [0.0, 2e-3] {
+        let sys = slider_chains(1, count, m, k, beta * k, true);
+        let eq = at_rest(&sys);
+        let ((tip, push), (first, _)) = (slide(0, count), slide(0, 1));
+        let plant = linear_plant(&sys, eq.time, &eq.state, &[push], &[tip, first]).unwrap();
+        let kept = plant.truncated(5, false).unwrap();
+        assert_eq!((kept.a.len(), kept.b.len(), kept.c[0].len()), (10, 10, 10));
+        let every = plant.truncated(100, true).unwrap();
+        assert_eq!(every.a.len(), plant.a.len());
+        let w1 = modes[0].0;
+        for omega in [0.3 * w1, 2.5 * w1, 7.0 * w1, 12.0 * w1] {
+            let n = count as usize;
+            let (truncated, whole, all) = (kept.frequency_response(omega), plant.frequency_response(omega), every.frequency_response(omega));
+            for (row, at) in [(0, n), (1, 1)] {
+                let what = format!("β {beta}, output {row} at ω = {omega:.3}");
+                close_cx(truncated[row][0], modal_sum(&modes, 5, m, beta, n, at, omega), 1e-9, &format!("5 modes, {what}"));
+                close_cx(whole[row][0], modal_sum(&modes, n, m, beta, n, at, omega), 1e-9, &format!("all, {what}"));
+                close_cx(all[row][0], (whole[row][0][0], whole[row][0][1]), 1e-9, &format!("every mode kept, {what}"));
+            }
+        }
+        // The static correction: one residual mode, above the five, and the
+        // static compliances exact, `N/k` at the tip and `1/k` at the first
+        // slider (the springs in series); without it they miss the modes
+        // left out.
+        let corrected = plant.truncated(5, true).unwrap();
+        assert_eq!(corrected.a.len(), 12);
+        let residual = &corrected.linearization.modes().unwrap()[5];
+        assert!(residual.frequency_hz * 2.0 * PI > modes[4].0, "{residual:?}");
+        let (fixed, bare) = (corrected.frequency_response(0.0), kept.frequency_response(0.0));
+        for (row, want) in [(0, count as f64 / k), (1, 1.0 / k)] {
+            close_cx(fixed[row][0], (want, 0.0), 1e-9, &format!("β {beta}, static {row}"));
+            assert!((bare[row][0][0] - want).abs() > 1e-3 * want, "β {beta}: the bare truncation's static {row}");
+        }
+        // Below the first mode, only the left-out modes' dynamics are missing.
+        let below = 0.3 * w1;
+        let (whole, fixed) = (plant.frequency_response(below), corrected.frequency_response(below));
+        let off = ((fixed[0][0][0] - whole[0][0][0]).hypot(fixed[0][0][1] - whole[0][0][1])) / whole[0][0][0].hypot(whole[0][0][1]);
+        assert!(off < 1e-4, "β {beta}: corrected off by {off:e} below the first mode");
+
+        // Its modes: the lowest five of the whole, damped as the whole's.
+        let (low, full) = (kept.linearization.modes().unwrap(), plant.linearization.modes().unwrap());
+        assert_eq!(low.len(), 5);
+        for ((got, want), (w, _)) in low.iter().zip(&full).zip(&modes) {
+            close(got.frequency_hz * 2.0 * PI, *w, 1e-10, "closed form");
+            close(got.real, want.real, 1e-9 * w, "damping as the whole's");
+            close(got.imag, want.imag, 1e-10 * w, "damped frequency as the whole's");
+        }
+    }
+}
+
+/// A free chain keeps its rigid slide (`λ = 0`) first, the double integrator
+/// `−1/(N·m·ω²)`, and the truncated response is the modal sum of the slide
+/// and the flexible modes kept.
+#[test]
+fn a_truncated_free_chain_keeps_its_rigid_slide() {
+    let (count, m, k) = (30, 0.5, 2.0e3);
+    let modes = chain_modes(count, m, k, false);
+    let sys = slider_chains(1, count, m, k, 0.0, false);
+    let eq = at_rest(&sys);
+    let (tip, push) = slide(0, count);
+    let plant = linear_plant(&sys, eq.time, &eq.state, &[push], &[tip]).unwrap();
+    let kept = plant.truncated(4, false).unwrap();
+    let low = kept.linearization.modes().unwrap();
+    // The slide's double zero (two modes at 0 Hz), then three of the chain's.
+    assert_eq!(low.len(), 5);
+    assert_eq!((low[0].frequency_hz, low[1].frequency_hz), (0.0, 0.0));
+    for (got, (w, _)) in low[2..].iter().zip(&modes[1..]) {
+        close(got.frequency_hz * 2.0 * PI, *w, 1e-10, "flexible mode");
+    }
+    let n = count as usize;
+    for omega in [0.05 * modes[1].0, 0.5 * modes[1].0, 1.7 * modes[2].0] {
+        let what = format!("ω = {omega:.3}");
+        close_cx(kept.frequency_response(omega)[0][0], modal_sum(&modes, 4, m, 0.0, n, n, omega), 1e-9, &what);
+        close_cx(plant.frequency_response(omega)[0][0], modal_sum(&modes, n, m, 0.0, n, n, omega), 1e-9, &what);
+    }
+    // The static correction relieves the slide: its residual mode holds the
+    // flexible modes' static share left out, so the flexible part of the
+    // response (the slide's −1/(N·m·ω²) taken out) is close to the whole's
+    // well below the first flexible mode. Without the slide kept, the chain
+    // has no static deflection, and the correction is refused.
+    let corrected = plant.truncated(4, true).unwrap();
+    let flexible = |g: [f64; 2], omega: f64| -> Cx { (g[0] + 1.0 / (n as f64 * m * omega * omega), g[1]) };
+    let omega = 0.05 * modes[1].0;
+    let whole = flexible(plant.frequency_response(omega)[0][0], omega);
+    let off = |truncation: &Plant| -> f64 {
+        let got = flexible(truncation.frequency_response(omega)[0][0], omega);
+        (got.0 - whole.0).hypot(got.1 - whole.1) / whole.0.hypot(whole.1)
+    };
+    let (fixed, bare) = (off(&corrected), off(&kept));
+    assert!(fixed < 1e-7 && bare > 1e-2, "flexible part off by {fixed:e} corrected, {bare:e} bare");
+    let refused = plant.truncated(0, true).unwrap_err();
+    assert_eq!(refused.code, codes::BAD_PLANT, "{refused:?}");
+}
+
+/// Two identical chains: every mode twice. The truncation keeps both
+/// copies of the two lowest (the shift-invert solves' rounding brings the
+/// second copy into the Krylov space; where it cannot, the next benchmark,
+/// the process restarts), so one chain's tip response is its own two-mode
+/// sum and the other chain does not move.
+#[test]
+fn a_truncation_keeps_both_copies_of_a_repeated_mode() {
+    let (count, m, k) = (20, 0.5, 2.0e3);
+    let modes = chain_modes(count, m, k, true);
+    let sys = slider_chains(2, count, m, k, 0.0, true);
+    let eq = at_rest(&sys);
+    let ((tip, push), (other, _)) = (slide(0, count), slide(1, count));
+    let plant = linear_plant(&sys, eq.time, &eq.state, &[push], &[tip, other]).unwrap();
+    let kept = plant.truncated(4, false).unwrap();
+    let low = kept.linearization.modes().unwrap();
+    for (got, w) in low.iter().zip([modes[0].0, modes[0].0, modes[1].0, modes[1].0]) {
+        close(got.frequency_hz * 2.0 * PI, w, 1e-10, "a copy");
+    }
+    let n = count as usize;
+    for omega in [0.4 * modes[0].0, 1.3 * modes[1].0] {
+        let response = kept.frequency_response(omega);
+        close_cx(response[0][0], modal_sum(&modes, 2, m, 0.0, n, n, omega), 1e-9, "its own chain");
+        let still = (response[1][0][0].powi(2) + response[1][0][1].powi(2)).sqrt();
+        let own = (response[0][0][0].powi(2) + response[0][0][1].powi(2)).sqrt();
+        assert!(still < 1e-10 * own, "the other chain moves: {still:e}");
+    }
+}
+
+/// With every mode kept, the truncation of a plant in motion (the spinning
+/// top: gyroscopic damping, a stiffness with the spin's softening) is a
+/// change of coordinates: its transfer functions are the whole plant's.
+/// A truncation to no mode leaves the feedthrough alone, and a study's
+/// `lowest` reports the truncated plant.
+#[test]
+fn a_truncation_of_every_mode_is_the_whole_plant() {
+    let (l, spin) = (0.3, 40.0);
+    let sys = hanging_top(l, spin);
+    let frame = dynamic_ic(&sys, 0.0).unwrap();
+    let torque = PlantInput::Torque {
+        marker: MarkerId(3),
+        direction: DVec3::X,
+    };
+    let outputs = [
+        Argument::Distance {
+            marker1: MarkerId(4),
+            marker2: MarkerId(3),
+        },
+        Argument::DistanceRate {
+            marker1: MarkerId(4),
+            marker2: MarkerId(3),
+        },
+    ];
+    let plant = linear_plant_in_motion(&sys, &frame, ReferenceFrame::Inertial, &[torque], &outputs).unwrap();
+    // (Not at ω = 0: the free spin leaves the top no static gain.)
+    let every = plant.truncated(3, true).unwrap();
+    for omega in [1.0, 3.0, 20.0, 60.0] {
+        let (got, want) = (every.frequency_response(omega), plant.frequency_response(omega));
+        for row in 0..2 {
+            close_cx(got[row][0], (want[row][0][0], want[row][0][1]), 1e-9, &format!("output {row} at {omega}"));
+        }
+    }
+    let none = plant.truncated(0, false).unwrap();
+    assert!(none.a.is_empty() && none.b.is_empty() && none.c.iter().all(Vec::is_empty));
+    assert_eq!(none.frequency_response(2.0), vec![vec![[0.0, 0.0]]; 2]);
+
+    // A study: the truncated plant on its frames.
+    let (count, m, k) = (40, 0.5, 2.0e3);
+    let chain = slider_chains(1, count, m, k, 0.0, true);
+    let (tip, push) = slide(0, count);
+    let study: Study = serde_json::from_str(&format!(
+        r#"{{"name":"truncated","analysis":{{"kind":"linear_plant","inputs":[{}],"outputs":[{}],"frequencies":[3.0, 40.0],"lowest":5}},"output":{{"grid":"times","times":[0.0]}},"reactions":false}}"#,
+        serde_json::to_string(&push).unwrap(),
+        serde_json::to_string(&tip).unwrap(),
+    ))
+    .unwrap();
+    assert!(serde_json::to_string(&study).unwrap().contains(r#""lowest":5"#));
+    let frame = run_study(&chain, &study).unwrap().frames.remove(0);
+    let got = frame.plant.unwrap();
+    let eq = at_rest(&chain);
+    let direct = linear_plant(&chain, eq.time, &eq.state, &[push], &[tip]).unwrap().truncated(5, true).unwrap();
+    assert_eq!(got.a, direct.a);
+    for (omega, response) in [3.0, 40.0].iter().zip(&got.response) {
+        assert_eq!(response, &direct.frequency_response(*omega));
+    }
+    let Analysis::LinearPlant { static_correction, .. } = &study.analysis else { unreachable!() };
+    assert!(*static_correction, "on unless turned off");
+    let bare: Study = serde_json::from_str(&serde_json::to_string(&study).unwrap().replace(r#""lowest":5"#, r#""lowest":5,"static_correction":false"#)).unwrap();
+    assert!(serde_json::to_string(&bare).unwrap().contains(r#""static_correction":false"#));
+    let frame = run_study(&chain, &bare).unwrap().frames.remove(0);
+    assert_eq!(frame.plant.unwrap().a.len(), 10);
+}
+
+/// Twelve identical sliders, each on its own spring: one eigenvalue twelve
+/// times over, so every Krylov space closes at its first vector and the
+/// Lanczos process restarts at every step. All twelve modes kept are the
+/// whole plant (`1/(k − m·ω²)` on each slider, nothing across), and five
+/// kept are five copies of the one frequency.
+#[test]
+fn a_truncation_restarts_where_every_mode_is_the_same() {
+    let (m, k) = (0.5, 2.0e3);
+    let sys = slider_chains(12, 1, m, k, 0.0, true);
+    let eq = at_rest(&sys);
+    let ((own, push), (next, _)) = (slide(0, 1), slide(1, 1));
+    let plant = linear_plant(&sys, eq.time, &eq.state, &[push], &[own, next]).unwrap();
+    let every = plant.truncated(12, true).unwrap();
+    for omega in [0.0, 30.0, 90.0] {
+        let response = every.frequency_response(omega);
+        close_cx(response[0][0], (1.0 / (k - m * omega * omega), 0.0), 1e-9, &format!("own at {omega}"));
+        assert!(response[1][0][0].abs() + response[1][0][1].abs() < 1e-15, "{response:?}");
+    }
+    let five = plant.truncated(5, false).unwrap().linearization.modes().unwrap();
+    assert_eq!(five.len(), 5);
+    for mode in &five {
+        close(mode.frequency_hz * 2.0 * PI, (k / m).sqrt(), 1e-10, "a copy");
+    }
 }

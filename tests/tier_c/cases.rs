@@ -2225,6 +2225,8 @@ impl PlantCase {
                 frequencies: self.frequencies.clone(),
                 motion: self.spin.as_ref().map(|_| PlantMotion::default()),
                 random,
+                lowest: None,
+                static_correction: true,
             },
             output: TimeGrid::Times { times: vec![0.0] },
             measures: Vec::new(),

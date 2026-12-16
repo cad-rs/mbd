@@ -8,7 +8,8 @@
 //!
 //! Entry points: [`run_study`] (an analysis described as a [`Study`], one
 //! [`StudyResult`]); underneath, [`kinematic_sweep`], [`simulate`],
-//! [`static_equilibrium`], [`modal_analysis`] (and [`energy_distribution`]), [`linear_plant`], [`forward_dynamics`],
+//! [`static_equilibrium`], [`modal_analysis`] (and [`energy_distribution`]), [`linear_plant`] (and
+//! [`Plant::truncated`]), [`forward_dynamics`],
 //! [`reactions`]. Exports for
 //! cross-checks: [`write_asmt`] (OndselSolver), [`write_mjcf`] (MuJoCo).
 //!
@@ -50,6 +51,7 @@ pub mod reaction;
 pub mod runge_kutta;
 pub mod sensor;
 pub mod study;
+pub mod truncation;
 mod linalg;
 mod sparse;
 pub mod system;

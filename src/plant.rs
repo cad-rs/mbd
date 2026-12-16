@@ -27,6 +27,12 @@
 //! of the inputs. `C = [∂y/∂q·N, ∂y/∂v·N]`, the position part by
 //! extrapolated central differences, the rate part exactly (a rate is
 //! linear in the velocities).
+//!
+//! **Modal truncation** ([`Plant::truncated`]) keeps the plant's lowest few
+//! undamped modes ([`crate::truncation`]): `2k` states for `k` modes, in
+//! place of two per degree of freedom. A large model's plant for control
+//! design, and its frequency and random response, then cost what the modes
+//! kept cost.
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -39,6 +45,7 @@ use crate::error::{codes, MbdError};
 use crate::force::Argument;
 use crate::joint::JointId;
 use crate::kinematics::{KinematicState, Problem, Twist};
+use crate::linalg::dot;
 use crate::modal::{linearize, motion_linearization, ridders, Linearization, ReferenceFrame, FIRST_STEP};
 use crate::system::System;
 
@@ -144,29 +151,9 @@ fn assemble(
     let basis = &linearization.basis;
     let d = basis.len();
     let project = |f: &[f64]| -> Vec<f64> { basis.iter().map(|u| dot(u, f)).collect() };
-    let l = cholesky(&linearization.mass).ok_or_else(|| {
-        MbdError::new(
-            codes::DYNAMICS_SINGULAR,
-            format!("linear plant at t = {time}: a motion the joints allow carries no inertia"),
-            "give every free body positive mass and inertia about every axis it can turn about",
-        )
-    })?;
+    let l = mass_factor(&linearization)?;
     let solve = |b: &[f64]| spd_solve(&l, b);
-
-    // A: [[0, I], [−M⁻¹K, −M⁻¹C]].
-    let mut a = vec![vec![0.0; 2 * d]; 2 * d];
-    for (i, row) in a.iter_mut().enumerate().take(d) {
-        row[d + i] = 1.0;
-    }
-    for j in 0..d {
-        let k_col: Vec<f64> = linearization.stiffness.iter().map(|r| r[j]).collect();
-        let c_col: Vec<f64> = linearization.damping.iter().map(|r| r[j]).collect();
-        let (mk, mc) = (solve(&k_col), solve(&c_col));
-        for i in 0..d {
-            a[d + i][j] = -mk[i];
-            a[d + i][d + j] = -mc[i];
-        }
-    }
+    let a = state_matrix(&l, &linearization);
 
     // B: the inputs' loads, reduced and through M⁻¹.
     let mut b = vec![vec![0.0; inputs.len()]; 2 * d];
@@ -248,7 +235,105 @@ fn assemble(
     })
 }
 
+/// The lower Cholesky factor of a linearization's reduced mass.
+fn mass_factor(linearization: &Linearization) -> Result<Vec<Vec<f64>>, MbdError> {
+    cholesky(&linearization.mass).ok_or_else(|| {
+        MbdError::new(
+            codes::DYNAMICS_SINGULAR,
+            format!("linear plant at t = {}: a motion the joints allow carries no inertia", linearization.time),
+            "give every free body positive mass and inertia about every axis it can turn about",
+        )
+    })
+}
+
+/// `A = [[0, I], [−M⁻¹K, −M⁻¹C]]` of a linearization, `l` its mass's
+/// Cholesky factor.
+fn state_matrix(l: &[Vec<f64>], linearization: &Linearization) -> Vec<Vec<f64>> {
+    let d = l.len();
+    let mut a = vec![vec![0.0; 2 * d]; 2 * d];
+    for (i, row) in a.iter_mut().enumerate().take(d) {
+        row[d + i] = 1.0;
+    }
+    for j in 0..d {
+        let k_col: Vec<f64> = linearization.stiffness.iter().map(|r| r[j]).collect();
+        let c_col: Vec<f64> = linearization.damping.iter().map(|r| r[j]).collect();
+        let (mk, mc) = (spd_solve(l, &k_col), spd_solve(l, &c_col));
+        for i in 0..d {
+            a[d + i][j] = -mk[i];
+            a[d + i][d + j] = -mc[i];
+        }
+    }
+    a
+}
+
 impl Plant {
+    /// The plant kept to its `count` lowest undamped modes: the modal
+    /// truncation of [`Linearization::truncated`], seen from the same inputs
+    /// and outputs. With `static_correction`, one residual mode per input
+    /// joins them (see [`crate::truncation`]), so the static response to
+    /// each input stays the whole plant's (with a symmetric stiffness, and
+    /// in its flexible part where there are free motions). Its state is
+    /// `(η, η̇)`, the coordinates along the shapes kept and their rates, and
+    /// its linearization the truncated one. The truncation is the Galerkin
+    /// projection `z = Φ·η` of the whole plant, so with every mode kept its
+    /// transfer functions are the whole's. With fewer, the modes left out no
+    /// longer respond dynamically: a transfer function is close to the
+    /// whole's below the last mode kept, and without the correction it also
+    /// misses their static share. A `count` past the degrees of freedom
+    /// keeps every mode. For a plant as [`linear_plant`] and
+    /// [`linear_plant_in_motion`] make it (its `B` loads only the
+    /// accelerations). The gates are [`Linearization::truncated`]'s; with
+    /// the correction, a stiffness singular beside the modes kept (a free
+    /// motion left out) is [`codes::BAD_PLANT`].
+    pub fn truncated(&self, count: usize, static_correction: bool) -> Result<Plant, MbdError> {
+        let whole = &self.linearization;
+        let d = whole.mass.len();
+        // The inputs' generalized loads, `M` times B's lower half
+        // (`M⁻¹·Nᵀ·Q_u`).
+        let loads: Vec<Vec<f64>> = (0..self.inputs.len())
+            .map(|j| {
+                let accel: Vec<f64> = (0..d).map(|i| self.b[d + i][j]).collect();
+                whole.mass.iter().map(|row| dot(row, &accel)).collect()
+            })
+            .collect();
+        let mut shapes = whole.undamped_shapes(count)?;
+        if static_correction {
+            let residual = whole.residual_shapes(&shapes, &loads)?;
+            shapes.extend(residual);
+        }
+        let linearization = whole.restricted(&shapes);
+        let k = shapes.len();
+        let l = mass_factor(&linearization)?;
+        let a = state_matrix(&l, &linearization);
+        // B: the loads along the shapes, through the truncated mass.
+        let mut b = vec![vec![0.0; self.inputs.len()]; 2 * k];
+        for (j, load) in loads.iter().enumerate() {
+            let along: Vec<f64> = shapes.iter().map(|x| dot(x, load)).collect();
+            for (i, v) in spd_solve(&l, &along).into_iter().enumerate() {
+                b[k + i][j] = v;
+            }
+        }
+        // C: the position and rate parts, each along the shapes.
+        let c = self
+            .c
+            .iter()
+            .map(|row| {
+                let (pose, rate) = row.split_at(d);
+                let along = |part: &[f64]| shapes.iter().map(|x| dot(part, x)).collect::<Vec<f64>>();
+                along(pose).into_iter().chain(along(rate)).collect()
+            })
+            .collect();
+        Ok(Plant {
+            linearization,
+            inputs: self.inputs.clone(),
+            outputs: self.outputs.clone(),
+            a,
+            b,
+            c,
+            d: self.d.clone(),
+        })
+    }
+
     /// The frequency response at `omega` (rad/s): `C·(iω·I − A)⁻¹·B + D`,
     /// per output and input `[re, im]` (an output's amplitude and phase per
     /// unit input oscillating as `e^{iωt}`). At `omega = 0` it is the static
@@ -527,6 +612,3 @@ fn spd_solve(l: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
     y
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}

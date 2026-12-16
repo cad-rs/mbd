@@ -136,11 +136,11 @@ const SMALLEST_FIRST_STEP: f64 = 1.0e-12;
 /// residual a Ritz value converges to (relative to it), the power
 /// iterations that estimate the largest eigenvalue, the shift below zero
 /// (relative to that), and the least pivot of the shifted matrix.
-const KRYLOV_EXTRA: usize = 20;
-const RITZ_TOL: f64 = 1.0e-12;
-const POWER_STEPS: usize = 50;
-const SHIFT: f64 = 1.0e-3;
-const SHIFT_PIVOT: f64 = 1.0e-10;
+pub(crate) const KRYLOV_EXTRA: usize = 20;
+pub(crate) const RITZ_TOL: f64 = 1.0e-12;
+pub(crate) const POWER_STEPS: usize = 50;
+pub(crate) const SHIFT: f64 = 1.0e-3;
+pub(crate) const SHIFT_PIVOT: f64 = 1.0e-10;
 
 /// Eigenvalues below this fraction of the largest are reported as zero.
 const ZERO_EIGENVALUE: f64 = 1.0e-6;
@@ -171,7 +171,9 @@ pub struct Linearization {
     /// The motions the joints allow, one orthonormal vector per degree of
     /// freedom, freest coordinate first (see the module notes): six entries
     /// per body (the [`Twist`] order: linear xyz in m, angular xyz in rad,
-    /// world frame, about the body origin).
+    /// world frame, about the body origin). A truncated linearization's
+    /// ([`Linearization::truncated`]) are the modes kept, as body motions
+    /// of unit modal mass.
     pub basis: Vec<Vec<f64>>,
     /// The reduced mass, damping and stiffness (rows; one row and column
     /// per basis vector).
@@ -542,7 +544,7 @@ fn first_order(k: &[Vec<f64>], c: &[Vec<f64>]) -> Vec<Vec<f64>> {
 }
 
 /// A fixed start with a component along every coordinate (unit length).
-fn start_vector(n: usize) -> Vec<f64> {
+pub(crate) fn start_vector(n: usize) -> Vec<f64> {
     let v: Vec<f64> = (0..n).map(|i| 1.0 + (0.618_033_988_749_895 * (i + 1) as f64).fract()).collect();
     let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
     v.into_iter().map(|x| x / norm).collect()
@@ -939,7 +941,7 @@ impl Linearization {
     }
 
     /// The Cholesky factor of the reduced mass.
-    fn mass_factor(&self) -> Result<Vec<Vec<f64>>, MbdError> {
+    pub(crate) fn mass_factor(&self) -> Result<Vec<Vec<f64>>, MbdError> {
         cholesky(&self.mass).ok_or_else(|| {
             MbdError::new(
                 codes::DYNAMICS_SINGULAR,
@@ -952,7 +954,7 @@ impl Linearization {
         })
     }
 
-    fn not_settled(&self) -> MbdError {
+    pub(crate) fn not_settled(&self) -> MbdError {
         MbdError::new(
             codes::MODAL_NOT_CONVERGED,
             format!("modal analysis at t = {}: the eigenvalue iteration did not settle", self.time),

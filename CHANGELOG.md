@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### Modal truncation of linear plants
+
+- `Plant::truncated(count, static_correction)` keeps a plant's lowest
+  `count` undamped modes: `2k` states in place of two per degree of
+  freedom, as structural codes' modal superposition and MATLAB's modal
+  truncation do. It is the Galerkin projection of the whole plant on the
+  modes of the stiffness's symmetric part and the mass. Damping and the
+  stiffness's unsymmetric part are projected too, so gyroscopic coupling
+  in motion is kept. The modes come from shift-invert Lanczos (full
+  reorthogonalization, restarted where a repeated mode closes the Krylov
+  space) and Jacobi on the small problem.
+- **Static correction** (on in a study unless turned off): one residual
+  mode per input, as Nastran's residual vectors. It is the static
+  deflection under the input's load, with the kept modes' share relieved,
+  so a free motion among them leaves it solvable. With it the static
+  response to each input is the whole plant's (for a symmetric stiffness),
+  and the plant stays strictly proper and second order. A load that
+  deforms the mechanism locally needs it. On a hanging chain, a torque at
+  the root seen at the root is off by over 100% below the tenth mode with
+  10 modes alone, and by 5e-3 with the correction.
+- `Linearization::truncated(count)` is the same truncation without inputs.
+- On a 200-link chain the truncation to 10 modes (and the correction)
+  takes ≈ 10 ms beside the whole plant's 0.34 s, and 100 frequencies of
+  its response take ≈ 1 ms (the whole plant's take 1.9 s). At 400 links,
+  ≈ 0.13 s beside 2.4 s, and ≈ 2 ms against 27 s.
+- A linear plant study's `lowest` (and `static_correction`) truncates
+  every frame's plant. The responses, and the random response, are the
+  truncated plant's.
+- Tier A: a chain of sliders held from a wall, undamped and with
+  proportional damping, against the closed-form modal sum of the modes
+  kept, with the static compliances `N/k` and `1/k` exact under the
+  correction; a free chain's rigid slide; both copies of a repeated mode;
+  twelve identical sliders (every Krylov space closing at once); a
+  spinning top's plant with every mode kept.
+- **Breaking (Rust only)**: `Analysis::LinearPlant` has new fields,
+  `lowest` and `static_correction`. Documents read and write as before.
+
 ### Faster dense reductions in the linearization
 
 - A linearization reduces the mass, stiffness and damping to the basis of

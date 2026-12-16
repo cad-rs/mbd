@@ -281,6 +281,8 @@ fn random_inputs_in_a_study() {
             frequencies,
             motion,
             random: Some(random),
+            lowest: None,
+            static_correction: true,
         },
         output: TimeGrid::Times { times: vec![0.0, 0.1] },
         measures: Vec::new(),

@@ -4,7 +4,9 @@
 //! `elmhes` / `hqr` sequence), its eigenvectors by inverse iteration on the
 //! Hessenberg form and back through the reduction (`invit` / `elmbak` /
 //! `balbak`), a Cholesky factor, and the complex LU solve a repeated
-//! eigenvalue's further mode shapes run on.
+//! eigenvalue's further mode shapes run on; and the eigenpairs of a real
+//! symmetric matrix by cyclic Jacobi rotations (a modal truncation's
+//! undamped modes, [`crate::Linearization::truncated`]).
 
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -14,6 +16,10 @@ const MAX_SWEEPS: usize = 60;
 /// Balancing passes allowed (each pass only rescales by powers of two;
 /// a handful settle any matrix).
 const MAX_BALANCE: usize = 100;
+
+/// Jacobi sweeps allowed (each roughly squares the off-diagonal part once
+/// the rotation angles are small; a dozen settle any matrix).
+const MAX_JACOBI_SWEEPS: usize = 50;
 
 /// A complex number.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -525,6 +531,69 @@ pub(crate) fn congruence(l: &[Vec<f64>], a: &[Vec<f64>]) -> Vec<Vec<f64>> {
     y_cols
 }
 
+/// The eigenvalues of a symmetric `a` (its lower triangle is read as the
+/// mirror of the upper) and an orthonormal eigenvector of each, by cyclic
+/// Jacobi rotations: `(values, vectors)` with `vectors[k]` belonging to
+/// `values[k]`, in no particular order. A repeated eigenvalue gets as many
+/// orthonormal vectors as its multiplicity. `None` when the sweeps do not
+/// settle (a non-finite entry).
+pub(crate) fn symmetric_eigen(a: &[Vec<f64>]) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
+    let n = a.len();
+    let mut a: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| a[i.min(j)][i.max(j)]).collect()).collect();
+    // Columns of the accumulated rotations, stored as rows: v[k] is column k.
+    let mut v: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect()).collect();
+    let size: f64 = a.iter().flatten().map(|x| x * x).sum();
+    if !size.is_finite() {
+        return None;
+    }
+    for _ in 0..MAX_JACOBI_SWEEPS {
+        let off: f64 = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).map(|(i, j)| a[i][j] * a[i][j]).sum();
+        if off <= (f64::EPSILON * f64::EPSILON) * size {
+            let values = (0..n).map(|i| a[i][i]).collect();
+            return Some((values, v));
+        }
+        for p in 0..n {
+            for q in p + 1..n {
+                let apq = a[p][q];
+                // A negligible entry beside both diagonal entries is
+                // rounding: set it to zero rather than rotate on it.
+                if apq.abs() <= f64::EPSILON * 1e-2 * (a[p][p].abs().min(a[q][q].abs())) {
+                    a[p][q] = 0.0;
+                    a[q][p] = 0.0;
+                    continue;
+                }
+                if apq == 0.0 {
+                    continue;
+                }
+                // Golub & Van Loan's symmetric 2×2 Schur decomposition:
+                // J = [[c, s], [−s, c]] makes (JᵀAJ)_pq zero.
+                let tau = (a[q][q] - a[p][p]) / (2.0 * apq);
+                let t = tau.signum() / (tau.abs() + (1.0 + tau * tau).sqrt());
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = t * c;
+                for row in a.iter_mut() {
+                    let (x, y) = (row[p], row[q]);
+                    row[p] = c * x - s * y;
+                    row[q] = s * x + c * y;
+                }
+                let (row_p, row_q) = (a[p].clone(), a[q].clone());
+                for k in 0..n {
+                    a[p][k] = c * row_p[k] - s * row_q[k];
+                    a[q][k] = s * row_p[k] + c * row_q[k];
+                }
+                a[p][q] = 0.0;
+                a[q][p] = 0.0;
+                let (col_p, col_q) = (v[p].clone(), v[q].clone());
+                for k in 0..n {
+                    v[p][k] = c * col_p[k] - s * col_q[k];
+                    v[q][k] = s * col_p[k] + c * col_q[k];
+                }
+            }
+        }
+    }
+    None
+}
+
 /// A real LU factorization with partial pivoting, and how close to
 /// singular it found the matrix: its least pivot relative to its largest
 /// entry.
@@ -803,6 +872,49 @@ mod tests {
             }
         }
         assert!(cholesky(&[vec![1.0, 1.0], vec![1.0, 1.0]]).is_none());
+    }
+
+    #[test]
+    fn symmetric_eigenpairs_by_jacobi() {
+        // Q·diag(λ)·Qᵀ with a repeated eigenvalue and one at zero.
+        let values = [3.0, -1.0, 3.0, 0.0, 7.5];
+        let n = values.len();
+        // A random-looking orthogonal Q: Gram–Schmidt (twice over) on
+        // sines of a different frequency each, plus an offset.
+        let mut q: Vec<Vec<f64>> = Vec::new();
+        for k in 0..n {
+            let mut col: Vec<f64> = (0..n).map(|i| ((i + 1) as f64 * (k + 1) as f64 * 0.7).sin() + 0.1 * k as f64).collect();
+            for _ in 0..2 {
+                for prev in &q {
+                    let p: f64 = prev.iter().zip(&col).map(|(a, b)| a * b).sum();
+                    col.iter_mut().zip(prev).for_each(|(x, y)| *x -= p * y);
+                }
+            }
+            let norm = col.iter().map(|x| x * x).sum::<f64>().sqrt();
+            q.push(col.into_iter().map(|x| x / norm).collect());
+        }
+        let a: Vec<Vec<f64>> = (0..n)
+            .map(|i| (0..n).map(|j| (0..n).map(|k| q[k][i] * values[k] * q[k][j]).sum()).collect())
+            .collect();
+        let (got, vectors) = symmetric_eigen(&a).unwrap();
+        let mut sorted = got.clone();
+        sorted.sort_by(f64::total_cmp);
+        let mut want = values.to_vec();
+        want.sort_by(f64::total_cmp);
+        for (g, w) in sorted.iter().zip(&want) {
+            assert!((g - w).abs() < 1e-13, "{got:?}");
+        }
+        for (k, x) in vectors.iter().enumerate() {
+            // A·x = λ·x, and the vectors orthonormal.
+            for i in 0..n {
+                let ax: f64 = (0..n).map(|j| a[i][j] * x[j]).sum();
+                assert!((ax - got[k] * x[i]).abs() < 1e-13, "vector {k}");
+            }
+            for (l, y) in vectors.iter().enumerate() {
+                let p: f64 = x.iter().zip(y).map(|(a, b)| a * b).sum();
+                assert!((p - if k == l { 1.0 } else { 0.0 }).abs() < 1e-13);
+            }
+        }
     }
 
     #[test]

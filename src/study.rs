@@ -86,6 +86,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 /// Which analysis a study runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -127,7 +131,10 @@ pub enum Analysis {
     /// as `Static` solves it. With `motion` it is about the dynamic run's
     /// state there ([`crate::linear_plant_in_motion`]). With `random`, each
     /// frame also carries the outputs' response to those random inputs
-    /// ([`PlantFrame::random`]).
+    /// ([`PlantFrame::random`]). With `lowest`, the plant is kept to that
+    /// many of its lowest undamped modes ([`Plant::truncated`]), with a
+    /// residual mode per input unless `static_correction` is off, and the
+    /// responses are the truncated plant's.
     LinearPlant {
         inputs: Vec<PlantInput>,
         outputs: Vec<Argument>,
@@ -137,6 +144,10 @@ pub enum Analysis {
         motion: Option<PlantMotion>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         random: Option<RandomInput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lowest: Option<usize>,
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        static_correction: bool,
     },
 }
 
@@ -215,7 +226,16 @@ impl PlantFrame {
         matlab_script(time, &self.a, &self.b, &self.c, &self.d, inputs, outputs)
     }
 
-    fn of(plant: Plant, frequencies: &[f64], random: Option<&RandomInput>) -> Result<Self, MbdError> {
+    fn of(
+        plant: Plant,
+        lowest: Option<(usize, bool)>,
+        frequencies: &[f64],
+        random: Option<&RandomInput>,
+    ) -> Result<Self, MbdError> {
+        let plant = match lowest {
+            Some((count, correction)) => plant.truncated(count, correction)?,
+            None => plant,
+        };
         let response = frequencies.iter().map(|w| plant.frequency_response(*w)).collect();
         let random = random.map(|r| r.response(&plant, frequencies)).transpose()?;
         Ok(Self {
@@ -678,10 +698,19 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                     frequencies,
                     motion: Some(motion),
                     random,
+                    lowest,
+                    static_correction,
                 } => (
                     motion.integrator,
                     None,
-                    Some((motion.reference, inputs, outputs, frequencies, random.as_ref())),
+                    Some((
+                        motion.reference,
+                        inputs,
+                        outputs,
+                        frequencies,
+                        random.as_ref(),
+                        lowest.map(|count| (count, *static_correction)),
+                    )),
                 ),
                 _ => unreachable!("the arm's patterns"),
             };
@@ -701,9 +730,9 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                         Some(count) => linearize_in_motion(sys, &frame, reference)?.lowest_modes(count)?,
                     };
                 }
-                if let Some((reference, inputs, outputs, frequencies, random)) = plant {
+                if let Some((reference, inputs, outputs, frequencies, random, lowest)) = plant {
                     let plant = linear_plant_in_motion(sys, &frame, reference, inputs, outputs)?;
-                    loads.plant = Some(PlantFrame::of(plant, frequencies, random)?);
+                    loads.plant = Some(PlantFrame::of(plant, lowest, frequencies, random)?);
                 }
                 push(
                     KinematicFrame {
@@ -768,9 +797,12 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                             outputs,
                             frequencies,
                             random,
+                            lowest,
+                            static_correction,
                             ..
                         } => Some(PlantFrame::of(
                             linear_plant(sys, time, &eq.state, inputs, outputs)?,
+                            lowest.map(|count| (count, *static_correction)),
                             frequencies,
                             random.as_ref(),
                         )?),

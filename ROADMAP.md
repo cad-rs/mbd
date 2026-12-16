@@ -87,7 +87,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Sensors (stop a run when a measure crosses a value) | after M5 **done** | Adams `SENSOR`, SolidWorks Motion / Inventor sensors: a force function's `Argument` against a threshold, located in the dynamic step control and in the kinematic and static sweeps |
 | Joint limits (end stops) | after M5 **done** | Adams `BISTOP`: the `IMPACT` law on a joint coordinate's overshoot, a force element (`JointLimit`); kinematic ranges are `gcs`'s. Tier C against MuJoCo's joint range and Chrono's lock-joint limit |
 | Modal analysis (natural frequencies, damping, mode shapes) | after M5 **done** | Adams/Linear `LINEAR/EIGENSOL`: the motion linearized about a static equilibrium in the joints' null space, constraint forces as geometric stiffness, eigenvalues by Francis QR; in motion too (rotor whirl, Campbell diagram), in the world frame or one turning with a body; the energy distribution (`KINETIC` / `STRAIN` / `DISSIPAT`: per body, per load, strain along the coasting motion), in a modal study too; Tier C against MuJoCo |
-| Linear plant (state-space A, B, C, D; frequency response) | after M5 **done** | Adams/Linear `STATEMAT` for control design: joint efforts, forces and torques in, force-function measures out, about a static equilibrium or a steady motion; `C(iωI − A)⁻¹B` for Bode plots (Adams/Vibration); written as a MATLAB / Octave script (`STATEMAT`, `FORMAT=MATLAB`); Tier C against MuJoCo, the scripts run in GNU Octave |
+| Linear plant (state-space A, B, C, D; frequency response) | after M5 **done** | Adams/Linear `STATEMAT` for control design: joint efforts, forces and torques in, force-function measures out, about a static equilibrium or a steady motion; `C(iωI − A)⁻¹B` for Bode plots (Adams/Vibration); written as a MATLAB / Octave script (`STATEMAT`, `FORMAT=MATLAB`); modal truncation to the lowest undamped modes with a static correction (Nastran's residual vectors, MATLAB's modal truncation); Tier C against MuJoCo, the scripts run in GNU Octave |
 | Forced and random vibration (forced response, spectral densities, RMS, white-noise covariance) | after M5 **done** | Adams/Vibration on a linear plant: `G(iω)·u`, `G·S_u·Gᴴ` with cross spectra, a band's covariance and RMS, and the white-noise covariance exactly (Lyapunov, Smith's doubling); white noise or a spectrum as a linear plant study's random inputs; Tier C against Octave's `covar` (SLICOT) |
 | Flexible bodies / control co-simulation | excluded | Different order of magnitude |
 
@@ -155,6 +155,14 @@ all of them to 5e-11. After 0.12.0 the linearization's dense reductions
 products) were summed in four lanes, which lets them vectorize, and the
 mass was reduced symmetrically. A 400-body chain's linearization takes
 ≈ 0.9 s (was 1.4 s). What is left there is the dense basis itself.
+A linear plant of a large model can be kept to its lowest modes
+(`Plant::truncated`): shift-invert Lanczos on the symmetric stiffness
+from just below zero, then a Galerkin projection with a residual mode
+per input for the static response. A 200-link chain's plant takes
+≈ 0.34 s and its truncation to 10 modes ≈ 10 ms, after which 100
+frequencies of its response take ≈ 1 ms (the whole plant's ≈ 1.9 s; at
+400 links ≈ 27 s against ≈ 2 ms). The linearization under the plant is
+then nearly all of the cost.
 
 State representation: position = translation + unit quaternion (same manifold
 as gcs); velocity/acceleration = translational + angular, **fixed at M1 to the
