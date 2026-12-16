@@ -468,10 +468,10 @@ determinism tests (same input → same trajectory).
   reporting / sparse ladder / analytic derivatives) enter `gcs`'s own
   ledger on demand, not as a prerequisite of this card.
 - `gcs`, cams: a cam profile is gcs's sketch curves. Lines, arcs and
-  circles this crate reads from their parameters. gcs 0.2.0 also has
-  ellipses, ellipse arcs, splines (NURBS) and offset curves, but it
-  evaluates them only inside the crate. A cam of those waits on a public
-  curve API in gcs, so the curve mathematics is written once, there:
+  circles this crate reads from their parameters. gcs also has ellipses,
+  ellipse arcs, splines (NURBS) and offset curves; up to 0.2.0 it
+  evaluated them only inside the crate. A cam of those needed a public
+  curve API in gcs, so that the curve mathematics is written once, there:
   1. **An owned curve value**: a curve taken out of a sketch with all it
      needs, not borrowed from it.
      - Its kind and parameters; a spline's degree, knots and weights;
@@ -495,9 +495,10 @@ determinism tests (same input → same trajectory).
   the flat face needs.
 
   Requested upstream as [cad-rs/gcs#4](https://github.com/cad-rs/gcs/issues/4)
-  (2026-12-15). At that date gcs main (`f6210cd`) has `Spline` and
-  `Entity::spline` public with serde, but `curve::jet` and `curve::nearest`
-  are still `pub(crate)`.
+  (2026-12-15) and done there the same day: `gcs::curves::Curve` and
+  `Sketch::curve(id)` in gcs `v0.3.1`, which this crate depends on. Its
+  nearest point and extremes on ellipses, splines and offsets are found
+  from 64 samples a piece, then refined: global to that sampling.
 - Consumers (any CAD kernel or application): they build `System`s
   from their own assembly models and present the results; their adapters
   and any legacy special-case solvers they retire are their own business.

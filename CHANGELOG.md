@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### gcs 0.3.1
+
+- The constraint solver dependency is gcs `v0.3.1` (was `v0.2.0`). It has
+  the public curve API this crate asked for (cad-rs/gcs#4): `gcs::curves`,
+  with `Sketch::curve(id)`, evaluation, parameter ranges, nearest points
+  and extremes along a direction. Cams on its other curves build on it.
+- Nothing here changed with it: every test passes against the same
+  committed references.
+- **Breaking (Rust only)**: `multibody::gcs` is gcs 0.3.1. Code that uses
+  it directly follows gcs's "Upgrading from 0.2" (mostly its assembly
+  API; `SolveStatus::Interrupted`, `SolveOptions::stop`).
+
 ## 0.7.0 (2026-12-16)
 
 Modal energy distribution, forced and random vibration, and linear plants
