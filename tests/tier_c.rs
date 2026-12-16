@@ -211,7 +211,13 @@ fn tier_c_modes_match_mujoco() {
 /// gravity and the springs are not in balance on their own there. Their
 /// split is the one that depends on the path, and the coasting motion is
 /// the path both sides take. The largest difference in any share is
-/// compared. Observed against MuJoCo 4.0.1: see `tests/tier_c/README.md`.
+/// compared, from `energy_distribution` and from a modal study at t = 0
+/// with `energy`. The study's static solve leaves the spatial chain turned
+/// 3.6e-5 rad about the vertical, along its free spin, which turns the
+/// world-frame parts of the kinetic shares with it; through the study only
+/// the shares that do not depend on that are compared: each body's total,
+/// and the strain and dissipation shares. Observed against MuJoCo 4.0.1:
+/// see `tests/tier_c/README.md`.
 #[test]
 fn tier_c_modal_energy_matches_mujoco() {
     let mut failures = Vec::new();
@@ -224,6 +230,14 @@ fn tier_c_modal_energy_matches_mujoco() {
         let state = position_ic(&case.system, 0.0).unwrap();
         let modal = modal_analysis(&case.system, 0.0, &state).unwrap();
         let energy = energy_distribution(&case.system, &state, &modal).unwrap();
+        let study = Study {
+            name: case.name.into(),
+            analysis: Analysis::Modal { energy: true },
+            output: TimeGrid::Times { times: vec![0.0] },
+            measures: Vec::new(),
+            reactions: false,
+        };
+        let studied = run_study(&case.system, &study).unwrap().frames.remove(0);
         // A load's MuJoCo name: the joint its spring is on, or the tendon
         // a spring between markers becomes.
         let joint_of = |id: &ForceId| match &case.system.forces[id] {
@@ -231,69 +245,76 @@ fn tier_c_modal_energy_matches_mujoco() {
             ForceElement::SpringDamper { id, .. } => format!("t{}", id.0),
             other => panic!("{}: no MuJoCo counterpart for {other:?}", case.name),
         };
-        let mut worst: f64 = 0.0;
-        let mut note = |what: &str, ours: f64, theirs: f64| {
-            let gap = (ours - theirs).abs();
-            assert!(gap.is_finite(), "{}: {what}", case.name);
-            worst = worst.max(gap);
-        };
-        for theirs in &reference.modes {
-            let [re, im] = theirs.eigenvalue;
-            let (k, gap) = modal
-                .modes
-                .iter()
-                .enumerate()
-                .map(|(k, m)| (k, (m.real - re).hypot(m.imag - im)))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .unwrap();
-            assert!(gap <= 1e-6 * re.hypot(im), "{}: no mode at {re} + {im}i", case.name);
-            let ours = &energy[k];
-            assert_eq!(ours.kinetic.len(), theirs.kinetic.len(), "{}: bodies", case.name);
-            for (name, t) in &theirs.kinetic {
-                let id = BodyId(name.trim_start_matches('b').parse().unwrap());
-                let o = &ours.kinetic[&id];
-                note("kinetic", o.total, t.total);
-                for (a, b) in o.translation.to_array().iter().zip(&t.translation) {
-                    note("translation", *a, *b);
-                }
-                for (a, b) in o.rotation.iter().zip(&t.rotation) {
-                    note("rotation", *a, *b);
-                }
-            }
-            for (what, o, t) in [("strain", &ours.strain, &theirs.strain), ("dissipation", &ours.dissipation, &theirs.dissipation)] {
-                match (o, t) {
-                    (None, None) => {}
-                    (Some(o), Some(t)) => {
-                        note(what, o.gravity, t.get("gravity").copied().unwrap_or(0.0));
-                        let mut named = 0;
-                        for (id, share) in &o.elements {
-                            match t.get(&joint_of(id)) {
-                                Some(v) => {
-                                    named += 1;
-                                    note(what, *share, *v);
-                                }
-                                None => note(what, *share, 0.0),
-                            }
-                        }
-                        assert_eq!(
-                            named + usize::from(t.contains_key("gravity")),
-                            t.len(),
-                            "{}: {what} loads {t:?}",
-                            case.name
-                        );
+        let compare = |modes: &[Mode], energy: &[ModeEnergy], components: bool| -> f64 {
+            let mut worst: f64 = 0.0;
+            let mut note = |what: &str, ours: f64, theirs: f64| {
+                let gap = (ours - theirs).abs();
+                assert!(gap.is_finite(), "{}: {what}", case.name);
+                worst = worst.max(gap);
+            };
+            for theirs in &reference.modes {
+                let [re, im] = theirs.eigenvalue;
+                let (k, gap) = modes
+                    .iter()
+                    .enumerate()
+                    .map(|(k, m)| (k, (m.real - re).hypot(m.imag - im)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap();
+                assert!(gap <= 1e-6 * re.hypot(im), "{}: no mode at {re} + {im}i", case.name);
+                let ours = &energy[k];
+                assert_eq!(ours.kinetic.len(), theirs.kinetic.len(), "{}: bodies", case.name);
+                for (name, t) in &theirs.kinetic {
+                    let id = BodyId(name.trim_start_matches('b').parse().unwrap());
+                    let o = &ours.kinetic[&id];
+                    note("kinetic", o.total, t.total);
+                    if !components {
+                        continue;
                     }
-                    _ => panic!("{}: {what} {o:?} vs {t:?}", case.name),
+                    for (a, b) in o.translation.to_array().iter().zip(&t.translation) {
+                        note("translation", *a, *b);
+                    }
+                    for (a, b) in o.rotation.iter().zip(&t.rotation) {
+                        note("rotation", *a, *b);
+                    }
+                }
+                for (what, o, t) in [("strain", &ours.strain, &theirs.strain), ("dissipation", &ours.dissipation, &theirs.dissipation)] {
+                    match (o, t) {
+                        (None, None) => {}
+                        (Some(o), Some(t)) => {
+                            note(what, o.gravity, t.get("gravity").copied().unwrap_or(0.0));
+                            let mut named = 0;
+                            for (id, share) in &o.elements {
+                                match t.get(&joint_of(id)) {
+                                    Some(v) => {
+                                        named += 1;
+                                        note(what, *share, *v);
+                                    }
+                                    None => note(what, *share, 0.0),
+                                }
+                            }
+                            assert_eq!(
+                                named + usize::from(t.contains_key("gravity")),
+                                t.len(),
+                                "{}: {what} loads {t:?}",
+                                case.name
+                            );
+                        }
+                        _ => panic!("{}: {what} {o:?} vs {t:?}", case.name),
+                    }
                 }
             }
-        }
+            worst
+        };
+        let worst = compare(&modal.modes, &energy, true);
+        let through_study = compare(&studied.modes, &studied.mode_energy, false);
         println!(
-            "{}: {} modes, worst share difference {worst:.2e} ({})",
+            "{}: {} modes, worst share difference {worst:.2e}, {through_study:.2e} through a study ({})",
             case.name,
             reference.modes.len(),
             reference.source
         );
-        if worst >= ENERGY_TOLERANCE {
-            failures.push(format!("{}: {worst:.2e}", case.name));
+        if worst >= ENERGY_TOLERANCE || through_study >= ENERGY_TOLERANCE {
+            failures.push(format!("{}: {worst:.2e} / {through_study:.2e}", case.name));
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
@@ -326,26 +347,10 @@ fn tier_c_plants_match_mujoco() {
         assert!(reference.residual < 1e-9, "{}: not an equilibrium of MuJoCo's model", case.name);
         assert_eq!(reference.frequencies, case.frequencies, "{}: regenerate the reference", case.name);
         let sys = &systems[case.case];
-        let (inputs, outputs) = (case.plant_inputs(), case.plant_outputs());
         let plant = case.plant(sys);
         // The same plant through a study at t = 0: the static sweep, or
         // the dynamic run from the authored spin.
-        let mut authored = sys.clone();
-        if let Some(spin) = &case.spin {
-            authored.bodies.get_mut(&spin.body).unwrap().angular_velocity = spin.axis * spin.rate;
-        }
-        let study = Study {
-            name: case.name.into(),
-            analysis: Analysis::LinearPlant {
-                inputs: inputs.clone(),
-                outputs: outputs.clone(),
-                frequencies: case.frequencies.clone(),
-                motion: case.spin.as_ref().map(|_| PlantMotion::default()),
-            },
-            output: TimeGrid::Times { times: vec![0.0] },
-            measures: Vec::new(),
-            reactions: false,
-        };
+        let (authored, study) = case.study(sys, None);
         let studied = run_study(&authored, &study).unwrap().frames.remove(0).plant.unwrap();
         let worst = |response: &dyn Fn(usize) -> Vec<Vec<[f64; 2]>>| -> f64 {
             let mut worst: f64 = 0.0;
@@ -383,7 +388,10 @@ fn tier_c_plants_match_mujoco() {
 /// - the white-noise covariance its control package's `covar` gives
 ///   (SLICOT's Lyapunov solver) is `white_noise_covariance`'s, where
 ///   `isstable` holds; where it does not, this crate refuses with
-///   `unbounded_response`.
+///   `unbounded_response`. The same holds for the case run as a study with
+///   that white noise (`RandomInput::WhiteNoise`), to the plant case's
+///   own tolerance: the study's plant is about the equilibrium it solves
+///   for, or the state its run reaches, not the exported pose itself.
 ///
 /// Observed with Octave 11.3.0: see `tests/tier_c/README.md`.
 #[test]
@@ -430,7 +438,7 @@ fn tier_c_plant_scripts_run_in_octave() {
         let intensity: Vec<Vec<f64>> = (0..m)
             .map(|i| (0..m).map(|j| if i == j { 1.0 / (i + 1) as f64 } else { 0.3 }).collect())
             .collect();
-        let covariance = match (&reference.covariance, plant.white_noise_covariance(&intensity)) {
+        let gap = |ours: Result<Vec<Vec<f64>>, MbdError>| match (&reference.covariance, ours) {
             (Some(theirs), Ok(ours)) => {
                 let scale = theirs.iter().flatten().fold(0.0_f64, |a, v| a.max(v.abs()));
                 let gap = ours
@@ -443,14 +451,25 @@ fn tier_c_plant_scripts_run_in_octave() {
             (None, Err(e)) if e.code == codes::UNBOUNDED_RESPONSE => 0.0,
             (theirs, ours) => panic!("{}: covariance {theirs:?} vs {ours:?}", case.name),
         };
+        let covariance = gap(plant.white_noise_covariance(&intensity));
+        let (authored, study) = case.study(&systems[case.case], Some(RandomInput::WhiteNoise { intensity }));
+        let studied = gap(run_study(&authored, &study).map(|mut r| {
+            r.frames.remove(0).plant.unwrap().random.unwrap().covariance
+        }));
         println!(
             "{}: worst |ΔG| {direct:.2e} solved directly, {model:.2e} through freqresp, covariance {} ({})",
             case.name,
-            reference.covariance.as_ref().map_or("unbounded on both sides".to_string(), |_| format!("{covariance:.2e}")),
+            reference.covariance.as_ref().map_or("unbounded on both sides".to_string(), |_| {
+                format!("{covariance:.2e}, {studied:.2e} through a study")
+            }),
             reference.source
         );
-        if direct >= OCTAVE_TOLERANCE || model >= OCTAVE_TOLERANCE || covariance >= OCTAVE_TOLERANCE {
-            failures.push(format!("{}: {direct:.2e} / {model:.2e} / {covariance:.2e}", case.name));
+        if direct >= OCTAVE_TOLERANCE
+            || model >= OCTAVE_TOLERANCE
+            || covariance >= OCTAVE_TOLERANCE
+            || studied >= case.tolerance
+        {
+            failures.push(format!("{}: {direct:.2e} / {model:.2e} / {covariance:.2e} / {studied:.2e}", case.name));
         }
     }
     assert!(failures.is_empty(), "{failures:?}");

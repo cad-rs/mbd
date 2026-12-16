@@ -266,3 +266,74 @@ fn energy_gates_and_document() {
         codes::STATE_MISMATCH
     );
 }
+
+/// A modal study with `energy` puts each mode's energy distribution on
+/// every frame, as `energy_distribution` gives it there, and tables it:
+/// `mode{k}.kinetic.b{id}`, `mode{k}.strain.{gravity,e{id}}` and
+/// `mode{k}.dissipation.e{id}`, `NaN` for a mode that stores nothing.
+/// Without `energy` there is none, and the document reads as before.
+#[test]
+fn a_modal_study_shares_out_the_energy() {
+    let (k, c) = (30.0, 0.4);
+    let weight = M * G * L;
+    let mut sys = pendulum_from(DVec3::ZERO);
+    sys.add_force(hinge_spring(5, k, c, 0.0)).unwrap();
+    let study = |energy| Study {
+        name: "modes".into(),
+        analysis: Analysis::Modal { energy },
+        output: TimeGrid::Times { times: vec![0.0, 1.0] },
+        measures: Vec::new(),
+        reactions: false,
+    };
+    let result = run_study(&sys, &study(true)).unwrap();
+    for frame in &result.frames {
+        assert_eq!(frame.mode_energy.len(), frame.modes.len());
+        let strain = frame.mode_energy[0].strain.as_ref().unwrap();
+        close(strain.gravity, weight / (weight + k), 1e-8, "gravity's strain");
+    }
+    let (_, direct) = energy(&sys);
+    assert_eq!(result.frames[0].mode_energy, direct);
+
+    let csv = result.to_csv();
+    let header: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
+    let row: Vec<f64> = csv.lines().nth(1).unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+    let zeta = header.iter().position(|h| *h == "mode1.zeta").expect("mode columns");
+    assert_eq!(
+        header[zeta + 1..zeta + 5],
+        ["mode1.kinetic.b2", "mode1.strain.gravity", "mode1.strain.e5", "mode1.dissipation.e5"]
+    );
+    let e = &direct[0];
+    let (strain, dissipation) = (e.strain.as_ref().unwrap(), e.dissipation.as_ref().unwrap());
+    assert_eq!(
+        row[zeta + 1..zeta + 5],
+        [
+            e.kinetic[&BodyId(2)].total,
+            strain.gravity,
+            strain.elements[&ForceId(5)],
+            dissipation.elements[&ForceId(5)]
+        ]
+    );
+    let back: StudyResult = serde_json::from_str(&serde_json::to_string(&result).unwrap()).unwrap();
+    assert_eq!(back, result);
+
+    let plain = run_study(&sys, &study(false)).unwrap();
+    assert!(plain.frames.iter().all(|f| f.mode_energy.is_empty() && f.modes.len() == 1));
+    assert!(!plain.to_csv().contains("mode1.kinetic"));
+    assert_eq!(serde_json::to_string(&study(false).analysis).unwrap(), r#"{"kind":"modal"}"#);
+    assert_eq!(serde_json::to_string(&study(true).analysis).unwrap(), r#"{"kind":"modal","energy":true}"#);
+    assert_eq!(serde_json::from_str::<Analysis>(r#"{"kind":"modal"}"#).unwrap(), Analysis::Modal { energy: false });
+
+    // The spherical pendulum's free spin stores nothing: NaN in its row.
+    let rod = link(DVec3::new(0.0, -L, 0.0), DVec3::ZERO, DQuat::IDENTITY);
+    let spherical = jointed("spherical", JointKind::Spherical, down(), rod, (DQuat::IDENTITY, DQuat::IDENTITY));
+    let result = run_study(&spherical, &study(true)).unwrap();
+    let frame = &result.frames[0];
+    let spin = frame.modes.iter().position(|m| m.frequency_hz == 0.0).expect("the free spin");
+    assert!(frame.mode_energy[spin].strain.is_none());
+    let csv = result.to_csv();
+    let header: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
+    let row: Vec<f64> = csv.lines().nth(1).unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+    let column = |name: String| row[header.iter().position(|h| *h == name).unwrap()];
+    assert!(column(format!("mode{}.strain.gravity", spin + 1)).is_nan());
+    close(column(format!("mode{}.kinetic.b2", spin + 1)), 1.0, 1e-12, "one body moves");
+}

@@ -16,13 +16,17 @@
 //!   `E[u(t)·u(t + τ)ᵀ] = W·δ(τ)` give the outputs' steady covariance
 //!   `C·P·Cᵀ`, with `A·P + P·Aᵀ + B·W·Bᵀ = 0`, exactly: no band, no grid.
 //!   A one-sided density `S` per rad/s is `W = π·S`, and one per Hz is
-//!   `W = S/2`.
+//!   `W = S/2`. [`Plant::white_noise_response`] adds the outputs'
+//!   densities `G·(W/π)·Gᴴ` at given frequencies.
 //!   - The Lyapunov equation is solved by Smith's doubling on the Cayley
 //!     transform of `A`, which needs no eigenvectors.
 //!   - It has a bounded solution only when every mode decays. A plant with
 //!     an undamped, a free or an unstable mode is
 //!     [`codes::UNBOUNDED_RESPONSE`], as is one with feedthrough (`D ≠ 0`),
 //!     whose white-noise output has no finite variance.
+//!
+//! A linear plant study with random inputs ([`crate::RandomInput`]) puts
+//! the response on every frame.
 
 use serde::{Deserialize, Serialize};
 
@@ -85,7 +89,7 @@ impl Plant {
     /// density on its diagonal, is [`codes::BAD_PLANT`].
     pub fn output_psd(&self, omega: f64, input_psd: &[Vec<[f64; 2]>]) -> Result<Vec<Vec<[f64; 2]>>, MbdError> {
         frequency_ok(omega)?;
-        self.check_density(input_psd)?;
+        check_density(self.inputs.len(), input_psd)?;
         Ok(self.density(omega, input_psd))
     }
 
@@ -99,21 +103,9 @@ impl Plant {
         frequencies: &[f64],
         input_psd: &[Vec<Vec<[f64; 2]>>],
     ) -> Result<RandomResponse, MbdError> {
-        if frequencies.len() < 2 || input_psd.len() != frequencies.len() {
-            return Err(bad(format!(
-                "random response: {} frequencies and {} densities (at least two, one each)",
-                frequencies.len(),
-                input_psd.len()
-            )));
-        }
-        for w in frequencies {
-            frequency_ok(*w)?;
-        }
-        if frequencies.windows(2).any(|w| w[1] <= w[0]) {
-            return Err(bad("random response: the frequencies do not ascend".into()));
-        }
+        check_band(frequencies, input_psd.len())?;
         for s in input_psd {
-            self.check_density(s)?;
+            check_density(self.inputs.len(), s)?;
         }
         let psd: Vec<Vec<Vec<[f64; 2]>>> =
             frequencies.iter().zip(input_psd).map(|(w, s)| self.density(*w, s)).collect();
@@ -131,22 +123,38 @@ impl Plant {
         Ok(RandomResponse { psd, covariance, rms })
     }
 
+    /// The outputs' random response to white-noise inputs of intensity
+    /// `intensity` (`W`): their spectral density matrix `G·(W/π)·Gᴴ` at each
+    /// of `frequencies` (rad/s, in any order, possibly none), and their
+    /// steady covariance and RMS values over all frequencies, exactly
+    /// ([`Plant::white_noise_covariance`], whose gates these are).
+    pub fn white_noise_response(
+        &self,
+        frequencies: &[f64],
+        intensity: &[Vec<f64>],
+    ) -> Result<RandomResponse, MbdError> {
+        for w in frequencies {
+            frequency_ok(*w)?;
+        }
+        let covariance = self.white_noise_covariance(intensity)?;
+        let density: Vec<Vec<[f64; 2]>> = intensity
+            .iter()
+            .map(|row| row.iter().map(|v| [v / std::f64::consts::PI, 0.0]).collect())
+            .collect();
+        let psd = frequencies.iter().map(|w| self.density(*w, &density)).collect();
+        let rms = covariance.iter().enumerate().map(|(i, row)| row[i].max(0.0).sqrt()).collect();
+        Ok(RandomResponse { psd, covariance, rms })
+    }
+
     /// The outputs' steady covariance under white-noise inputs of
     /// intensity `intensity` (`W`, symmetric, one row and column per input;
-    /// see the module notes). A matrix of another size, not symmetric, or
-    /// not finite is [`codes::BAD_PLANT`]. A plant whose response does not
-    /// settle is [`codes::UNBOUNDED_RESPONSE`].
+    /// see the module notes). A matrix of another size, not symmetric, not
+    /// finite, or with a negative diagonal entry is [`codes::BAD_PLANT`]. A
+    /// plant whose response does not settle is
+    /// [`codes::UNBOUNDED_RESPONSE`].
     pub fn white_noise_covariance(&self, intensity: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, MbdError> {
         let m = self.inputs.len();
-        let biggest = intensity.iter().flatten().fold(0.0_f64, |a, v| a.max(v.abs()));
-        if intensity.len() != m
-            || intensity.iter().any(|r| r.len() != m || r.iter().any(|v| !v.is_finite()))
-            || (0..m).any(|i| (0..m).any(|j| (intensity[i][j] - intensity[j][i]).abs() > 1e-12 * biggest))
-        {
-            return Err(bad(format!(
-                "white noise: the intensity must be a finite, symmetric {m}×{m} matrix"
-            )));
-        }
+        check_intensity(m, intensity)?;
         if self.d.iter().flatten().any(|v| *v != 0.0) {
             return Err(unbounded("the plant feeds its inputs straight through (D ≠ 0)".into()));
         }
@@ -217,30 +225,64 @@ impl Plant {
             })
             .collect()
     }
+}
 
-    fn check_density(&self, s: &[Vec<[f64; 2]>]) -> Result<(), MbdError> {
-        let m = self.inputs.len();
-        if s.len() != m || s.iter().any(|r| r.len() != m) || s.iter().flatten().flatten().any(|v| !v.is_finite()) {
-            return Err(bad(format!("spectral density: not a finite {m}×{m} matrix")));
-        }
-        let biggest = s.iter().flatten().fold(0.0_f64, |a, v| a.max(v[0].hypot(v[1])));
-        let tol = 1e-12 * biggest;
-        for (i, row) in s.iter().enumerate() {
-            if row[i][0] < -tol || row[i][1].abs() > tol {
-                return Err(bad(format!(
-                    "spectral density: input {i}'s density {:?} is not real and non-negative",
-                    row[i]
-                )));
-            }
-            for (j, v) in row.iter().enumerate().take(i) {
-                let mirror = s[j][i];
-                if (v[0] - mirror[0]).abs() > tol || (v[1] + mirror[1]).abs() > tol {
-                    return Err(bad(format!("spectral density: not Hermitian at ({i}, {j})")));
-                }
-            }
-        }
-        Ok(())
+/// A spectral density matrix fits `m` inputs: square, finite and
+/// Hermitian, with a real, non-negative diagonal.
+pub(crate) fn check_density(m: usize, s: &[Vec<[f64; 2]>]) -> Result<(), MbdError> {
+    if s.len() != m || s.iter().any(|r| r.len() != m) || s.iter().flatten().flatten().any(|v| !v.is_finite()) {
+        return Err(bad(format!("spectral density: not a finite {m}×{m} matrix")));
     }
+    let biggest = s.iter().flatten().fold(0.0_f64, |a, v| a.max(v[0].hypot(v[1])));
+    let tol = 1e-12 * biggest;
+    for (i, row) in s.iter().enumerate() {
+        if row[i][0] < -tol || row[i][1].abs() > tol {
+            return Err(bad(format!(
+                "spectral density: input {i}'s density {:?} is not real and non-negative",
+                row[i]
+            )));
+        }
+        for (j, v) in row.iter().enumerate().take(i) {
+            let mirror = s[j][i];
+            if (v[0] - mirror[0]).abs() > tol || (v[1] + mirror[1]).abs() > tol {
+                return Err(bad(format!("spectral density: not Hermitian at ({i}, {j})")));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A white-noise intensity fits `m` inputs: square, finite and symmetric,
+/// with a non-negative diagonal.
+pub(crate) fn check_intensity(m: usize, w: &[Vec<f64>]) -> Result<(), MbdError> {
+    let biggest = w.iter().flatten().fold(0.0_f64, |a, v| a.max(v.abs()));
+    if w.len() != m
+        || w.iter().any(|r| r.len() != m || r.iter().any(|v| !v.is_finite()))
+        || (0..m).any(|i| w[i][i] < 0.0 || (0..m).any(|j| (w[i][j] - w[j][i]).abs() > 1e-12 * biggest))
+    {
+        return Err(bad(format!(
+            "white noise: the intensity must be a finite, symmetric {m}×{m} matrix with a non-negative diagonal"
+        )));
+    }
+    Ok(())
+}
+
+/// A band: at least two frequencies, ascending, finite and not negative,
+/// and one density matrix at each.
+pub(crate) fn check_band(frequencies: &[f64], densities: usize) -> Result<(), MbdError> {
+    if frequencies.len() < 2 || densities != frequencies.len() {
+        return Err(bad(format!(
+            "random response: {} frequencies and {densities} densities (at least two, one each)",
+            frequencies.len()
+        )));
+    }
+    for w in frequencies {
+        frequency_ok(*w)?;
+    }
+    if frequencies.windows(2).any(|w| w[1] <= w[0]) {
+        return Err(bad("random response: the frequencies do not ascend".into()));
+    }
+    Ok(())
 }
 
 /// `P` with `A·P + P·Aᵀ + Q = 0` for a stable `A`: Smith's doubling on the

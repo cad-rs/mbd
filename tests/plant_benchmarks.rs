@@ -439,6 +439,7 @@ fn a_linear_plant_study_reports_every_frame() {
             outputs: vec![angle],
             frequencies: vec![0.0, 2.0, 9.0],
             motion: None,
+            random: None,
         },
         output: TimeGrid::Times { times: vec![0.0, 1.0] },
         measures: Vec::new(),
@@ -491,6 +492,7 @@ fn a_linear_plant_study_in_motion_follows_the_run() {
                 },
                 reference: ReferenceFrame::Inertial,
             }),
+            random: None,
         },
         output: TimeGrid::Uniform { start: 0.0, end: 0.1, step: 0.05 },
         measures: Vec::new(),
@@ -523,6 +525,7 @@ fn a_linear_plant_study_gates() {
             outputs: vec![angle],
             frequencies,
             motion: None,
+            random: None,
         },
         output: TimeGrid::Times { times: vec![0.0] },
         measures: Vec::new(),
@@ -716,6 +719,7 @@ fn a_plant_writes_a_matlab_script() {
         c: plant.c.clone(),
         d: plant.d.clone(),
         response: Vec::new(),
+        random: None,
     };
     assert_eq!(frame.to_matlab(plant.linearization.time, &inputs, &outputs), script);
 

@@ -41,9 +41,11 @@
 //!   `None`.
 //!
 //! The shares are those of the static linearization ([`modal_analysis`]).
-//! Friction does not enter, as it does not enter that.
+//! Friction does not enter, as it does not enter that. A modal study with
+//! `energy` ([`Analysis::Modal`]) puts them on every frame.
 //!
 //! [`modal_analysis`]: crate::modal_analysis
+//! [`Analysis::Modal`]: crate::Analysis::Modal
 
 use std::collections::BTreeMap;
 

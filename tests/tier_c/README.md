@@ -506,6 +506,15 @@ strain share by up to 5.7e-4. With it, MuJoCo's straight lines in joint
 space and this crate's maximal coordinates give the same shares, to
 1.7e-9. The free spin (0 Hz) has no reference and is left out.
 
+Each case also runs as a modal study with `energy` (`Analysis::Modal {
+energy: true }` at t = 0). The study solves its own equilibrium. For the
+spatial chain, that leaves the chain turned 3.6e-5 rad about the vertical,
+along its free spin. Every equilibrium along that spin is as good, but the
+world-frame parts of the kinetic shares turn with it, by up to 2.0e-5. So
+through the study only the shares that do not depend on it are compared:
+each body's total, and the strain and dissipation shares. They agree to
+6.1e-16, 4.5e-11, 4.1e-10 and 5.6e-16.
+
 ### Linear plants
 
 The same three systems are taken as linear plants (`cases::plant_cases`).
@@ -606,6 +615,13 @@ covariance, this crate must refuse with `unbounded_response`.
 | `plant_cart_pendulum` | 2.2e-15 | 7.3e-16 | 2.0e-14 | 1e-10 |
 | `plant_spatial_chain` | 3.4e-15 | 3.2e-15 | unbounded both sides (free spin) | 1e-10 |
 | `plant_gyroscope` | 3.2e-15 | 6.9e-16 | unbounded both sides (free spin) | 1e-10 |
+
+Each case also runs as a study with that white noise
+(`RandomInput::WhiteNoise`, the study's plant as in [Linear
+plants](#linear-plants)). The cart pendulum's frame agrees with `covar` to
+1.5e-10. That is within the plant case's own tolerance, 1e-9, because the
+study's plant is about the equilibrium it solves for, not the exported
+pose. The other three stop with `unbounded_response`.
 
 The figures are for Octave 11.3.0 with control 4.2.1.
 - Octave reads the same matrices, so only rounding separates the

@@ -410,7 +410,7 @@ fn gates_and_the_modal_study() {
     sys.add_force(spring(5, 1, DriverSlot::Rotation, 30.0, 0.4)).unwrap();
     let study = Study {
         name: "modes".into(),
-        analysis: Analysis::Modal,
+        analysis: Analysis::Modal { energy: false },
         output: TimeGrid::Times { times: vec![0.0, 1.0] },
         measures: Vec::new(),
         reactions: false,

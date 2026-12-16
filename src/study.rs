@@ -21,12 +21,16 @@
 //!   their values: a quasi-static sweep, each solve seeded from the last);
 //! - **modal** — the static sweep, and at every equilibrium the natural
 //!   frequencies, damping ratios and mode shapes of the motion linearized
-//!   about it ([`crate::modal`], Adams/Linear);
+//!   about it ([`crate::modal`], Adams/Linear), and on request how each
+//!   mode's energy is shared out ([`crate::modal_energy`], Adams/Linear's
+//!   `KINETIC`, `STRAIN` and `DISSIPAT`);
 //! - **linear plant** — the state-space model and its frequency response
 //!   at every equilibrium of the static sweep, or at every frame of a
-//!   dynamic run ([`crate::plant`], Adams/Linear `STATEMAT`).
+//!   dynamic run ([`crate::plant`], Adams/Linear `STATEMAT`), and on
+//!   request the outputs' response to random inputs ([`crate::vibration`],
+//!   Adams/Vibration).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
@@ -44,9 +48,11 @@ use crate::integrate::{simulate, HhtSettings, IntegrationStats};
 use crate::joint::JointId;
 use crate::kinematics::{predict, solve_frame, EquationOwner, EquationRef, KinematicFrame, Twist};
 use crate::measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
-use crate::force::Argument;
+use crate::force::{Argument, ForceId};
 use crate::modal::{modal_analysis, modal_analysis_in_motion, Mode, ReferenceFrame};
+use crate::modal_energy::{energy_distribution, LoadShares, ModeEnergy};
 use crate::plant::{linear_plant, linear_plant_in_motion, matlab_script, Plant, PlantInput};
+use crate::vibration::{check_band, check_density, check_intensity, RandomResponse};
 use crate::reaction::Reaction;
 use crate::sensor::SensorEvent;
 use crate::system::System;
@@ -73,6 +79,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// Which analysis a study runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -93,13 +103,20 @@ pub enum Analysis {
     /// Static (quasi-static) equilibrium at every output time.
     Static,
     /// Static equilibrium at every output time, and the modes of the
-    /// motion linearized about it ([`ResultFrame::modes`]).
-    Modal,
+    /// motion linearized about it ([`ResultFrame::modes`]). With `energy`,
+    /// also how each mode's energy is shared out among the bodies and the
+    /// loads ([`ResultFrame::mode_energy`], [`crate::energy_distribution`]).
+    Modal {
+        #[serde(default, skip_serializing_if = "is_false")]
+        energy: bool,
+    },
     /// A linear plant ([`crate::plant`]) at every output time, with its
     /// frequency response at `frequencies` (rad/s) ([`ResultFrame::plant`]).
     /// Without `motion` it is about the static equilibrium there, solved
     /// as `Static` solves it. With `motion` it is about the dynamic run's
-    /// state there ([`crate::linear_plant_in_motion`]).
+    /// state there ([`crate::linear_plant_in_motion`]). With `random`, each
+    /// frame also carries the outputs' response to those random inputs
+    /// ([`PlantFrame::random`]).
     LinearPlant {
         inputs: Vec<PlantInput>,
         outputs: Vec<Argument>,
@@ -107,7 +124,49 @@ pub enum Analysis {
         frequencies: Vec<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         motion: Option<PlantMotion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        random: Option<RandomInput>,
     },
+}
+
+/// Random inputs to a linear plant study (Adams/Vibration's input
+/// channels with a PSD; see [`crate::vibration`]). Densities are
+/// one-sided, per rad/s.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RandomInput {
+    /// White noise of intensity `W` (symmetric, one row and column per
+    /// input): the outputs' exact steady covariance, and their densities
+    /// at the study's frequencies ([`Plant::white_noise_response`]). A
+    /// one-sided density `S` per rad/s is `W = π·S`, and one per Hz is
+    /// `W = S/2`.
+    WhiteNoise { intensity: Vec<Vec<f64>> },
+    /// The inputs' spectral density matrix at each of the study's
+    /// frequencies, which must then ascend, at least two of them: the
+    /// outputs' densities there, and their covariance over that band
+    /// ([`Plant::random_response`]).
+    Spectrum { densities: Vec<Vec<Vec<[f64; 2]>>> },
+}
+
+impl RandomInput {
+    /// Whether the inputs fit `inputs` plant inputs and the study's
+    /// `frequencies` ([`codes::BAD_PLANT`] if not), before any solve.
+    fn check(&self, inputs: usize, frequencies: &[f64]) -> Result<(), MbdError> {
+        match self {
+            RandomInput::WhiteNoise { intensity } => check_intensity(inputs, intensity),
+            RandomInput::Spectrum { densities } => {
+                check_band(frequencies, densities.len())?;
+                densities.iter().try_for_each(|s| check_density(inputs, s))
+            }
+        }
+    }
+
+    fn response(&self, plant: &Plant, frequencies: &[f64]) -> Result<RandomResponse, MbdError> {
+        match self {
+            RandomInput::WhiteNoise { intensity } => plant.white_noise_response(frequencies, intensity),
+            RandomInput::Spectrum { densities } => plant.random_response(frequencies, densities),
+        }
+    }
 }
 
 /// A linear plant study's dynamic run: its integrator, and the frame the
@@ -130,6 +189,11 @@ pub struct PlantFrame {
     pub c: Vec<Vec<f64>>,
     pub d: Vec<Vec<f64>>,
     pub response: Vec<Vec<Vec<[f64; 2]>>>,
+    /// The outputs' response to the study's random inputs
+    /// ([`RandomInput`]): their densities at the study's frequencies, their
+    /// covariance and RMS values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random: Option<RandomResponse>,
 }
 
 impl PlantFrame {
@@ -140,15 +204,17 @@ impl PlantFrame {
         matlab_script(time, &self.a, &self.b, &self.c, &self.d, inputs, outputs)
     }
 
-    fn of(plant: Plant, frequencies: &[f64]) -> Self {
+    fn of(plant: Plant, frequencies: &[f64], random: Option<&RandomInput>) -> Result<Self, MbdError> {
         let response = frequencies.iter().map(|w| plant.frequency_response(*w)).collect();
-        Self {
+        let random = random.map(|r| r.response(&plant, frequencies)).transpose()?;
+        Ok(Self {
             a: plant.a,
             b: plant.b,
             c: plant.c,
             d: plant.d,
             response,
-        }
+            random,
+        })
     }
 }
 
@@ -434,6 +500,10 @@ pub struct ResultFrame {
     /// (modal studies; see [`crate::modal`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<Mode>,
+    /// How each of `modes`' energy is shared out, in their order (modal
+    /// studies with `energy`; see [`crate::modal_energy`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mode_energy: Vec<ModeEnergy>,
     /// The linear plant at this frame (linear plant studies).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plant: Option<PlantFrame>,
@@ -471,6 +541,7 @@ struct FrameLoads {
     contacts: Vec<ContactLoad>,
     limits: Vec<LimitLoad>,
     modes: Vec<Mode>,
+    mode_energy: Vec<ModeEnergy>,
     plant: Option<PlantFrame>,
 }
 
@@ -482,6 +553,7 @@ impl FrameLoads {
             contacts: if touches(sys) { frame.contacts(sys)? } else { Vec::new() },
             limits: if crate::limit::any(sys) { frame.limits(sys)? } else { Vec::new() },
             modes: Vec::new(),
+            mode_energy: Vec::new(),
             plant: None,
         })
     }
@@ -503,13 +575,22 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
         m.check(sys)?;
     }
     let times = study.output.times()?;
-    if let Analysis::LinearPlant { frequencies, .. } = &study.analysis {
+    if let Analysis::LinearPlant {
+        inputs,
+        frequencies,
+        random,
+        ..
+    } = &study.analysis
+    {
         if frequencies.iter().any(|w| !(w.is_finite() && *w >= 0.0)) {
             return Err(MbdError::new(
                 codes::BAD_STUDY,
                 format!("a linear plant study's frequencies must be finite and not negative: {frequencies:?}"),
                 "give the frequencies in rad/s, 0 for the static gain",
             ));
+        }
+        if let Some(random) = random {
+            random.check(inputs.len(), frequencies)?;
         }
     }
     let mut stats = None;
@@ -549,7 +630,12 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                     outputs,
                     frequencies,
                     motion: Some(motion),
-                } => (motion.integrator, None, Some((motion.reference, inputs, outputs, frequencies))),
+                    random,
+                } => (
+                    motion.integrator,
+                    None,
+                    Some((motion.reference, inputs, outputs, frequencies, random.as_ref())),
+                ),
                 _ => unreachable!("the arm's patterns"),
             };
             let sim = simulate(sys, &times, &HhtSettings::from(&integrator))?;
@@ -560,9 +646,9 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                 if let Some(reference) = modes {
                     loads.modes = modal_analysis_in_motion(sys, &frame, reference)?.modes;
                 }
-                if let Some((reference, inputs, outputs, frequencies)) = plant {
+                if let Some((reference, inputs, outputs, frequencies, random)) = plant {
                     let plant = linear_plant_in_motion(sys, &frame, reference, inputs, outputs)?;
-                    loads.plant = Some(PlantFrame::of(plant, frequencies));
+                    loads.plant = Some(PlantFrame::of(plant, frequencies, random)?);
                 }
                 push(
                     KinematicFrame {
@@ -576,7 +662,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                 )?;
             }
         }
-        Analysis::Static | Analysis::Modal | Analysis::LinearPlant { motion: None, .. } => {
+        Analysis::Static | Analysis::Modal { .. } | Analysis::LinearPlant { motion: None, .. } => {
             let rest = |eq: &crate::dynamics::StaticEquilibrium| -> BTreeMap<BodyId, Twist> {
                 eq.state
                     .order()
@@ -595,26 +681,37 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
             stopped = event;
             for eq in sweep {
                 let time = eq.time;
+                let (modes, mode_energy) = match study.analysis {
+                    Analysis::Modal { energy } => {
+                        let modal = modal_analysis(sys, time, &eq.state)?;
+                        let shares = if energy {
+                            energy_distribution(sys, &eq.state, &modal)?
+                        } else {
+                            Vec::new()
+                        };
+                        (modal.modes, shares)
+                    }
+                    _ => (Vec::new(), Vec::new()),
+                };
                 let loads = FrameLoads {
                     reactions: if study.reactions { eq.reactions(sys)? } else { Vec::new() },
                     friction: eq.friction.clone(),
                     contacts: if touches(sys) { eq.contacts(sys)? } else { Vec::new() },
                     limits: if crate::limit::any(sys) { eq.limits(sys)? } else { Vec::new() },
-                    modes: if study.analysis == Analysis::Modal {
-                        modal_analysis(sys, time, &eq.state)?.modes
-                    } else {
-                        Vec::new()
-                    },
+                    modes,
+                    mode_energy,
                     plant: match &study.analysis {
                         Analysis::LinearPlant {
                             inputs,
                             outputs,
                             frequencies,
+                            random,
                             ..
                         } => Some(PlantFrame::of(
                             linear_plant(sys, time, &eq.state, inputs, outputs)?,
                             frequencies,
-                        )),
+                            random.as_ref(),
+                        )?),
                         _ => None,
                     },
                 };
@@ -674,6 +771,7 @@ fn result_frame(
         contacts: loads.contacts,
         limits: loads.limits,
         modes: loads.modes,
+        mode_energy: loads.mode_energy,
         plant: loads.plant,
         measures: study
             .measures
@@ -719,14 +817,30 @@ impl StudyResult {
     /// limit element `e{id}.{q,overshoot,effort}` ([`LimitLoad`]), per
     /// mode `mode{k}.{hz,zeta}` (natural frequency and damping ratio, `k`
     /// from 1; as many as the frame with the most modes has, `NaN` past a
-    /// frame's own), per linear plant response `plant.y{o}.u{i}@{ω}.{re,im}`
-    /// (output `o` from input `i`, both from 1, at each of the study's
-    /// frequencies), per measure its name with its components, then the
+    /// frame's own), and with the modes' energy distribution each mode's
+    /// shares `mode{k}.kinetic.b{id}` (per body),
+    /// `mode{k}.strain.{gravity,e{id}}` and `mode{k}.dissipation.e{id}` (per
+    /// force element; `NaN` where a mode stores or dissipates nothing), per
+    /// linear plant response `plant.y{o}.u{i}@{ω}.{re,im}` (output `o` from
+    /// input `i`, both from 1, at each of the study's frequencies), and with
+    /// random inputs each output's power spectral density
+    /// `plant.y{o}.psd@{ω}` and its RMS value `plant.y{o}.rms`, per measure
+    /// its name with its components, then the
     /// energy (`kinetic`, `gravity`, `elastic`) and momentum
     /// (`px..pz`, `hx..hz`). World frame, SI; values in Rust's shortest
     /// round-trip decimal form.
     pub fn to_csv(&self) -> String {
         let mode_columns = self.frames.iter().map(|f| f.modes.len()).max().unwrap_or(0);
+        // The bodies and force elements the modes' energy is shared among.
+        let shared = self.frames.iter().any(|f| !f.mode_energy.is_empty());
+        let mut sharers: BTreeSet<BodyId> = BTreeSet::new();
+        let mut loads: BTreeSet<ForceId> = BTreeSet::new();
+        for e in self.frames.iter().flat_map(|f| &f.mode_energy) {
+            sharers.extend(e.kinetic.keys());
+            for l in [&e.strain, &e.dissipation].into_iter().flatten() {
+                loads.extend(l.elements.keys());
+            }
+        }
         let mut header: Vec<String> = vec!["time".into()];
         let mut body = String::new();
         for (k, frame) in self.frames.iter().enumerate() {
@@ -790,6 +904,32 @@ impl StudyResult {
                     .get(k)
                     .map_or([f64::NAN; 2], |m| [m.frequency_hz, m.damping_ratio]);
                 push(&format!("mode{}", k + 1), &values, &["hz", "zeta"]);
+                if shared {
+                    let e = frame.mode_energy.get(k);
+                    let (strain, dissipation) =
+                        (e.and_then(|e| e.strain.as_ref()), e.and_then(|e| e.dissipation.as_ref()));
+                    let share = |l: Option<&LoadShares>, id: &ForceId| {
+                        l.and_then(|l| l.elements.get(id)).copied().unwrap_or(f64::NAN)
+                    };
+                    let mut values = Vec::new();
+                    let mut names = Vec::new();
+                    for id in &sharers {
+                        values.push(e.and_then(|e| e.kinetic.get(id)).map_or(f64::NAN, |s| s.total));
+                        names.push(format!("kinetic.b{}", id.0));
+                    }
+                    values.push(strain.map_or(f64::NAN, |l| l.gravity));
+                    names.push("strain.gravity".into());
+                    for id in &loads {
+                        values.push(share(strain, id));
+                        names.push(format!("strain.e{}", id.0));
+                    }
+                    for id in &loads {
+                        values.push(share(dissipation, id));
+                        names.push(format!("dissipation.e{}", id.0));
+                    }
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    push(&format!("mode{}", k + 1), &values, &names);
+                }
             }
             if let (Some(plant), Analysis::LinearPlant { frequencies, .. }) = (&frame.plant, &self.analysis) {
                 for (w, response) in frequencies.iter().zip(&plant.response) {
@@ -797,6 +937,16 @@ impl StudyResult {
                         for (i, h) in row.iter().enumerate() {
                             push(&format!("plant.y{}.u{}@{w}", o + 1, i + 1), h, &["re", "im"]);
                         }
+                    }
+                }
+                if let Some(random) = &plant.random {
+                    for (w, density) in frequencies.iter().zip(&random.psd) {
+                        for (o, row) in density.iter().enumerate() {
+                            push(&format!("plant.y{}", o + 1), &[row[o][0]], &[&format!("psd@{w}")]);
+                        }
+                    }
+                    for (o, rms) in random.rms.iter().enumerate() {
+                        push(&format!("plant.y{}", o + 1), &[*rms], &["rms"]);
                     }
                 }
             }

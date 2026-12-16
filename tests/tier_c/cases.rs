@@ -2168,6 +2168,30 @@ impl PlantCase {
             }
         }
     }
+
+    /// The case as a study at t = 0 (`Analysis::LinearPlant`), with
+    /// `random` inputs if any: the static sweep, or the dynamic run from
+    /// the authored spin. The system comes back with that spin authored.
+    pub fn study(&self, sys: &System, random: Option<RandomInput>) -> (System, Study) {
+        let mut authored = sys.clone();
+        if let Some(spin) = &self.spin {
+            authored.bodies.get_mut(&spin.body).unwrap().angular_velocity = spin.axis * spin.rate;
+        }
+        let study = Study {
+            name: self.name.into(),
+            analysis: Analysis::LinearPlant {
+                inputs: self.plant_inputs(),
+                outputs: self.plant_outputs(),
+                frequencies: self.frequencies.clone(),
+                motion: self.spin.as_ref().map(|_| PlantMotion::default()),
+                random,
+            },
+            output: TimeGrid::Times { times: vec![0.0] },
+            measures: Vec::new(),
+            reactions: false,
+        };
+        (authored, study)
+    }
 }
 
 /// A MuJoCo plant reference: the inverse-dynamics residual at the pose,

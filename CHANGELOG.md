@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+### Energy distribution and random vibration in studies
+
+A study document can now ask for both (`src/study.rs`).
+- `Analysis::Modal { energy }`: with `energy: true`, every frame carries
+  each mode's energy distribution, `ResultFrame::mode_energy`, in the
+  order of `modes`.
+  - The CSV columns per mode are `mode{k}.kinetic.b{id}`,
+    `mode{k}.strain.gravity`, `mode{k}.strain.e{id}` and
+    `mode{k}.dissipation.e{id}`, `NaN` where a mode stores or dissipates
+    nothing.
+  - `{"kind": "modal"}` still reads, as `energy: false`.
+- `Analysis::LinearPlant { random }`, with a `RandomInput`, puts the
+  outputs' random response on every frame's `PlantFrame::random`:
+  - `RandomInput::WhiteNoise { intensity }` gives the exact covariance and
+    RMS values, and the densities at the study's frequencies.
+  - `RandomInput::Spectrum { densities }`, one matrix per study frequency,
+    gives the band's densities, covariance and RMS values.
+  - The CSV columns are `plant.y{o}.psd@{ω}` and `plant.y{o}.rms`.
+  - Inputs that do not fit the plant or the frequencies are `bad_plant`
+    before anything is solved. A frame whose plant does not settle stops
+    the study with `unbounded_response`.
+- `Plant::white_noise_response(frequencies, W)`: a `RandomResponse` with
+  the white-noise covariance and the densities `G·(W/π)·Gᴴ` at the
+  frequencies given.
+- Tier A:
+  - a modal study's distribution is `energy_distribution`'s, and the
+    pendulum's `mgL : k` reaches the CSV; a free spin's row is `NaN`;
+  - white noise on the slider gives `σ_x² = W/2ck`, `σ_v² = W/2cm` and the
+    densities `S·|H|²` on every frame, through the static sweep and a
+    dynamic run alike; a spectrum gives `random_response`'s band;
+  - the gates and the documents.
+- Tier C:
+  - the modal energy cases as modal studies agree with MuJoCo to the same
+    tolerance (≤ 4.1e-10 in the shares that do not depend on where the
+    spatial chain's free spin leaves it);
+  - the cart pendulum as a study under white noise agrees with Octave's
+    `covar` to 1.5e-10, and the other three plant cases stop with
+    `unbounded_response`.
+- **Breaking (Rust only; documents read as before)**:
+  - `Analysis::Modal` is a struct variant, `Modal { energy: bool }`;
+  - `Analysis::LinearPlant` has a new field, `random`;
+  - `PlantFrame` has a new field, `random`;
+  - `ResultFrame` has a new field, `mode_energy`.
+
 ### Forced and random vibration
 
 Adams/Vibration on a linear plant (`src/vibration.rs`).
@@ -21,7 +65,8 @@ Adams/Vibration on a linear plant (`src/vibration.rs`).
 - New error code `unbounded_response`: a mode that does not decay
   (undamped, free or unstable), or feedthrough, has no steady random
   response. Mismatched sizes, a density that is not Hermitian or not
-  positive, a grid that does not ascend: `bad_plant`.
+  positive, a white-noise intensity that is not symmetric or has a
+  negative diagonal, a grid that does not ascend: `bad_plant`.
 - Tier A (`tests/vibration_benchmarks.rs`, four tests):
   - a damped slider's receptance `u/(k − mω² + icω)` and its phase,
     a quarter turn behind at resonance;

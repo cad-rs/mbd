@@ -37,8 +37,8 @@ fn close_cx(got: [f64; 2], want: Cx, tol: f64, what: &str) {
 const ALONG_X: fn() -> DQuat = || DQuat::from_rotation_y(FRAC_PI_2);
 
 /// A slider of mass `m` on X with a spring `k` and a damper `c` on its
-/// coordinate; the plant from a force on it to its position and rate.
-fn slider(m: f64, k: f64, c: f64) -> Plant {
+/// coordinate.
+fn slider_system(m: f64, k: f64, c: f64) -> System {
     let body = part(2, m, DVec3::ZERO, DVec3::splat(0.01), DVec3::ZERO, DQuat::IDENTITY);
     let mut sys = jointed("slider", JointKind::Prismatic, None, body, (ALONG_X(), ALONG_X()));
     sys.add_force(ForceElement::JointSpringDamper {
@@ -52,19 +52,24 @@ fn slider(m: f64, k: f64, c: f64) -> Plant {
         preload: 0.0,
     })
     .unwrap();
-    let eq = static_equilibrium(&sys, 0.0, None).unwrap();
-    let slot = (JointId(1), DriverSlot::Translation);
-    linear_plant(
-        &sys,
-        eq.time,
-        &eq.state,
-        &[PlantInput::JointEffort { joint: slot.0, slot: slot.1 }],
-        &[
-            Argument::JointCoordinate { joint: slot.0, slot: slot.1 },
-            Argument::JointRate { joint: slot.0, slot: slot.1 },
-        ],
+    sys
+}
+
+/// A force on the slider in, its position and rate out.
+fn slider_io() -> (Vec<PlantInput>, Vec<Argument>) {
+    let (joint, slot) = (JointId(1), DriverSlot::Translation);
+    (
+        vec![PlantInput::JointEffort { joint, slot }],
+        vec![Argument::JointCoordinate { joint, slot }, Argument::JointRate { joint, slot }],
     )
-    .unwrap()
+}
+
+/// The slider's plant from a force on it to its position and rate.
+fn slider(m: f64, k: f64, c: f64) -> Plant {
+    let sys = slider_system(m, k, c);
+    let eq = static_equilibrium(&sys, 0.0, None).unwrap();
+    let (inputs, outputs) = slider_io();
+    linear_plant(&sys, eq.time, &eq.state, &inputs, &outputs).unwrap()
 }
 
 /// A force `a·cos(ωt + φ)` on the slider moves it by
@@ -241,6 +246,7 @@ fn vibration_gates_and_document() {
     assert_eq!(code(plant.forced_response(-1.0, &[[1.0, 0.0]]).map(drop)), codes::BAD_PLANT);
     assert_eq!(code(plant.white_noise_covariance(&[vec![1.0, 0.0]]).map(drop)), codes::BAD_PLANT);
     assert_eq!(code(plant.white_noise_covariance(&[vec![f64::NAN]]).map(drop)), codes::BAD_PLANT);
+    assert_eq!(code(plant.white_noise_covariance(&[vec![-1.0]]).map(drop)), codes::BAD_PLANT);
     assert_eq!(code(plant.output_psd(1.0, &[vec![[-1.0, 0.0]]]).map(drop)), codes::BAD_PLANT);
     assert_eq!(code(plant.output_psd(1.0, &[vec![[1.0, 0.5]]]).map(drop)), codes::BAD_PLANT);
     let one = vec![vec![[1.0, 0.0]]];
@@ -251,4 +257,101 @@ fn vibration_gates_and_document() {
     let band = plant.random_response(&[1.0, 2.0, 4.0], &[one.clone(), one.clone(), one]).unwrap();
     let back: RandomResponse = serde_json::from_str(&serde_json::to_string(&band).unwrap()).unwrap();
     assert_eq!(back, band);
+}
+
+/// Random inputs in a study (Adams/Vibration's input channels):
+/// - white noise gives every frame the slider's closed-form variances,
+///   from the static sweep and from a dynamic run alike, and its densities
+///   `S·|H|²`, `S = W/π`, at the study's frequencies;
+/// - a spectrum gives the band's response, as `random_response` gives it;
+/// - both reach the CSV table, `plant.y{o}.psd@{ω}` and `plant.y{o}.rms`;
+/// - inputs that do not fit are refused before any solve, and a plant that
+///   does not settle stops the study.
+#[test]
+fn random_inputs_in_a_study() {
+    let (m, k, c, w) = (2.0, 800.0, 6.0, 0.8);
+    let sys = slider_system(m, k, c);
+    let (inputs, outputs) = slider_io();
+    let wn = (k / m).sqrt();
+    let study = |frequencies: Vec<f64>, motion: Option<PlantMotion>, random: RandomInput| Study {
+        name: "shaker".into(),
+        analysis: Analysis::LinearPlant {
+            inputs: inputs.clone(),
+            outputs: outputs.clone(),
+            frequencies,
+            motion,
+            random: Some(random),
+        },
+        output: TimeGrid::Times { times: vec![0.0, 0.1] },
+        measures: Vec::new(),
+        reactions: false,
+    };
+    let white = RandomInput::WhiteNoise { intensity: vec![vec![w]] };
+    let frequencies = vec![5.0, wn, 40.0];
+    let plant = slider(m, k, c);
+    for motion in [None, Some(PlantMotion::default())] {
+        let result = run_study(&sys, &study(frequencies.clone(), motion, white.clone())).unwrap();
+        assert_eq!(result.frames.len(), 2);
+        for frame in &result.frames {
+            let random = frame.plant.as_ref().unwrap().random.as_ref().unwrap();
+            close(random.covariance[0][0], w / (2.0 * c * k), 1e-9, "σ_x²");
+            close(random.covariance[1][1], w / (2.0 * c * m), 1e-9, "σ_v²");
+            close(random.rms[0], (w / (2.0 * c * k)).sqrt(), 1e-9, "RMS position");
+            for (omega, s) in frequencies.iter().zip(&random.psd) {
+                let h = inv((k - m * omega * omega, c * omega));
+                close(s[0][0][0], w / PI * (h.0 * h.0 + h.1 * h.1), 1e-9, "the position's density");
+            }
+        }
+        if motion.is_some() {
+            continue;
+        }
+        let first = result.frames[0].plant.as_ref().unwrap().random.clone();
+        assert_eq!(first, Some(plant.white_noise_response(&frequencies, &[vec![w]]).unwrap()));
+        let random = first.unwrap();
+        let csv = result.to_csv();
+        let header: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
+        let row: Vec<f64> = csv.lines().nth(1).unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+        let at = |name: &str| header.iter().position(|h| *h == name).unwrap_or_else(|| panic!("{name}: {header:?}"));
+        assert_eq!(row[at("plant.y1.rms")], random.rms[0]);
+        assert_eq!(row[at("plant.y2.rms")], random.rms[1]);
+        assert_eq!(row[at(&format!("plant.y2.psd@{wn}"))], random.psd[1][1][1][0]);
+        assert_eq!(row[at("plant.y1.psd@40")], random.psd[2][0][0][0]);
+        let back: StudyResult = serde_json::from_str(&serde_json::to_string(&result).unwrap()).unwrap();
+        assert_eq!(back, result);
+    }
+
+    // A band to ten times resonance.
+    let grid: Vec<f64> = (0..=400).map(|i| i as f64 * wn / 40.0).collect();
+    let densities: Vec<Vec<Vec<[f64; 2]>>> = grid.iter().map(|_| vec![vec![[w / PI, 0.0]]]).collect();
+    let spectrum = RandomInput::Spectrum { densities: densities.clone() };
+    let result = run_study(&sys, &study(grid.clone(), None, spectrum)).unwrap();
+    assert_eq!(
+        result.frames[0].plant.as_ref().unwrap().random,
+        Some(plant.random_response(&grid, &densities).unwrap())
+    );
+
+    // Inputs that do not fit, refused before the slider that nothing holds
+    // against gravity is solved; then that solve's own failure.
+    let body = part(2, m, DVec3::ZERO, DVec3::splat(0.01), DVec3::ZERO, DQuat::IDENTITY);
+    let unheld = jointed("unheld", JointKind::Prismatic, Some(DVec3::new(-G, 0.0, 0.0)), body, (ALONG_X(), ALONG_X()));
+    let one = vec![vec![[1.0, 0.0]]];
+    for bad in [
+        study(vec![1.0, 2.0], None, RandomInput::WhiteNoise { intensity: vec![vec![1.0, 0.0]] }),
+        study(vec![1.0, 2.0], None, RandomInput::Spectrum { densities: vec![one.clone()] }),
+        study(vec![2.0, 1.0], None, RandomInput::Spectrum { densities: vec![one.clone(), one.clone()] }),
+        study(vec![1.0, 2.0], None, RandomInput::Spectrum { densities: vec![one.clone(), vec![vec![[-1.0, 0.0]]]] }),
+    ] {
+        let err = run_study(&unheld, &bad).unwrap_err();
+        assert_eq!(err.code, codes::BAD_PLANT, "{err}");
+    }
+    let err = run_study(&unheld, &study(vec![1.0], None, white.clone())).unwrap_err();
+    assert_ne!(err.code, codes::BAD_PLANT, "{err}");
+    let err = run_study(&slider_system(m, k, 0.0), &study(vec![1.0], None, white.clone())).unwrap_err();
+    assert_eq!(err.code, codes::UNBOUNDED_RESPONSE, "{err}");
+
+    // The document.
+    assert_eq!(serde_json::to_string(&white).unwrap(), r#"{"kind":"white_noise","intensity":[[0.8]]}"#);
+    let document = study(frequencies, None, white);
+    let back: Study = serde_json::from_str(&serde_json::to_string(&document).unwrap()).unwrap();
+    assert_eq!(back, document);
 }

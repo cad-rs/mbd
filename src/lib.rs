@@ -93,8 +93,8 @@ pub use modal_energy::{energy_distribution, KineticShare, LoadShares, ModeEnergy
 pub use reaction::{reactions, Reaction};
 pub use sensor::{Crossing, Sensor, SensorEvent, SensorId};
 pub use study::{
-    run_study, Analysis, BodyResult, Integrator, MeasureRequest, MeasureValue, PlantFrame, PlantMotion, ReactionResult, ResultFrame, Study,
-    StudyResult, TimeGrid,
+    run_study, Analysis, BodyResult, Integrator, MeasureRequest, MeasureValue, PlantFrame, PlantMotion, RandomInput,
+    ReactionResult, ResultFrame, Study, StudyResult, TimeGrid,
 };
 pub use system::{System, STANDARD_GRAVITY};
 pub use vibration::RandomResponse;

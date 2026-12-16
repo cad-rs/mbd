@@ -98,7 +98,7 @@ forces.
 ```rust
 let result = run_study(&sys, &Study {
     name: "one revolution".into(),
-    analysis: Analysis::Kinematic,        // or Dynamic { integrator }, Static, Modal
+    analysis: Analysis::Kinematic,        // or Dynamic { integrator }, Static, Modal { energy }, LinearPlant { … }
     output: TimeGrid::Uniform { start: 0.0, end: 1.0, step: 0.01 },
     measures: vec![/* MeasureRequest::… */],
     reactions: true,
@@ -120,13 +120,15 @@ let result = run_study(&sys, &Study {
   falling away) or when it overshoots into a stiff contact. So a sweep
   seeded from the last pose follows a contact that opens and closes. A
   load nothing resists at all is still `dynamics_singular`.
-- **Modal**: the static sweep, and at every equilibrium the natural
-  frequencies, damping ratios and mode shapes of the motion linearized
-  about it (§5d).
-- **LinearPlant** `{ inputs, outputs, frequencies, motion }`: at every
-  equilibrium of the static sweep, or with `motion` (an integrator and a
-  `ReferenceFrame`) at every frame of a dynamic run, the linear plant and
-  its frequency response (§5d).
+- **Modal** `{ energy }`: the static sweep, and at every equilibrium the
+  natural frequencies, damping ratios and mode shapes of the motion
+  linearized about it. With `energy: true`, also how each mode's energy is
+  shared out among the bodies and the loads (§5d).
+- **LinearPlant** `{ inputs, outputs, frequencies, motion, random }`: at
+  every equilibrium of the static sweep, or with `motion` (an integrator
+  and a `ReferenceFrame`) at every frame of a dynamic run, the linear plant
+  and its frequency response. With `random` (white noise or a spectrum),
+  also the outputs' random response (§5d).
 
 The lower-level entry points (`position_ic`, `solve_frame`,
 `kinematic_sweep`, `dynamic_ic`, `forward_dynamics`, `simulate`,
@@ -467,6 +469,13 @@ or damp it, can be read off these tables.
 - An analysis of another system or of other motions is `state_mismatch`.
   The shapes of a repeated frequency are any mass-orthogonal pair, so their
   shares are those of that pair.
+- **In a study**: `Analysis::Modal { energy: true }` puts the distribution
+  on every frame (`ResultFrame::mode_energy`, in the order of `modes`).
+  The CSV columns per mode are `mode{k}.kinetic.b{id}`,
+  `mode{k}.strain.gravity`, `mode{k}.strain.e{id}` and
+  `mode{k}.dissipation.e{id}`, `NaN` where a mode stores or dissipates
+  nothing. Without `energy` (the default, and `{"kind": "modal"}` in a
+  document) nothing is computed for it.
 
 **Linear plants** (`linear_plant(sys, time, state, inputs, outputs)`):
 Adams/Linear's `STATEMAT`, the state-space model `ẋ = A·x + B·u`,
@@ -535,11 +544,26 @@ Adams/Linear's `STATEMAT`, the state-space model `ẋ = A·x + B·u`,
   there is no band and no grid.
   - A one-sided density `S` per rad/s is `W = π·S`, and one per Hz is
     `W = S/2`.
+  - `white_noise_response(frequencies, W)` adds the outputs' densities
+    `G·(W/π)·Gᴴ` at the frequencies given, as a `RandomResponse`.
   - A mode that does not decay (undamped, free or unstable) has no
     steady response: `unbounded_response`.
+- **In a study**: `Analysis::LinearPlant` with `random` gives every
+  frame's `PlantFrame::random`:
+  - `RandomInput::WhiteNoise { intensity }`: the exact covariance and RMS
+    values, and the densities at the study's frequencies
+    (`white_noise_response`);
+  - `RandomInput::Spectrum { densities }`, one matrix per study frequency
+    (which must then ascend): the band's densities, covariance and RMS
+    values (`random_response`).
+  The CSV columns are each output's power spectral density
+  `plant.y{o}.psd@{ω}` and its RMS value `plant.y{o}.rms`. Inputs that do
+  not fit are `bad_plant` before anything is solved, and a frame whose
+  plant does not settle stops the study with `unbounded_response`.
 - Sizes that do not match the plant's inputs, a density that is not
-  Hermitian or has a negative diagonal, a grid that does not ascend, and
-  a negative frequency are `bad_plant`.
+  Hermitian or has a negative diagonal, a white-noise intensity that is
+  not symmetric or has a negative diagonal, a grid that does not ascend,
+  and a negative frequency are `bad_plant`.
 
 ## 6. Redundancy
 
