@@ -909,6 +909,56 @@ fn min_norm_factor(j: &SparseRows) -> Option<SaddleFactor> {
     SaddleFactor::new(j.n_cols, &identity, j)
 }
 
+/// The least share of a coordinate's own direction that the motions the
+/// joints allow may still have to offer, below which a basis built from
+/// them is short of the null space's dimension: rounding.
+const FREE_SHARE: f64 = 1.0e-8;
+
+/// An orthonormal basis of the null space of `J` (the motions the joints
+/// allow), by the sparse minimum-norm factorization. It is Gram–Schmidt on
+/// the projections `P·eᵢ` of the coordinate directions, the freest first
+/// (the pivoted Cholesky of the projector `P`): each vector is the allowed
+/// motion closest to moving its coordinate alone, less the ones before it,
+/// and positive along that coordinate. `None` where the factorization
+/// declines or the rank does not add up: the dense QR's basis then.
+pub(crate) fn null_space_basis(j: &SparseRows) -> Option<Vec<Vec<f64>>> {
+    let n = j.n_cols;
+    let factor = min_norm_factor(j)?;
+    let d = n.checked_sub(j.len() - factor.redundant().len())?;
+    let zeros = vec![0.0; j.len()];
+    let project = |i: usize| -> Option<Vec<f64>> {
+        let mut e = vec![0.0; n];
+        e[i] = 1.0;
+        factor.solve(&e, &zeros).map(|(x, _)| x)
+    };
+    // `|P·eᵢ|² = (P·eᵢ)ᵢ`, less what the basis so far already covers.
+    let mut free = (0..n).map(|i| project(i).map(|x| x[i])).collect::<Option<Vec<f64>>>()?;
+    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(d);
+    for _ in 0..d {
+        let mut p = 0;
+        for (i, &f) in free.iter().enumerate() {
+            if f > free[p] {
+                p = i;
+            }
+        }
+        if free[p] <= FREE_SHARE {
+            return None;
+        }
+        let mut v = project(p)?;
+        for _ in 0..2 {
+            for q in &basis {
+                let c: f64 = q.iter().zip(&v).map(|(a, b)| a * b).sum();
+                v.iter_mut().zip(q).for_each(|(vi, qi)| *vi -= c * qi);
+            }
+        }
+        let norm = v.iter().map(|a| a * a).sum::<f64>().sqrt();
+        v.iter_mut().for_each(|a| *a /= norm);
+        free.iter_mut().zip(&v).for_each(|(f, vi)| *f -= vi * vi);
+        basis.push(v);
+    }
+    Some(basis)
+}
+
 /// Whether the rows of `J` are independent, by the sparse factorization:
 /// the one-off analyses then skip the dense rank-revealing QR, which would
 /// find nothing dependent either (its threshold is the looser of the two).
@@ -1347,6 +1397,48 @@ mod tests {
     /// The owner-local Jacobian equals the jets-everywhere one entry for
     /// entry — for every joint kind, a gear coupler between two hinges and
     /// a driver, at a generic configuration.
+    /// The sparse null-space basis of rows with a redundant one among them:
+    /// as many vectors as the null space has dimensions, orthonormal,
+    /// annihilated by every row, spanning what the dense QR's basis spans
+    /// (the same projector), each positive along the coordinate it is
+    /// closest to.
+    #[test]
+    fn sparse_null_space_basis_spans_the_dense_one() {
+        let dense = vec![
+            vec![1.0, 0.0, -1.0, 0.0, 0.3],
+            vec![0.0, 1.0, 0.0, 0.5, 0.0],
+            vec![2.0, 0.0, -2.0, 0.0, 0.6],
+        ];
+        let j = SparseRows {
+            n_cols: 5,
+            rows: dense
+                .iter()
+                .map(|r| r.iter().copied().enumerate().filter(|&(_, v)| v != 0.0).collect())
+                .collect(),
+        };
+        let basis = null_space_basis(&j).expect("sparse path");
+        let reference = RowFactor::new(&dense, 5).null_space();
+        assert_eq!((basis.len(), reference.len()), (3, 3));
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        for (a, u) in basis.iter().enumerate() {
+            for (b, w) in basis.iter().enumerate() {
+                let want = if a == b { 1.0 } else { 0.0 };
+                assert!((dot(u, w) - want).abs() < 1e-14, "orthonormal");
+            }
+            for row in &dense {
+                assert!(dot(row, u).abs() < 1e-14, "allowed");
+            }
+            let largest = u.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            assert!(u.iter().any(|&v| v > 0.0 && v >= 0.5 * largest), "positive along its coordinate");
+        }
+        let projector = |vs: &[Vec<f64>], r: usize, c: usize| vs.iter().map(|v| v[r] * v[c]).sum::<f64>();
+        for r in 0..5 {
+            for c in 0..5 {
+                assert!((projector(&basis, r, c) - projector(&reference, r, c)).abs() < 1e-14);
+            }
+        }
+    }
+
     #[test]
     fn owner_local_jacobian_matches_dense() {
         let mut sys = System::new("all kinds");

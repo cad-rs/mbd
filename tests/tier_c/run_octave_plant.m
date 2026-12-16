@@ -12,8 +12,10 @@
 %   directly, and the control package's freqresp of that model.
 % - the outputs' steady covariance under white noise of intensity
 %   W = 0.3 off the diagonal and 1/i on it (the control package's covar,
-%   SLICOT's Lyapunov solver), or null where a mode does not decay
-%   (isstable).
+%   SLICOT's Lyapunov solver), or null where a mode does not decay: an
+%   eigenvalue whose real part is not below -1e-9 of the largest |s|, the
+%   crate's own criterion (isstable would read an undamped plant's
+%   rounding, which falls on either side of the axis).
 % Each response is [frequency][output][input] = [re, im].
 1;
 
@@ -57,7 +59,8 @@ function run_case(dir, out, name, source)
   % outputs' steady covariance where every mode decays, null where not.
   m = columns(B);
   W = 0.3 * (ones(m) - eye(m)) + diag(1 ./ (1:m));
-  if isstable(sys)
+  s = eig(A);
+  if max(real(s)) < -1e-9 * max(abs(s))
     covariance = ['[' strjoin(arrayfun(@(o) ['[' numbers(covar(sys, W)(o, :)) ']'], 1:rows(C), 'UniformOutput', false), ', ') ']'];
   else
     covariance = 'null';

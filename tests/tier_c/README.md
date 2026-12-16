@@ -517,10 +517,10 @@ worst difference:
 
 | case | modes | worst share difference, MuJoCo 4.0.1 | tolerance |
 |---|---|---|---|
-| `modal_double_pendulum` | 2 | 6.7e-16 | 1e-7 |
+| `modal_double_pendulum` | 2 | 8.9e-16 | 1e-7 |
 | `modal_cart_pendulum` | 2 | 4.5e-11 | 1e-7 |
 | `modal_spatial_chain` | 4 | 1.7e-9 | 1e-7 |
-| `modal_gyroscope` | 2 | 5.6e-16 | 1e-7 |
+| `modal_gyroscope` | 2 | 4.4e-16 | 1e-7 |
 
 The spatial chain is the telling case. Its springs are relaxed off the
 hanging pose, so neither they nor gravity are in balance on their own,
@@ -537,7 +537,7 @@ along its free spin. Every equilibrium along that spin is as good, but the
 world-frame parts of the kinetic shares turn with it, by up to 2.0e-5. So
 through the study only the shares that do not depend on it are compared:
 each body's total, and the strain and dissipation shares. They agree to
-6.1e-16, 4.5e-11, 4.8e-10 and 5.6e-16.
+8.9e-16, 4.5e-11, 4.8e-10 and 4.4e-16.
 
 ### Linear plants
 
@@ -579,14 +579,14 @@ relative to the largest entry there:
 |---|---|---|---|
 | `plant_double_pendulum` | 0, 2, 6, 15, 40 | 1.7e-10 | 1e-9 |
 | `plant_cart_pendulum` | 0, 3, 6, 12, 25 | 2.2e-10 | 1e-9 |
-| `plant_spatial_chain` | 1.5, 3, 8, 20 | 3.5e-11 | 1e-9 |
-| `plant_gyroscope` (spinning) | 1, 6, 15, 60 | 7.9e-10 | 4e-9 |
+| `plant_spatial_chain` | 1.5, 3, 8, 20 | 2.9e-11 | 1e-9 |
+| `plant_gyroscope` (spinning) | 1, 6, 15, 60 | 7.5e-10 | 4e-9 |
 
 Each case also runs as a study (`Analysis::LinearPlant` at t = 0). The
 static cases go through the static sweep, and the gyroscope through the
 dynamic run from its authored spin (`PlantMotion`). Each study frame's
 `PlantFrame` response is matched the same way, to the same tolerance:
-2.0e-11, 2.9e-10, 1.3e-10 and 7.9e-10. Where they differ from the direct
+2.0e-11, 2.9e-10, 3.4e-11 and 7.5e-10. Where they differ from the direct
 call, it is because the study solves its own equilibrium, to the static
 solve's tolerance.
 
@@ -624,7 +624,10 @@ has no Windows Octave.
 The runner also takes the outputs' steady covariance under white noise
 of intensity `W` (0.3 off the diagonal, `1/i` on it) from the control
 package's `covar`, which uses SLICOT's Lyapunov solver. It does so
-wherever `isstable` holds, and writes `null` elsewhere.
+wherever every eigenvalue's real part is below −1e-9 of the largest
+`|s|`, this crate's own criterion, and writes `null` elsewhere. Octave's
+`isstable` would read an undamped plant's rounding, which falls on either
+side of the axis.
 
 `tier_c_plant_scripts_run_in_octave` holds the names to the plant's
 (inputs, outputs, states). It compares both responses with
@@ -635,10 +638,10 @@ covariance, this crate must refuse with `unbounded_response`.
 
 | case | solved directly | `freqresp` | white-noise covariance | tolerance |
 |---|---|---|---|---|
-| `plant_double_pendulum` | 9.3e-16 | 5.5e-16 | unbounded both sides (undamped) | 1e-10 |
-| `plant_cart_pendulum` | 1.3e-15 | 9.3e-16 | 9.8e-14 | 1e-10 |
-| `plant_spatial_chain` | 3.3e-15 | 1.8e-15 | unbounded both sides (free spin) | 1e-10 |
-| `plant_gyroscope` | 3.2e-15 | 6.9e-16 | unbounded both sides (free spin) | 1e-10 |
+| `plant_double_pendulum` | 1.5e-15 | 1.9e-15 | unbounded both sides (undamped) | 1e-10 |
+| `plant_cart_pendulum` | 3.0e-16 | 1.1e-15 | 6.5e-15 | 1e-10 |
+| `plant_spatial_chain` | 4.1e-15 | 1.1e-15 | unbounded both sides (free spin) | 1e-10 |
+| `plant_gyroscope` | 1.0e-15 | 3.2e-15 | unbounded both sides (free spin) | 1e-10 |
 
 Each case also runs as a study with that white noise
 (`RandomInput::WhiteNoise`, the study's plant as in [Linear
@@ -659,5 +662,10 @@ The figures are for Octave 11.3.0 with control 4.2.1.
   change of the differences' own size. Together they moved the cart
   pendulum's plant by 3.2e-10 and the spatial chain's by 1.4e-12. Both
   references were regenerated. The other two came out the same to the
-  byte.
+  byte. After 0.9.1 the modal basis changed (`null_space_basis`, another
+  orthonormal basis of the same motions). That moved the plants by
+  rounding, and the spinning gyroscope's, differenced along the new basis,
+  by 4e-11. All four were regenerated. The decay criterion above replaced
+  `isstable`, which had flipped to "stable" on the undamped double
+  pendulum's new rounding.
 - A rerun writes the same files to the byte.

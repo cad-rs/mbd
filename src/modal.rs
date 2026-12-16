@@ -6,7 +6,9 @@
 //! equilibrium pose: an orthonormal basis `N` of the null space of the
 //! constraint Jacobian, one column per degree of freedom (drivers hold
 //! their joints at their values, as Adams' motions do in a linear
-//! analysis). With `z` the coordinates along `N` (the bodies' tangent
+//! analysis). Its columns come freest coordinate first: each is the allowed
+//! motion closest to moving one body coordinate alone, less the columns
+//! before it, positive along that coordinate. With `z` the coordinates along `N` (the bodies' tangent
 //! displacement is `N·z`),
 //!
 //! `M·z̈ + C·ż + K·z = 0`, with `M = Nᵀ·M_b·N`, `C = −Nᵀ·(∂Q/∂v)·N` and
@@ -91,7 +93,7 @@ use crate::error::{codes, MbdError};
 use crate::force::ForceElement;
 use crate::friction::Loads;
 use crate::integrate::Coloring;
-use crate::kinematics::{check_state, KinematicState, Problem, Twist, BODY_TWIST};
+use crate::kinematics::{check_state, null_space_basis, KinematicState, Problem, Twist, BODY_TWIST};
 use crate::linalg::{inf_norm, RowFactor};
 use crate::system::System;
 
@@ -145,8 +147,9 @@ pub struct Linearization {
     /// vector.
     pub bodies: Vec<BodyId>,
     /// The motions the joints allow, one orthonormal vector per degree of
-    /// freedom: six entries per body (the [`Twist`] order: linear xyz in m,
-    /// angular xyz in rad, world frame, about the body origin).
+    /// freedom, freest coordinate first (see the module notes): six entries
+    /// per body (the [`Twist`] order: linear xyz in m, angular xyz in rad,
+    /// world frame, about the body origin).
     pub basis: Vec<Vec<f64>>,
     /// The reduced mass, damping and stiffness (rows; one row and column
     /// per basis vector).
@@ -224,7 +227,6 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
     let lin = frictionless(sys);
     let problem = Problem::new(&lin, time, &state.angles);
     let params = &state.params;
-    let n = problem.n_cols;
     let mut phi = vec![0.0; problem.rows.len()];
     problem.constraint_residuals(params, &mut phi);
     if inf_norm(&phi) > ASSEMBLY_TOL {
@@ -251,7 +253,7 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
         )));
     }
 
-    let basis = RowFactor::new(&problem.jacobian(params), n).null_space();
+    let basis = motions_allowed(&problem, params);
     let scaled = |u: &[f64], h: f64| -> Vec<f64> { u.iter().map(|v| v * h).collect() };
     let at_rest = loaded(&problem, params, &rest)?;
     let mass = reduced_mass(&problem, params, &basis);
@@ -364,7 +366,7 @@ pub(crate) fn motion_linearization(
     }
     let v0 = slot_twists(&lin, &frame.velocity);
     let factor = RowFactor::new(&problem.jacobian(params), n);
-    let basis = factor.null_space();
+    let basis = motions_allowed(&problem, params);
     let d = basis.len();
     let project = |f: &[f64]| -> Vec<f64> { basis.iter().map(|u| dot(u, f)).collect() };
     let scaled = |u: &[f64], h: f64| -> Vec<f64> { u.iter().map(|v| v * h).collect() };
@@ -443,6 +445,14 @@ pub(crate) fn motion_linearization(
         carried,
         drift,
     })
+}
+
+/// The basis `N` of the motions the joints allow at `params`
+/// ([`null_space_basis`]; the dense QR's where the sparse factorization
+/// declines).
+fn motions_allowed(problem: &Problem, params: &[f64]) -> Vec<Vec<f64>> {
+    null_space_basis(&problem.jacobian_sparse(params).without_zeros())
+        .unwrap_or_else(|| RowFactor::new(&problem.jacobian(params), problem.n_cols).null_space())
 }
 
 /// The free bodies in the order of their tangent columns.

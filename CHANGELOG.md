@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Modal basis from the sparse factorization
+
+- The basis of the motions the joints allow (`Linearization::basis`, at
+  rest and in motion) came from a dense QR of the Jacobian, about half of a
+  200-body modal analysis.
+- It now comes from the sparse minimum-norm factorization the solvers
+  use: Gram–Schmidt on the projections of the coordinate directions,
+  freest first. Each vector is the allowed motion closest to moving one
+  coordinate alone, less the vectors before it, and positive along that
+  coordinate. The dense QR stays as the fallback.
+- A modal analysis of the 200-body chain takes 0.87 s (was 1.6 s), and of
+  100 bodies 0.18 s (was 0.25 s). The eigenproblem, O(d³), is most of what
+  is left.
+- **Visible change**: this is another orthonormal basis of the same
+  motions.
+  - The reduced matrices and a plant's `A`, `B`, `C` (its states `z`) come
+    out in it, so they are not the same numbers as before.
+  - The frequencies, mode shapes, energy shares and frequency responses
+    are the same, to rounding and to the differences' own size (the
+    spinning gyroscope's plant by 4e-11).
+- Tier C: the four Octave plant references are regenerated. The runner
+  now calls a mode decaying as this crate does (real part below −1e-9 of
+  the largest `|s|`), not by `isstable`. On the undamped double
+  pendulum, `isstable` reads which side of the axis the rounding fell.
+
 ### Stiff models: evaluated
 
 - New `examples/stiffness.rs` measures what stiffness costs the HHT-α
