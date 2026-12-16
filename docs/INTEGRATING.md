@@ -128,10 +128,11 @@ let result = run_study(&sys, &Study {
     settling hands back to Newton once what settles rests on something.
     The force tolerance is never tighter than the stiffness lets a pose
     resolve (`|K|·ε·|q|`, about 1e-7 N at 1e10 N/m).
-  - Author a follower on or near its cam. Settling from far above takes
-    steps that grow fourfold, and one can carry a knife edge clean through
-    a thin cam (an ellipse 28 mm high, dropped from 70 mm above it), after
-    which nothing holds it: `dynamics_singular`.
+  - No step carries a contact point more than 1e-9 m past first touch.
+    So a part dropped from far above (settling's steps grow fourfold), or a
+    follower pressed toward its cam by a spring whose own rest lies beyond
+    the cam (Newton aims there), lands on a thin cam or plate instead of
+    passing through it.
 - **Modal** `{ energy }`: the static sweep, and at every equilibrium the
   natural frequencies, damping ratios and mode shapes of the motion
   linearized about it. With `energy: true`, also how each mode's energy is

@@ -1,8 +1,9 @@
 //! Tier A benchmarks of contact and impact (M5-2): closed forms for the
 //! penalty contact — the Hertzian impact's peak penetration, an elastic
 //! impact's restitution, energy and impulse, the linear spring contact's
-//! duration, resting penetration under gravity, box and capsule contact
-//! sets, sliding Coulomb friction, and the data gates.
+//! duration, resting penetration under gravity (also landing on a thin
+//! plate from far above), box and capsule contact sets, sliding Coulomb
+//! friction, and the data gates.
 
 mod common;
 
@@ -617,6 +618,30 @@ fn a_ball_rests_on_a_box() {
     close(loads[0].normal_force, M * G, 1.0e-9, "the weight");
     close(loads[0].depth, depth, 1.0e-9, "the penetration");
     close_v(loads[0].normal, DVec3::Z, 1.0e-12, "up, off the top face");
+}
+
+/// A static solve lands on a thin plate rather than passing through it: a
+/// ball and a point dropped from half a metre above a box 4 mm thick (the
+/// settling steps grow fourfold on the way down) rest on its top at the
+/// penetration `(m·g/k)^(1/e)`, at 1e7 and at 1e10. 0.8.1 carried them
+/// through, and then nothing held them (`dynamics_singular`).
+#[test]
+fn a_static_solve_lands_on_a_thin_plate() {
+    let half = DVec3::new(0.2, 0.2, 0.002);
+    for (r, k) in [(0.01, 1.0e7), (0.01, 1.0e10), (0.0, 1.0e7)] {
+        let (mut sys, plate) = by_a_box(true, DVec3::new(0.0, 0.0, half.z + r + 0.5), DVec3::ZERO, half);
+        let body = if r > 0.0 {
+            sphere(2, r)
+        } else {
+            ContactGeometry::Point { marker: MarkerId(2) }
+        };
+        sys.add_force(contact(10, body, plate, hertz(k), None)).unwrap();
+        let rest = static_equilibrium(&sys, 0.0, None).unwrap();
+        let height = rest.state.body_pose(BodyId(2)).unwrap().0.z;
+        let expected = half.z + r - (M * G / k).powf(1.0 / 1.5);
+        println!("radius {r}, {k:e} N/m^1.5: {:.2e} m off", (height - expected).abs());
+        close(height, expected, 1.0e-12, &format!("radius {r} at {k:e}"));
+    }
 }
 
 /// A ball glancing off a box's vertical edge, frictionless and elastic:

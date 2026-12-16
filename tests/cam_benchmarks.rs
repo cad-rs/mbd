@@ -17,7 +17,9 @@
 //!   flat face (the support function), a circle drawn as a rational
 //!   NURBS against all three followers (the circle's closed forms), a
 //!   roller on an ellipse against a knife edge on its offset (a foot-point
-//!   solve of the test's own), and their sketch, document and gates.
+//!   solve of the test's own), and their sketch, document and gates;
+//! - stiff followers swept quasi-statically, and static solves that land
+//!   on a thin cam from far above or pressed by a spring.
 
 mod common;
 
@@ -850,5 +852,54 @@ fn stiff_knife_edges_ride_curve_cams() {
             .fold(0.0_f64, f64::max);
         println!("stiff knife edge on the {name}: worst {worst:.2e} m");
         assert!(worst < 1e-12, "{name}: worst {worst:e} m");
+    }
+}
+
+/// A static solve lands on a thin cam rather than passing through it, on a
+/// centred ellipse 28 mm high: a knife edge dropped from 70 mm above it
+/// (the settling steps grow fourfold on the way down), and a knife edge and
+/// a roller 2 mm above it, pressed down by a soft spring whose own rest is
+/// 10 cm below the cam (Newton's first step aims there). Each rests on top
+/// at `b + r − δ`, the contact carrying the weight and the spring:
+/// `δ = (m·g + k_s·(b + r − y_s))/(k + k_s)`. 0.8.1 carried them all
+/// through: the dropped edge with nothing under it (`dynamics_singular`),
+/// the pressed ones to rest at the spring's own rest.
+#[test]
+fn a_static_solve_lands_on_a_thin_cam() {
+    let b = 0.028;
+    let (spring, free) = (1000.0, -0.1);
+    let knife: Follower = |m| ContactGeometry::Point { marker: m };
+    let roller: Follower = |m| ContactGeometry::Sphere { marker: m, radius: 0.01 };
+    let cases: [(&str, Follower, f64, f64, f64); 5] = [
+        ("dropped knife edge", knife, 0.0, 0.07, 1.0e7),
+        ("dropped knife edge", knife, 0.0, 0.07, 1.0e10),
+        ("pressed knife edge", knife, 0.0, 0.002, 1.0e7),
+        ("pressed knife edge", knife, 0.0, 0.002, 1.0e10),
+        ("pressed roller", roller, 0.01, 0.002, 1.0e7),
+    ];
+    for (name, follower, r, gap, k) in cases {
+        let top = b + r;
+        let ellipse = ProfileSegment::ellipse(DVec2::ZERO, DVec2::new(0.04, 0.0), b);
+        let mut sys = cam_rig(vec![ellipse], follower, DQuat::IDENTITY, (top + gap, 0.0), linear(k, 0.0));
+        let pressed = name.starts_with("pressed");
+        let k_s = if pressed { spring } else { 0.0 };
+        if pressed {
+            sys.add_force(ForceElement::JointSpringDamper {
+                id: ForceId(11),
+                name: "spring".into(),
+                joint: JointId(2),
+                slot: DriverSlot::Translation,
+                stiffness: spring,
+                damping: 0.0,
+                free_value: free,
+                preload: 0.0,
+            })
+            .unwrap();
+        }
+        let rest = static_equilibrium(&sys, 0.0, None).unwrap();
+        let y = rest.state.body_pose(BodyId(3)).unwrap().0.y;
+        let expected = top - (FOLLOWER * G + k_s * (top - free)) / (k + k_s);
+        println!("{name} at {k:e} N/m: {:.2e} m off", (y - expected).abs());
+        assert!((y - expected).abs() < 1e-12, "{name} at {k:e}: {y} vs {expected}");
     }
 }

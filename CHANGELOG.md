@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+### Static solves land on thin parts instead of passing through them
+
+- A static step is solved without the stiffness of contacts that are
+  still open, so a long step could carry a part through a thin cam or
+  plate. This happened in two ways:
+  - **Settling from far above.** Its steps grow fourfold. One carried a
+    knife edge dropped 70 mm through an ellipse 28 mm high. Another
+    carried a ball, a box or a capsule dropped half a metre through a
+    plate 4 mm thick. Nothing held them on the far side, and the solve
+    failed with `dynamics_singular`.
+  - **Newton's own step.** A follower 2 mm above its cam was pressed down
+    by a soft spring whose own rest lay 10 cm below the cam. Newton
+    carried it there in one step and reported it at rest beyond the cam.
+    This was a wrong answer, not an error.
+- Now no step, Newton's or settling's, carries a contact point that is
+  still clear of its contact more than 1e-9 m past first touch. The limit
+  is applied to first order along the step, as the integrator's contact
+  events do. The next iteration sees the contact and goes on from there.
+  This lifts 0.8.1's known limit (author a follower near its cam).
+- The cam sweep matrix now also starts from 70 mm above: 6 cams × 3
+  followers, at 1e7, 1e9 and 1e10 N/m from 0.1 mm above and at 1e7 and
+  1e10 N/m from 70 mm above. 4 of these 90 fail on 0.8.1, and none now.
+- Results change only for static solves that close on a contact:
+  - The stiff sweeps now land on the cam instead of settling onto it, and
+    come out closer: 9.7e-15 to 3.5e-14 m (were 2.7e-13 to 3.5e-13).
+  - The ellipse under a flat face moves at rounding.
+  - Everything else, Tier C included, is unchanged.
+- Tier A (0.8.1 fails both):
+  - `a_static_solve_lands_on_a_thin_cam`: a dropped knife edge and a
+    pressed one, each at 1e7 and 1e10 N/m, and a pressed roller. Each is
+    checked against `b + r − (m·g + k_s·(b + r − y_s))/(k + k_s)`, to
+    4.6e-15 m and better.
+  - `a_static_solve_lands_on_a_thin_plate`: a ball at 1e7 and 1e10, and a
+    point. Each is checked against `(m·g/k)^(1/e)`, to 2.3e-16 m and
+    better.
+
 ## 0.8.1 (2026-12-16)
 
 A fix to 0.8.0's stiff static sweeps: a knife edge on a curve cam at

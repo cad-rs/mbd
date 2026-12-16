@@ -47,7 +47,7 @@
 //!   places are apart can be missed. The places' points and directions are
 //!   worked out once, with the outline, and Newton's steps close in;
 //! - an outline is built once for a run of force evaluations, not at each
-//!   ([`Outline::shared`]);
+//!   (`Outline::shared`);
 //! - a segment touches a disc, and a face, at one place at a time: draw a
 //!   curve that would touch at two places at once (a wavy spline under a
 //!   face, a notch a roller sits in) as two segments;

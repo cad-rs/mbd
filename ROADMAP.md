@@ -378,7 +378,12 @@ Kernel-neutral penalty contact between primitives, as
   a closing contact deepens at most threefold per step, so no step passes
   through a thin part (without them: 1.3e-2, 4.2e-4, 2.5e-5, and a 20 m/s
   ball went through a 2 mm plate). Documented in `docs/INTEGRATING.md`
-  §5b.
+  §5b. Static solves likewise (after 0.8.1): no Newton or settling step
+  carries a contact point more than 1e-9 m past first touch, so a part
+  dropped from far above, or a follower pressed toward its cam by a
+  spring, lands on a thin cam or plate (before, a ball dropped 5 cm onto a
+  4 mm plate, a knife edge 70 mm onto a 28 mm ellipse and a spring-pressed
+  follower 2 mm above it all passed through).
 - Gates: Tier A closed forms (`tests/contact_benchmarks.rs`) —
   Hertzian impact peak `δ = ((e+1)mv²/2k)^(1/(e+1))` with restitution 1,
   energy and impulse `2mv`; the linear contact's duration `π√(m/k)`;
@@ -388,7 +393,8 @@ Kernel-neutral penalty contact between primitives, as
   crossed capsules' closest-line normal and force; a point as a
   zero-radius sphere; separation costing nothing (bit-identical frames and
   integrator statistics); the bouncing ball under error control; a fast
-  ball bouncing off a thin plate; the data gates and the document form.
+  ball bouncing off a thin plate; a ball and a point landing statically
+  on a thin plate from half a metre; the data gates and the document form.
 - Not exported to MJCF (MuJoCo's soft contact is a different model):
   `mjcf_unsupported`.
 

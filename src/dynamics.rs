@@ -95,6 +95,12 @@ const RESOLUTION_ULPS: f64 = 16.0;
 /// body.
 const MAX_STEP_ROTATION: f64 = 0.5;
 
+/// Static equilibrium: how far past first touch (m) a step may carry a
+/// contact point still clear of its contact (see [`static_equilibrium`]).
+/// Landing [`KINK_STEP`] in, the contact shows its full stiffness to the
+/// fine differences.
+const TOUCH: f64 = KINK_STEP;
+
 /// Static equilibrium: the least fraction of its predicted fall a Newton
 /// step must give the merit (Armijo's condition). An exact Newton step
 /// takes the merit along `(1 − s)²` to the fraction `s` of the step, so a
@@ -1108,6 +1114,12 @@ pub(crate) fn min_norm_multipliers(
 /// - A step that makes the imbalance a hundredfold worse is refused and
 ///   tried again shorter.
 ///
+/// No step, Newton's or settling's, carries a contact point more than
+/// 1e-9 m past first touch. Both are solved without the stiffness of
+/// contacts that are still open, so a part dropped from far above, or a
+/// follower pressed toward its cam by a spring, would otherwise pass
+/// through a thin cam or plate.
+///
 /// A load along a direction nothing resists, ever, is still
 /// [`codes::DYNAMICS_SINGULAR`]; no convergence is
 /// [`codes::STATIC_NOT_CONVERGED`].
@@ -1237,7 +1249,7 @@ pub fn static_equilibrium(
             };
             match solve(&problem, &triplets_from_dense(&k), &jacobian, &f, &neg_phi, "static equilibrium") {
                 Ok(solution) => {
-                    let (step, dl, reach) = limit_rotation(&problem, solution);
+                    let (step, dl, reach) = limit_step(&problem, &params, solution)?;
                     let mut scale = 1.0;
                     for _ in 0..12 {
                         let (pose, l, value) = trial(&step, &dl, scale)?;
@@ -1289,7 +1301,7 @@ pub fn static_equilibrium(
                             "static settling",
                         );
                         if let Ok(solution) = solved {
-                            let (step, dl, _) = limit_rotation(&problem, solution);
+                            let (step, dl, _) = limit_step(&problem, &params, solution)?;
                             let (pose, l, value) = trial(&step, &dl, 1.0)?;
                             if value <= SETTLE_GROWTH * current {
                                 next = Some((pose, l));
@@ -1352,21 +1364,37 @@ fn force_resolution(problem: &Problem, params: &[f64], k: &[Vec<f64>]) -> f64 {
     out
 }
 
-/// A static step from its saddle solution, scaled down so no body turns
-/// more than [`MAX_STEP_ROTATION`], and the scale (1 when it was not).
-fn limit_rotation(problem: &Problem, solution: SaddleSolution) -> (Vec<f64>, Vec<f64>, f64) {
+/// A static step from `params` by its saddle solution, scaled down so that
+/// no body turns more than [`MAX_STEP_ROTATION`] and no contact point
+/// still clear of its contact goes more than [`TOUCH`] past first touch
+/// (to first order, as the integrator's contact events do), and the scale
+/// (1 when it was not).
+fn limit_step(
+    problem: &Problem,
+    params: &[f64],
+    solution: SaddleSolution,
+) -> Result<(Vec<f64>, Vec<f64>, f64), MbdError> {
     let (mut step, mut dl) = (solution.x, solution.mu);
     let mut biggest: f64 = 0.0;
     for b in problem.col_of.iter().flatten() {
         biggest = biggest.max(DVec3::new(step[b + 3], step[b + 4], step[b + 5]).length());
     }
-    let mut s = 1.0;
+    let mut s: f64 = 1.0;
     if biggest > MAX_STEP_ROTATION {
         s = MAX_STEP_ROTATION / biggest;
+    }
+    // Each contact point still clear of its contact, and how much the
+    // whole step closes it.
+    for (depth, closing) in crate::contact::watched(problem, params, &problem.twists(&step))? {
+        if depth < 0.0 && closing > 0.0 {
+            s = s.min((TOUCH - depth) / closing);
+        }
+    }
+    if s < 1.0 {
         step.iter_mut().for_each(|v| *v *= s);
         dl.iter_mut().for_each(|v| *v *= s);
     }
-    (step, dl, s)
+    Ok((step, dl, s))
 }
 
 /// The energy of a state: kinetic `½·vᵀMv`, gravitational `−m·g·x_com`,
