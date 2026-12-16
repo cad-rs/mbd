@@ -26,8 +26,9 @@ use glam::DVec3;
 use crate::body::MarkerId;
 use crate::dynamics::{DynamicFrame, StaticEquilibrium};
 use crate::error::{codes, MbdError};
-use crate::kinematics::{check_state, EquationOwner, EquationRef, KinematicState, Problem};
+use crate::kinematics::{check_state, independent_rows, EquationOwner, EquationRef, KinematicState, Problem};
 use crate::linalg::{transpose, RowFactor};
+use crate::sparse::SparseRows;
 use crate::system::System;
 
 /// Relative size below which an indeterminate wrench direction is noise.
@@ -104,7 +105,7 @@ struct Owner {
 fn wrench(
     problem: &Problem,
     state: &KinematicState,
-    j: &[Vec<f64>],
+    j: &SparseRows,
     owner: &Owner,
     mu: &[f64],
 ) -> (DVec3, DVec3) {
@@ -119,9 +120,14 @@ fn wrench(
         let base = problem.col_of[slot]?;
         let (mut f, mut t) = (DVec3::ZERO, DVec3::ZERO);
         for &k in &owner.rows {
-            let row = &j[k];
-            f -= mu[k] * DVec3::new(row[base], row[base + 1], row[base + 2]);
-            t -= mu[k] * DVec3::new(row[base + 3], row[base + 4], row[base + 5]);
+            let mut row = [0.0; 6];
+            for &(c, v) in &j.rows[k] {
+                if (base..base + 6).contains(&c) {
+                    row[c - base] = v;
+                }
+            }
+            f -= mu[k] * DVec3::new(row[0], row[1], row[2]);
+            t -= mu[k] * DVec3::new(row[3], row[4], row[5]);
         }
         Some((f, t))
     })
@@ -203,19 +209,21 @@ pub fn reactions(
             "pass the multipliers solved for this same system and instant",
         ));
     }
-    let j = problem.jacobian(&state.params);
+    let j = problem.jacobian_sparse(&state.params);
     let lambda: Vec<f64> = multipliers.iter().map(|(_, l)| *l).collect();
     let n = problem.n_cols;
     let m = problem.rows.len();
 
     // Null space of Jᵀ, spanned by the projections of the dependent rows'
     // unit vectors: n_k = e_k − x_k, x_k the minimum-norm λ with
-    // Jᵀx_k = Jᵀe_k.
-    let dependent = RowFactor::new(&j, n).dependent().to_vec();
+    // Jᵀx_k = Jᵀe_k. Empty where the rows are independent (the dense
+    // rank-revealing QR only where they may not be).
+    let dense = (!independent_rows(&j)).then(|| j.to_dense());
+    let dependent = dense.as_ref().map_or_else(Vec::new, |d| RowFactor::new(d, n).dependent().to_vec());
     let null: Vec<Vec<f64>> = if dependent.is_empty() {
         Vec::new()
     } else {
-        let jt = transpose(&j, n);
+        let jt = transpose(dense.as_ref().expect("dense rows"), n);
         let factor = RowFactor::new(&jt, m);
         dependent
             .iter()

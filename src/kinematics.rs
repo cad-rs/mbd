@@ -771,6 +771,24 @@ impl<'a> Problem<'a> {
     }
 
     fn diagnose(&self, params: &[f64]) -> KinematicDiagnosis {
+        // The mechanism (joint and coupler rows) comes before the drivers.
+        let n_mechanism = self
+            .rows
+            .iter()
+            .filter(|r| !matches!(r.owner, EquationOwner::Driver(_)))
+            .count();
+        if independent_rows(&self.jacobian_sparse(params)) {
+            // Nothing is dependent, so nothing is redundant or conflicting,
+            // and the joints' rows alone are independent too.
+            return KinematicDiagnosis {
+                coordinates: self.n_cols,
+                rank: self.rows.len(),
+                dof: self.n_cols - self.rows.len(),
+                mobility: self.n_cols - n_mechanism,
+                redundant: Vec::new(),
+                conflicting: Vec::new(),
+            };
+        }
         let j = self.jacobian(params);
         let mut r = vec![0.0; self.rows.len()];
         self.constraint_residuals(params, &mut r);
@@ -782,12 +800,6 @@ impl<'a> Problem<'a> {
             .into_iter()
             .filter(|k| !conflicts.contains(k))
             .collect();
-        // The mechanism (joint and coupler rows) comes before the drivers.
-        let n_mechanism = self
-            .rows
-            .iter()
-            .filter(|r| !matches!(r.owner, EquationOwner::Driver(_)))
-            .count();
         let joint_rank = RowFactor::new(&j[..n_mechanism], self.n_cols).rank();
         KinematicDiagnosis {
             coordinates: self.n_cols,
@@ -895,6 +907,13 @@ const POSITION_MAX_ITER: usize = 60;
 fn min_norm_factor(j: &SparseRows) -> Option<SaddleFactor> {
     let identity: Triplets = (0..j.n_cols).map(|i| (i, i, 1.0)).collect();
     SaddleFactor::new(j.n_cols, &identity, j)
+}
+
+/// Whether the rows of `J` are independent, by the sparse factorization:
+/// the one-off analyses then skip the dense rank-revealing QR, which would
+/// find nothing dependent either (its threshold is the looser of the two).
+pub(crate) fn independent_rows(j: &SparseRows) -> bool {
+    min_norm_factor(j).is_some_and(|f| f.redundant().is_empty())
 }
 
 /// The sparse minimum-norm Newton on the tangent space: each step solves

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Reactions and diagnosis without the dense QR
+
+- Reactions (`DynamicFrame::reactions`, `StaticEquilibrium::reactions`,
+  and every frame of a study with `reactions: true`) and
+  `diagnose` ran a dense rank-revealing QR of the Jacobian each call.
+  It found the redundant rows: O(rows · coordinates²).
+  - On a 200-body chain this cost 0.5–0.65 s a frame for the reactions,
+    more than the frame's dynamics. It cost 8.9 s for a diagnosis.
+  - Now the sparse factorization the solvers already use checks first.
+    Where it finds the rows independent, nothing is redundant,
+    conflicting or indeterminate, and the QR is skipped. Its threshold is
+    the stricter of the two, so the QR would have found nothing either.
+  - A 200-body chain's reactions take 1.9 ms a frame and its diagnosis
+    1.9 ms (100 bodies: 1.0 and 0.9 ms, were 61–100 and 226 ms).
+  - A redundant mechanism still goes through the QR, which names its
+    redundant rows and the indeterminate directions as before.
+- Every result is the same to the bit.
+
 ## 0.9.0 (2026-12-16)
 
 Static equilibrium and modal analysis scale with the model. A static
