@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-16)
+
+A fifth-order integrator, and the last linear analyses made to scale.
+- **Dormand–Prince 5(4)**, beside HHT-α, for smooth, non-stiff motion at
+  tight tolerances. It stays within a few tolerances of exact where HHT-α
+  ends hundreds off.
+- **The linearization in motion** by implicit differentiation: a 100-body
+  chain's modes in motion take 0.54 s a frame (were 8.5 s).
+- **The modal energy distribution** in one coloured pass: a 200-body chain
+  with a spring on every joint takes 1.4 s (was 41 s).
+- **Breaking (Rust only)**: `IntegrationStats::evaluations` and
+  `Integrator::method` are new fields. Documents read and write as before.
 
 ### Modal energy distribution in one coloured pass
 
