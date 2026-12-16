@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### Cams of ellipses, splines and offset curves
+
+- A cam profile now takes every sketch curve of gcs: lines, arcs, ellipse
+  arcs, splines (NURBS) and offset curves end to end, or one closed curve
+  by itself (a circle, an ellipse, a closed spline). Knife-edge, roller
+  and flat-faced followers touch them all.
+- `ProfileSegment` carries a spline's degree, knots and weights
+  (`spline`) and an offset's curve (`of`), so `from_sketch` takes any
+  curve whole. New constructors `ellipse`, `ellipse_arc`, `spline`,
+  `offset` and `from_curve`. `curve()` gives the segment as gcs's
+  `curves::Curve`.
+- Lines, arcs and circles keep their closed forms, and every earlier
+  result is unchanged. The other curves are evaluated by gcs's own curve
+  code. Their nearest point to a roller and their lowest point under a
+  face come from 64 samples a piece, refined to rounding.
+- An outline with such curves tells its inside from its nearest point,
+  not from a ray's crossings. The ray would have to find both crossings
+  just under a cam's top, 1e-5 apart, where sampling misses them.
+- Tier A (`tests/cam_benchmarks.rs`):
+  - an ellipse, off the axis and tilted, under a flat face: its support
+    `c·w + √(a²(u·w)² + b²(v·w)²)`, to 1.1e-15 m over a quasi-static turn;
+  - two half ellipses as gcs ellipse arcs with smooth joins: 3.7e-15 m;
+  - a circle drawn as a closed rational quadratic NURBS of four pieces
+    drives a flat face, a roller and a knife edge dynamically to the
+    eccentric circle's closed forms, as closely as the circle itself
+    (3.8e-9, 5.4e-8, 5.5e-8 m);
+  - a roller on an ellipse, a knife edge on the ellipse's offset by the
+    roller's radius, and a knife edge on the ellipse rest where the
+    test's own foot-point solve says, less the contact's sag: to 1.2e-12,
+    1.2e-12 and 2.9e-12 m;
+  - from a gcs sketch, serde, and the gates: knots that do not fit (an
+    error, not gcs's panic), a spline's knots on a line, an offset of an
+    offset, an open spline alone, a closed curve among others, an ellipse
+    with no minor radius.
+- **Breaking (Rust only)**: `ProfileSegment` has two new fields (`spline`,
+  `of`), so a struct literal needs them. Documents read as before.
+
 ### gcs 0.3.1
 
 - The constraint solver dependency is gcs `v0.3.1` (was `v0.2.0`). It has

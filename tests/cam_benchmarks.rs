@@ -12,7 +12,12 @@
 //!   quasi-statically: the lift is the support of the arc whose normals
 //!   face the follower;
 //! - a roller resting in a notch on both flanks;
-//! - the gates and the document.
+//! - the gates and the document;
+//! - cams of gcs's other curves: an ellipse and two half ellipses under a
+//!   flat face (the support function), a circle drawn as a rational
+//!   NURBS against all three followers (the circle's closed forms), a
+//!   roller on an ellipse against a knife edge on its offset (a foot-point
+//!   solve of the test's own), and their sketch, document and gates.
 
 mod common;
 
@@ -376,3 +381,378 @@ fn profile_gates_and_document() {
     let back: System = serde_json::from_str(&text).unwrap();
     assert_eq!(back, sys);
 }
+
+// ---------------------------------------------------------------------
+// Cams of gcs's other curves: ellipses, ellipse arcs, splines, offsets.
+
+/// An ellipse in the cam's frame: centre, semi-axes along its own axes
+/// (the first turned `tilt` from X), as gcs draws it from its major end.
+#[derive(Clone, Copy)]
+struct Ellipse {
+    c: DVec2,
+    a: f64,
+    b: f64,
+    tilt: f64,
+}
+
+impl Ellipse {
+    fn axes(&self) -> (DVec2, DVec2) {
+        let u = DVec2::new(self.tilt.cos(), self.tilt.sin());
+        (u, u.perp())
+    }
+
+    fn segment(&self) -> ProfileSegment {
+        ProfileSegment::ellipse(self.c, self.c + self.a * self.axes().0, self.b)
+    }
+
+    fn at(&self, t: f64) -> (DVec2, DVec2) {
+        let (u, v) = self.axes();
+        (
+            self.c + self.a * t.cos() * u + self.b * t.sin() * v,
+            -self.a * t.sin() * u + self.b * t.cos() * v,
+        )
+    }
+
+    /// Its support along the unit `w`: `c·w + √(a²(u·w)² + b²(v·w)²)`.
+    fn support(&self, w: DVec2) -> f64 {
+        let (u, v) = self.axes();
+        self.c.dot(w) + (self.a * self.a * u.dot(w).powi(2) + self.b * self.b * v.dot(w).powi(2)).sqrt()
+    }
+
+    /// The signed distance from `p` (negative inside), and the outward
+    /// normal at its nearest point: that point from the best of 512
+    /// samples, then Newton on `(C(t) − p)·C′(t) = 0`.
+    fn distance(&self, p: DVec2) -> (f64, DVec2) {
+        let samples = 512;
+        let mut t = (0..samples)
+            .map(|k| k as f64 * 2.0 * PI / samples as f64)
+            .min_by(|x, y| (self.at(*x).0 - p).length().total_cmp(&(self.at(*y).0 - p).length()))
+            .unwrap();
+        let (u, v) = self.axes();
+        for _ in 0..50 {
+            let (q, d1) = self.at(t);
+            let d2 = -self.a * t.cos() * u - self.b * t.sin() * v;
+            let f = (q - p).dot(d1);
+            let df = d1.dot(d1) + (q - p).dot(d2);
+            let step = f / df;
+            t -= step;
+            if step.abs() < 1e-17 {
+                break;
+            }
+        }
+        let (q, d1) = self.at(t);
+        let normal = DVec2::new(d1.y, -d1.x).normalize();
+        let local = p - self.c;
+        let inside = (local.dot(u) / self.a).powi(2) + (local.dot(v) / self.b).powi(2) < 1.0;
+        let d = (p - q).length();
+        (if inside { -d } else { d }, normal)
+    }
+
+    /// Where a follower of radius `r` (a knife edge at 0) on the line
+    /// along the unit `w` through the origin first touches it from far
+    /// along `w`: its centre's distance along `w`, and the cosine between
+    /// the contact's normal and `w`.
+    fn resting(&self, w: DVec2, r: f64) -> (f64, f64) {
+        let (mut lo, mut hi) = (self.c.dot(w), self.support(w) + r + 1.0);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if self.distance(mid * w).0 - r > 0.0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let y = 0.5 * (lo + hi);
+        (y, self.distance(y * w).1.dot(w))
+    }
+}
+
+/// A follower geometry on its marker.
+type Follower = fn(MarkerId) -> ContactGeometry;
+
+/// A profile's support along a cam-frame direction.
+type Support = Box<dyn Fn(DVec2) -> f64>;
+
+/// The follower's height, cam-frame up `w` at time `t` (world +Y turned
+/// back by the cam's angle).
+fn up_in_cam(t: f64) -> DVec2 {
+    let phi = FRAC_PI_2 - RATE * t;
+    DVec2::new(phi.cos(), phi.sin())
+}
+
+/// A quasi-static turn of the cam, every `step` seconds.
+fn static_turn(step: f64) -> Study {
+    Study {
+        name: "lift".into(),
+        analysis: Analysis::Static,
+        output: TimeGrid::Uniform {
+            start: 0.0,
+            end: 2.0 * PI / RATE,
+            step,
+        },
+        measures: Vec::new(),
+        reactions: false,
+    }
+}
+
+/// An ellipse, off the axis and tilted, under a flat face: the face rests
+/// at the ellipse's support `c·w + √(a²(u·w)² + b²(v·w)²)` along the
+/// cam-frame vertical `w`, less `mg/k`. The same of two half ellipses as
+/// gcs ellipse arcs, with one major axis and two minor radii, joined
+/// smoothly at the major ends: the support of whichever half faces `w`.
+/// A static study over a full turn: the lowest point is gcs's extreme
+/// along the face's normal.
+#[test]
+fn an_ellipse_lifts_a_flat_face_by_its_support() {
+    let k = 1.0e7;
+    let sag = FOLLOWER * G / k;
+    let whole = Ellipse {
+        c: DVec2::new(0.004, -0.002),
+        a: 0.04,
+        b: 0.025,
+        tilt: 0.3,
+    };
+    let (upper, lower) = (
+        Ellipse { b: 0.03, ..whole },
+        Ellipse { b: 0.02, ..whole },
+    );
+    let major = whole.c + whole.a * whole.axes().0;
+    let halves = vec![
+        ProfileSegment::ellipse_arc(whole.c, major, upper.b, 0.0, PI),
+        ProfileSegment::ellipse_arc(whole.c, major, lower.b, PI, 2.0 * PI),
+    ];
+    let cases: [(&str, Vec<ProfileSegment>, Support); 2] = [
+        ("ellipse", vec![whole.segment()], Box::new(move |w| whole.support(w))),
+        (
+            "two half ellipses",
+            halves,
+            Box::new(move |w: DVec2| {
+                if w.dot(whole.axes().1) >= 0.0 {
+                    upper.support(w)
+                } else {
+                    lower.support(w)
+                }
+            }),
+        ),
+    ];
+    for (name, segments, support) in cases {
+        let start = support(up_in_cam(0.0));
+        let sys = cam_rig(
+            segments,
+            |m| ContactGeometry::Plane { marker: m },
+            face_down(),
+            (start - sag, 0.0),
+            linear(k, 0.0),
+        );
+        let result = run_study(&sys, &static_turn(0.002)).unwrap();
+        let mut worst: f64 = 0.0;
+        for frame in &result.frames {
+            let expected = support(up_in_cam(frame.time)) - sag;
+            worst = worst.max((frame.bodies[&BodyId(3)].position.y - expected).abs());
+        }
+        println!("{name}: worst {worst:.2e} m");
+        assert!(worst < 1e-11, "{name}: worst {worst:e} m");
+    }
+}
+
+/// A circle drawn as a closed rational quadratic spline (nine control
+/// points, weights `√2/2` at the corners of its square): the eccentric
+/// cam of the tests above, now a NURBS of four pieces. It drives a flat
+/// face, an in-line roller and a knife edge through a full turn as the
+/// circle does, to the same closed forms.
+#[test]
+fn a_nurbs_circle_cam_moves_its_followers_as_the_circle_does() {
+    let nurbs_circle = |center: DVec2, r: f64| {
+        let corners = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let points: Vec<DVec2> = corners.iter().map(|&(x, y)| center + r * DVec2::new(x, y)).collect();
+        let h = 0.5_f64.sqrt();
+        let spline = gcs::Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0],
+            weights: vec![1.0, h, 1.0, h, 1.0, h, 1.0, h, 1.0],
+        };
+        ProfileSegment::spline(spline, &points)
+    };
+    // The flat face, harmonically.
+    let (e, r, k) = (0.01, 0.05, 1.0e6);
+    let c = (k * FOLLOWER).sqrt();
+    let sys = cam_rig(
+        vec![nurbs_circle(DVec2::new(e, 0.0), r)],
+        |m| ContactGeometry::Plane { marker: m },
+        face_down(),
+        (r - FOLLOWER * G / k, e * RATE),
+        linear(k, c),
+    );
+    let run = simulate(&sys, &one_turn(), &tight()).unwrap();
+    let mut worst: f64 = 0.0;
+    for frame in &run.frames {
+        let s = (RATE * frame.time).sin();
+        let expected = e * s + r - FOLLOWER * (G - e * RATE * RATE * s) / k;
+        worst = worst.max((frame.state.body_pose(BodyId(3)).unwrap().0.y - expected).abs());
+    }
+    println!("NURBS circle, flat face: worst {worst:.2e} m");
+    assert!(worst < 1e-8, "flat face: worst {worst:e} m");
+
+    // The roller and the knife edge.
+    let big_r = 0.04;
+    let k = 1.0e8;
+    let c = 2.0 * 0.3 * (k * FOLLOWER).sqrt();
+    for (radius, follower) in [
+        (0.01, (|m| ContactGeometry::Sphere { marker: m, radius: 0.01 }) as fn(MarkerId) -> ContactGeometry),
+        (0.0, |m| ContactGeometry::Point { marker: m }),
+    ] {
+        let reach = big_r + radius;
+        let lift = |t: f64| {
+            let th = RATE * t;
+            e * th.sin() + (reach * reach - e * e * th.cos() * th.cos()).sqrt()
+        };
+        let sys = cam_rig(
+            vec![nurbs_circle(DVec2::new(e, 0.0), big_r)],
+            follower,
+            DQuat::IDENTITY,
+            (lift(0.0), e * RATE),
+            linear(k, c),
+        );
+        let run = simulate(&sys, &one_turn(), &tight()).unwrap();
+        let worst = run
+            .frames
+            .iter()
+            .map(|f| (f.state.body_pose(BodyId(3)).unwrap().0.y - lift(f.time)).abs())
+            .fold(0.0_f64, f64::max);
+        println!("NURBS circle, radius {radius}: worst {worst:.2e} m");
+        assert!(worst < 1e-7, "radius {radius}: worst {worst:e} m");
+    }
+}
+
+/// A roller of radius `r` on an ellipse, and a knife edge on the ellipse's
+/// offset `r` outward (a gcs offset curve), rest at the same height: where
+/// the follower's line first comes within `r` of the ellipse, worked out
+/// here from the foot point's condition, less the contact's sag
+/// `mg/(k·cos²α)` with `α` its normal's angle to the vertical. A knife edge
+/// on the ellipse itself is the case `r = 0`. A static study over a full
+/// turn, every 4 ms.
+#[test]
+fn a_roller_on_an_ellipse_is_a_knife_edge_on_its_offset() {
+    let k = 1.0e7;
+    let ellipse = Ellipse {
+        c: DVec2::new(0.003, 0.001),
+        a: 0.04,
+        b: 0.028,
+        tilt: -0.4,
+    };
+    let r = 0.01;
+    let cases: [(&str, f64, ProfileSegment, Follower); 3] = [
+        (
+            "roller on the ellipse",
+            r,
+            ellipse.segment(),
+            |m| ContactGeometry::Sphere { marker: m, radius: 0.01 },
+        ),
+        (
+            "knife edge on its offset",
+            r,
+            ProfileSegment::offset(ellipse.segment(), -r),
+            |m| ContactGeometry::Point { marker: m },
+        ),
+        ("knife edge on the ellipse", 0.0, ellipse.segment(), |m| ContactGeometry::Point { marker: m }),
+    ];
+    for (name, reach, segment, follower) in cases {
+        assert_eq!(segment.kind == gcs::EntityKind::Offset, name.contains("offset"));
+        let expected = |t: f64| {
+            let (y, cos) = ellipse.resting(up_in_cam(t), reach);
+            y - FOLLOWER * G / (k * cos * cos)
+        };
+        let sys = cam_rig(vec![segment], follower, DQuat::IDENTITY, (expected(0.0), 0.0), linear(k, 0.0));
+        let result = run_study(&sys, &static_turn(0.004)).unwrap();
+        let mut worst: f64 = 0.0;
+        for frame in &result.frames {
+            worst = worst.max((frame.bodies[&BodyId(3)].position.y - expected(frame.time)).abs());
+        }
+        println!("{name}: worst {worst:.2e} m");
+        assert!(worst < 1e-11, "{name}: worst {worst:e} m");
+    }
+}
+
+/// gcs sketch curves come over whole: an ellipse, a spline and an offset of
+/// it as `from_sketch` takes them are the segments built here, and a
+/// system whose profile is a spline and its offset round-trips through
+/// serde. Curves that cannot be a cam's outline are bad elements.
+#[test]
+fn curve_profiles_from_a_sketch_and_their_gates() {
+    let mut sketch = gcs::Sketch::new();
+    let e = sketch.add_ellipse((0.0, 0.0), (0.05, 0.0), 0.03);
+    let points = [(0.0, 0.0), (0.02, 0.03), (0.05, 0.03), (0.07, 0.0)];
+    let s = sketch.add_spline(3, &points);
+    let o = sketch.add_offset_curve(s, 0.005);
+    assert_eq!(
+        ProfileSegment::from_sketch(&sketch, e),
+        ProfileSegment::ellipse(DVec2::ZERO, DVec2::new(0.05, 0.0), 0.03)
+    );
+    let spline = ProfileSegment::from_sketch(&sketch, s);
+    let control: Vec<DVec2> = points.iter().map(|&(x, y)| DVec2::new(x, y)).collect();
+    assert_eq!(spline, ProfileSegment::spline(gcs::Spline::clamped(3, 4), &control));
+    let offset = ProfileSegment::from_sketch(&sketch, o);
+    assert_eq!(offset, ProfileSegment::offset(spline.clone(), 0.005));
+    assert_eq!(offset.of.as_deref(), Some(&spline));
+
+    // A spline closed by a line, as a cam: it serializes whole.
+    let closing = ProfileSegment::line(DVec2::new(0.07, 0.0), DVec2::ZERO);
+    let sys = cam_rig(
+        vec![spline.clone(), closing.clone()],
+        |m| ContactGeometry::Point { marker: m },
+        DQuat::IDENTITY,
+        (0.05, 0.0),
+        linear(1e6, 0.0),
+    );
+    sys.validate().unwrap();
+    let text = serde_json::to_string(&sys).unwrap();
+    assert!(text.contains("\"knots\"") && text.contains("\"kind\":\"Spline\""), "{text}");
+    let back: System = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, sys);
+
+    let with = |segments: Vec<ProfileSegment>| {
+        let mut bad = sys.clone();
+        if let Some(ForceElement::Contact { first: ContactGeometry::Profile { segments: s, .. }, .. }) =
+            bad.forces.get_mut(&ForceId(10))
+        {
+            *s = segments;
+        }
+        bad.validate().map_err(|e| e.code)
+    };
+    // Knots that do not fit: refused, not a panic.
+    let mut short = spline.clone();
+    short.spline.as_mut().unwrap().knots.pop();
+    assert_eq!(with(vec![short, closing.clone()]), Err(codes::BAD_FORCE_ELEMENT));
+    // A spline's knots on a line, an offset of an offset, an open spline
+    // alone, a closed curve among others.
+    let mut knotted = closing.clone();
+    knotted.spline = spline.spline.clone();
+    assert_eq!(with(vec![spline.clone(), knotted]), Err(codes::BAD_FORCE_ELEMENT));
+    let twice = ProfileSegment {
+        kind: gcs::EntityKind::Offset,
+        params: vec![0.001, 0.0, 1.0],
+        spline: None,
+        of: Some(Box::new(offset.clone())),
+    };
+    assert_eq!(with(vec![twice]), Err(codes::BAD_FORCE_ELEMENT));
+    assert_eq!(with(vec![spline.clone()]), Err(codes::BAD_FORCE_ELEMENT));
+    let ellipse = ProfileSegment::ellipse(DVec2::ZERO, DVec2::new(0.05, 0.0), 0.03);
+    assert_eq!(with(vec![ellipse.clone(), closing]), Err(codes::BAD_FORCE_ELEMENT));
+    assert_eq!(
+        with(vec![ProfileSegment::ellipse(DVec2::ZERO, DVec2::new(0.05, 0.0), 0.0)]),
+        Err(codes::BAD_FORCE_ELEMENT)
+    );
+    assert_eq!(with(vec![ellipse]), Ok(()));
+}
+
+

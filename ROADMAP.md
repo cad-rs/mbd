@@ -83,7 +83,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Result trajectories / energy / momentum audit | M2 | |
 | Joint friction | M5-1 **done** | Commercial staple but mathematically dirty (Stribeck); load-dependent, so after reactions |
 | Contact/impact | M5-2 **done**, M5-3 cross-check **done** | Penalty contact on primitives (kernel-neutral); mesh / B-rep contact is the consumer's |
-| Cam contact | after M5 **done** | A closed outline of `gcs` sketch curves (lines, arcs, a circle) against knife-edge, roller and flat-faced followers: a force contact, per-feature regions, no curve constraint (Adams' `CVCV` / `PTCV` are constraints, which stay `gcs`'s) |
+| Cam contact | after M5 **done** | A closed outline of `gcs` sketch curves (lines, arcs, ellipse arcs, splines, offsets; a circle, an ellipse or a closed spline alone) against knife-edge, roller and flat-faced followers: a force contact, per-feature regions, no curve constraint (Adams' `CVCV` / `PTCV` are constraints, which stay `gcs`'s); the general curves through gcs's public curve API |
 | Sensors (stop a run when a measure crosses a value) | after M5 **done** | Adams `SENSOR`, SolidWorks Motion / Inventor sensors: a force function's `Argument` against a threshold, located in the dynamic step control and in the kinematic and static sweeps |
 | Joint limits (end stops) | after M5 **done** | Adams `BISTOP`: the `IMPACT` law on a joint coordinate's overshoot, a force element (`JointLimit`); kinematic ranges are `gcs`'s. Tier C against MuJoCo's joint range and Chrono's lock-joint limit |
 | Modal analysis (natural frequencies, damping, mode shapes) | after M5 **done** | Adams/Linear `LINEAR/EIGENSOL`: the motion linearized about a static equilibrium in the joints' null space, constraint forces as geometric stiffness, eigenvalues by Francis QR; in motion too (rotor whirl, Campbell diagram), in the world frame or one turning with a body; the energy distribution (`KINETIC` / `STRAIN` / `DISSIPAT`: per body, per load, strain along the coasting motion), in a modal study too; Tier C against MuJoCo |
@@ -498,7 +498,8 @@ determinism tests (same input → same trajectory).
   (2026-12-15) and done there the same day: `gcs::curves::Curve` and
   `Sketch::curve(id)` in gcs `v0.3.1`, which this crate depends on. Its
   nearest point and extremes on ellipses, splines and offsets are found
-  from 64 samples a piece, then refined: global to that sampling.
+  from 64 samples a piece, then refined: global to that sampling. Cams of
+  all of them are in (`src/cam.rs`).
 - Consumers (any CAD kernel or application): they build `System`s
   from their own assembly models and present the results; their adapters
   and any legacy special-case solvers they retire are their own business.

@@ -275,16 +275,29 @@ face box-box (its face contact spreads over the clipped overlap).
 - **Cams** (`ContactGeometry::Profile`): a closed outline in the marker's
   XY plane, extruded along its Z without end, material inside.
   - The outline is drawn with the sketch curves of gcs
-    (<https://github.com/cad-rs/gcs>): lines and arcs end to end in order,
-    either way round, or one circle. Each `ProfileSegment` is gcs's
-    entity kind with its parameters, so a cam drawn and solved there comes
-    across as it is: `ProfileSegment::from_sketch(&sketch, id)`, with gcs
-    re-exported as `multibody::gcs`.
+    (<https://github.com/cad-rs/gcs>): lines, arcs, ellipse arcs, splines
+    (NURBS) and offset curves end to end in order, either way round, or
+    one closed curve by itself (a circle, an ellipse, a closed spline).
+    Each `ProfileSegment` is gcs's entity kind with its parameters, and a
+    spline's knots and weights (`spline`) or an offset's curve (`of`). A
+    cam drawn and solved there comes across as it is:
+    `ProfileSegment::from_sketch(&sketch, id)`, with gcs re-exported as
+    `multibody::gcs`. `ProfileSegment::curve()` gives the segment as gcs's
+    `curves::Curve`.
+  - Lines, arcs and circles are worked out in closed form. The other
+    curves are evaluated by gcs's own curve code: the nearest point to a
+    roller and the lowest point under a face come from 64 samples a piece
+    of the curve, refined to rounding. A hollow narrower than the samples
+    are apart can be missed. A segment touches at one place at a time, so
+    draw a curve that would touch twice at once (a wavy spline under a
+    face) as two segments. They cost more: a four-piece spline takes some
+    30–50 µs a contact evaluation, against 0.1 µs for a circle.
   - A profile touches a point (a knife edge), a sphere (a roller, centred
     in the cam's plane) or a plane (a flat-faced follower, its normal taken
     in the cam's plane). A profile against a capsule, a box or another
-    profile is `contact_unsupported`. An outline that does not close, or a
-    segment that is not a line, an arc or a lone circle, is
+    profile is `contact_unsupported`. An outline that does not close, a
+    segment that is not one of those curves, a closed curve among others,
+    or a spline whose knots do not fit its control points, is
     `bad_force_element`.
   - It gives one contact point per segment and one per corner. Each
     carries force only in its own region: a segment where the follower's

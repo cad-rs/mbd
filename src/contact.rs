@@ -123,7 +123,8 @@ pub enum ContactGeometry {
     /// outward normal.
     Plane { marker: MarkerId },
     /// A cam profile ([`crate::cam`]): a closed outline of gcs sketch
-    /// curves (lines and arcs, or one circle) in the marker's XY plane,
+    /// curves (lines, arcs, ellipse arcs, splines and offsets, or one closed
+    /// curve: a circle, an ellipse, a closed spline) in the marker's XY plane,
     /// extruded along its Z without end, material inside. It touches a
     /// point or a sphere (knife-edge and roller followers) and a plane (a
     /// flat-faced follower, its normal taken in the profile's plane).
