@@ -125,8 +125,8 @@ its stiffness and damping by Ridders differences over every coordinate, a
 colour group at a time, reduced to the null-space basis afterwards. The
 chain's modes take ≈ 0.3 s at 100 bodies and ≈ 1.9 s at 200 (were 0.9 s
 and 9 s). What remains dense there is the basis (a QR of `J`) and the
-eigenproblem (O(d³) in the degrees of freedom). The reactions and
-`diagnose` then skipped their dense rank-revealing QR wherever the sparse
+eigenproblem (O(d³) in the degrees of freedom). In 0.9.1 the reactions and
+`diagnose` skipped their dense rank-revealing QR wherever the sparse
 factorization finds the rows independent (a 200-body chain's reactions
 0.5 s → 2 ms a frame, its diagnosis 8.9 s → 2 ms); a redundant mechanism
 still goes through it, to name its redundant rows and the indeterminate

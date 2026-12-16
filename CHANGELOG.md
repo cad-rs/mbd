@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (2026-12-16)
+
+Reactions and diagnosis scale with the model too. A 200-body chain's
+reactions take 2 ms a frame (were 0.5 s) and its diagnosis 2 ms (was
+8.9 s). Every result is the same to the bit. No API change.
 
 ### Reactions and diagnosis without the dense QR
 
