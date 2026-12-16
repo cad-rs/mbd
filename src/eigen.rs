@@ -1,8 +1,10 @@
 //! Dense eigenvalue tools for the modal analysis ([`crate::modal`]): the
 //! eigenvalues of a real nonsymmetric matrix (balancing, reduction to upper
 //! Hessenberg form, the Francis double-shift QR: the EISPACK `balanc` /
-//! `elmhes` / `hqr` sequence), a Cholesky factor, and the complex LU solve
-//! the inverse iteration for the mode shapes runs on.
+//! `elmhes` / `hqr` sequence), its eigenvectors by inverse iteration on the
+//! Hessenberg form and back through the reduction (`invit` / `elmbak` /
+//! `balbak`), a Cholesky factor, and the complex LU solve a repeated
+//! eigenvalue's further mode shapes run on.
 
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -90,22 +92,123 @@ impl Neg for C64 {
 
 /// The eigenvalues `(re, im)` of the square matrix `a` (rows), complex
 /// ones in conjugate pairs; `None` when the QR iteration does not settle.
-pub(crate) fn eigenvalues(mut a: Vec<Vec<f64>>) -> Option<Vec<(f64, f64)>> {
-    if a.is_empty() {
-        return Some(Vec::new());
+pub(crate) fn eigenvalues(a: Vec<Vec<f64>>) -> Option<Vec<(f64, f64)>> {
+    Reduced::new(a).eigenvalues()
+}
+
+/// One step `m` of the reduction to Hessenberg form: the row swapped with
+/// row `m`, and the multipliers `(i, y)` of the rows below it.
+type Elimination = (usize, usize, Vec<(usize, f64)>);
+
+/// A real matrix balanced and reduced to upper Hessenberg form, with the
+/// transformations kept (EISPACK's `balbak` / `elmbak` data), for its
+/// eigenvalues and then its eigenvectors one at a time.
+pub(crate) struct Reduced {
+    h: Vec<Vec<f64>>,
+    /// Per row and column, the balancing's scale.
+    scale: Vec<f64>,
+    /// The reduction's steps, in order.
+    steps: Vec<Elimination>,
+}
+
+impl Reduced {
+    pub(crate) fn new(mut a: Vec<Vec<f64>>) -> Self {
+        let scale = balance(&mut a);
+        let steps = hessenberg(&mut a);
+        Self { h: a, scale, steps }
     }
-    balance(&mut a);
-    hessenberg(&mut a);
-    hqr(a)
+
+    /// The eigenvalues (see [`eigenvalues`]).
+    pub(crate) fn eigenvalues(&self) -> Option<Vec<(f64, f64)>> {
+        if self.h.is_empty() {
+            return Some(Vec::new());
+        }
+        hqr(self.h.clone())
+    }
+
+    /// An eigenvector of the original matrix for its eigenvalue `s`
+    /// (largest entry 1): inverse iteration on `H − s·I`, whose LU costs
+    /// O(n²) as `H` is Hessenberg (EISPACK `invit`), then back through the
+    /// reduction (`elmbak`) and the balancing (`balbak`).
+    pub(crate) fn eigenvector(&self, s: C64, sweeps: usize) -> Vec<C64> {
+        let n = self.h.len();
+        let size = self.h.iter().map(|row| row.iter().map(|v| v.abs()).sum::<f64>()).fold(s.abs(), f64::max);
+        let tiny = (f64::EPSILON * size).max(f64::MIN_POSITIVE);
+        // Rows of `H − s·I`; elimination with partial pivoting between each
+        // row and the one below (the only nonzero under the diagonal).
+        let mut u: Vec<Vec<C64>> = self
+            .h
+            .iter()
+            .enumerate()
+            .map(|(i, row)| row.iter().enumerate().map(|(j, &v)| if i == j { C64::real(v) - s } else { C64::real(v) }).collect())
+            .collect();
+        let mut ops: Vec<(bool, C64)> = Vec::with_capacity(n);
+        for k in 0..n.saturating_sub(1) {
+            let swap = u[k + 1][k].abs() > u[k][k].abs();
+            if swap {
+                u.swap(k, k + 1);
+            }
+            if u[k][k].abs() < tiny {
+                u[k][k] = C64::real(tiny);
+            }
+            let l = u[k + 1][k] / u[k][k];
+            let (upper, lower) = u.split_at_mut(k + 1);
+            for (x, v) in lower[0][k..].iter_mut().zip(&upper[k][k..]) {
+                *x = *x - l * *v;
+            }
+            ops.push((swap, l));
+        }
+        if n > 0 && u[n - 1][n - 1].abs() < tiny {
+            u[n - 1][n - 1] = C64::real(tiny);
+        }
+        let solve = |b: &[C64]| -> Vec<C64> {
+            let mut x = b.to_vec();
+            for (k, &(swap, l)) in ops.iter().enumerate() {
+                if swap {
+                    x.swap(k, k + 1);
+                }
+                x[k + 1] = x[k + 1] - l * x[k];
+            }
+            for i in (0..n).rev() {
+                let row = &u[i];
+                let t = row[i + 1..].iter().zip(&x[i + 1..]).fold(x[i], |acc, (a, v)| acc - *a * *v);
+                x[i] = t / row[i];
+            }
+            x
+        };
+        let normalized = |x: Vec<C64>| -> Vec<C64> {
+            let big = x.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            if big > 0.0 && big.is_finite() {
+                x.iter().map(|v| v.scale(1.0 / big)).collect()
+            } else {
+                x
+            }
+        };
+        let mut v = vec![C64::real(1.0); n];
+        for _ in 0..sweeps {
+            v = normalized(solve(&v));
+        }
+        // Back through the eliminations, last first, then the balancing.
+        for (m, pivot, multipliers) in self.steps.iter().rev() {
+            for &(i, y) in multipliers {
+                v[i] = v[i] + v[*m].scale(y);
+            }
+            if pivot != m {
+                v.swap(*pivot, *m);
+            }
+        }
+        normalized(v.iter().zip(&self.scale).map(|(x, d)| x.scale(*d)).collect())
+    }
 }
 
 /// Rescale rows and columns by powers of two (a similarity, so no
 /// rounding) until their off-diagonal norms are comparable: the QR then
 /// sees a matrix whose small eigenvalues are not lost in the large
 /// entries.
-fn balance(a: &mut [Vec<f64>]) {
+fn balance(a: &mut [Vec<f64>]) -> Vec<f64> {
     const RADIX: f64 = 2.0;
     let n = a.len();
+    let mut scale = vec![1.0; n];
     for _ in 0..MAX_BALANCE {
         let mut settled = true;
         for i in 0..n {
@@ -131,6 +234,7 @@ fn balance(a: &mut [Vec<f64>]) {
             }
             if (c + r) / f < 0.95 * s {
                 settled = false;
+                scale[i] *= f;
                 for v in a[i].iter_mut() {
                     *v /= f;
                 }
@@ -143,13 +247,16 @@ fn balance(a: &mut [Vec<f64>]) {
             break;
         }
     }
+    scale
 }
 
 /// Reduce to upper Hessenberg form by stabilized elementary similarity
 /// transformations (Gaussian elimination with pivoting); the entries
-/// below the subdiagonal are left at zero.
-fn hessenberg(a: &mut [Vec<f64>]) {
+/// below the subdiagonal are left at zero. Returns each step's row swap
+/// and multipliers ([`Reduced`]).
+fn hessenberg(a: &mut [Vec<f64>]) -> Vec<Elimination> {
     let n = a.len();
+    let mut steps = Vec::with_capacity(n);
     for m in 1..n.saturating_sub(1) {
         let mut x: f64 = 0.0;
         let mut pivot = m;
@@ -165,7 +272,9 @@ fn hessenberg(a: &mut [Vec<f64>]) {
                 row.swap(pivot, m);
             }
         }
+        let mut multipliers = Vec::new();
         if x == 0.0 {
+            steps.push((m, pivot, multipliers));
             continue;
         }
         for i in m + 1..n {
@@ -173,6 +282,7 @@ fn hessenberg(a: &mut [Vec<f64>]) {
             if y == 0.0 {
                 continue;
             }
+            multipliers.push((i, y));
             a[i][m - 1] = 0.0;
             let (upper, lower) = a.split_at_mut(i);
             for (x, v) in lower[0][m..].iter_mut().zip(&upper[m][m..]) {
@@ -183,7 +293,9 @@ fn hessenberg(a: &mut [Vec<f64>]) {
                 row[m] += y * v;
             }
         }
+        steps.push((m, pivot, multipliers));
     }
+    steps
 }
 
 /// `|a|` with the sign of `b` (`b = 0` counts as positive).
@@ -505,6 +617,35 @@ mod tests {
                 (g.0 - w.0).abs() <= tol && (g.1 - w.1).abs() <= tol,
                 "{got:?} vs {want:?}"
             );
+        }
+    }
+
+    /// Every eigenvector of the reduced matrix solves `A·x = s·x` of the
+    /// original one: through the Hessenberg eliminations and the
+    /// balancing, for real roots, complex pairs, and a matrix whose rows
+    /// differ in scale by 1e6 (so the balancing rescales).
+    #[test]
+    fn eigenvectors_come_back_through_the_reduction() {
+        let mut badly = companion(&[0.0, 2.0, -10.0, 1.0, -10.0]);
+        for (i, row) in badly.iter_mut().enumerate() {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v *= 10f64.powi(3 * (i as i32 - j as i32).signum());
+            }
+        }
+        for a in [companion(&[-6.0, 11.0, -6.0]), companion(&[0.0, 2.0, -10.0, 1.0, -10.0]), badly] {
+            let reduced = Reduced::new(a.clone());
+            let size = a.iter().map(|r| r.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0_f64, f64::max);
+            for (re, im) in reduced.eigenvalues().unwrap() {
+                let s = C64::new(re, im);
+                let x = reduced.eigenvector(s, 3);
+                let largest = x.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                assert!((largest - 1.0).abs() < 1e-12, "scaled to its largest entry");
+                for (row, xi) in a.iter().zip(&x) {
+                    let ax = row.iter().zip(&x).fold(C64::ZERO, |acc, (r, v)| acc + v.scale(*r));
+                    let residual = (ax - s * *xi).abs();
+                    assert!(residual <= 1e-10 * size.max(s.abs()), "s = {s:?}: residual {residual:e}");
+                }
+            }
         }
     }
 

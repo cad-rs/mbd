@@ -79,11 +79,13 @@
 //! There is no equilibrium gate in motion. Friction is left out in motion
 //! as at rest.
 //!
-//! A mode's shape is the bodies' displacement amplitude in that mode, from
-//! inverse iteration on `s²M + sC + K`. It is scaled to unit modal mass
-//! (`φᴴ·M·φ = 1`) and phased so that its largest component is real and
-//! positive. The shapes of a repeated frequency (a symmetric pendulum's two
-//! swings) are made mass-orthogonal.
+//! A mode's shape is the bodies' displacement amplitude in that mode. It
+//! comes from inverse iteration on the first-order matrix's Hessenberg
+//! form, which costs O(d²) a mode; a repeated eigenvalue's further shapes
+//! come from inverse iteration on `s²M + sC + K`, kept mass-orthogonal to
+//! the first (a symmetric pendulum's two swings). Each is scaled to unit
+//! modal mass (`φᴴ·M·φ = 1`) and phased so that its largest component is
+//! real and positive.
 
 use std::collections::BTreeMap;
 
@@ -95,7 +97,7 @@ use crate::contact::contact_report;
 use crate::dynamics::{
     accelerations, applied_forces, flatten, inertias, mass_triplets, slot_twists, solve_saddle, static_multipliers, DynamicFrame,
 };
-use crate::eigen::{cholesky, congruence, eigenvalues, ComplexLu, C64};
+use crate::eigen::{cholesky, congruence, ComplexLu, Reduced, C64};
 use crate::error::{codes, MbdError};
 use crate::force::ForceElement;
 use crate::friction::Loads;
@@ -710,7 +712,8 @@ impl Linearization {
                 a[d + i][d + j] = -c[i][j];
             }
         }
-        let values = eigenvalues(a).ok_or_else(|| {
+        let reduced = Reduced::new(a);
+        let values = reduced.eigenvalues().ok_or_else(|| {
             MbdError::new(
                 codes::MODAL_NOT_CONVERGED,
                 format!("modal analysis at t = {}: the eigenvalue iteration did not settle", self.time),
@@ -742,7 +745,15 @@ impl Linearization {
                 .map(|(_, v, _)| v)
                 .collect();
             let repeats = found.iter().filter(|(s2, _, own)| !*own && same(*s2)).count();
-            let shape = match self.shape(sk, &mates) {
+            // A first shape of its eigenvalue from the reduced first-order
+            // matrix (O(d²)); a repeated one's next shapes from the pencil,
+            // kept mass-orthogonal to those found.
+            let shape = if mates.is_empty() {
+                Some(self.first_order_shape(&reduced, &l, sk))
+            } else {
+                self.shape(sk, &mates)
+            };
+            let shape = match shape {
                 Some(v) => (v, true),
                 None => (mates[repeats % mates.len()].clone(), false),
             };
@@ -754,6 +765,22 @@ impl Linearization {
     /// The shape of eigenvalue `s` by inverse iteration on `s²M + sC + K`,
     /// mass-orthogonal to `mates` (the shapes already found for the same
     /// eigenvalue); `None` when no eigenvector is left beside them.
+    /// The shape of eigenvalue `s` from the eigenvector `[ξ; s·ξ]` of the
+    /// first-order matrix in the Cholesky coordinates `ξ = Lᵀ·z`
+    /// ([`Reduced::eigenvector`]), scaled to unit mass norm.
+    fn first_order_shape(&self, reduced: &Reduced, l: &[Vec<f64>], s: C64) -> Vec<C64> {
+        let d = self.mass.len();
+        let x = reduced.eigenvector(s, SHAPE_SWEEPS);
+        // z = L⁻ᵀ·ξ: back substitution on the upper triangular Lᵀ.
+        let mut z = x[..d].to_vec();
+        for i in (0..d).rev() {
+            let t = (i + 1..d).fold(z[i], |acc, j| acc - z[j].scale(l[j][i]));
+            z[i] = t.scale(1.0 / l[i][i]);
+        }
+        let norm = self.mass_norm(&z);
+        z.iter().map(|v| v.scale(1.0 / norm)).collect()
+    }
+
     fn shape(&self, s: C64, mates: &[&Vec<C64>]) -> Option<Vec<C64>> {
         let d = self.mass.len();
         let s2 = s * s;

@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Mode shapes from the Hessenberg form
+
+- Every mode's shape came from inverse iteration on its own pencil
+  `s²M + sC + K`. Each one meant a fresh complex LU of a d × d matrix, so
+  all the modes cost O(d⁴).
+- Now the first-order matrix's reduction to Hessenberg form keeps its
+  transformations. Each shape is an inverse iteration on that form, which
+  costs O(d²), brought back through the reduction and the balancing
+  (EISPACK's `invit` / `elmbak` / `balbak`).
+- A repeated eigenvalue's further shapes still come from the pencil, kept
+  mass-orthogonal to the first, so the handling of repeated and defective
+  eigenvalues is unchanged.
+- All the modes of a chain take 39 ms at 100 degrees of freedom (was 62),
+  0.33 s at 200 (was 0.74) and 4.4 s at 400 (was 17). The eigenvalues are
+  the same to the bit, and every result printed by the tests is
+  unchanged.
+
 ## 0.11.0 (2026-12-16)
 
 A fifth-order integrator, and the last linear analyses made to scale.
