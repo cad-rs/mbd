@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Stiff models: evaluated
+
+- New `examples/stiffness.rs` measures what stiffness costs the HHT-α
+  integrator. A bushing of up to 1e10 N/m in place of a joint takes the
+  joint's steps. So does a spring of up to 1e10 N/m damped to 1–10 % of
+  critical, rung by a 1 cm stretch. Only an undamped stiff element rung
+  hard costs steps (742 446 at 1e10 N/m), and its oscillation is real.
+- So there is no BDF (GSTIFF) integrator: it would be faster there only
+  by damping that energy away. The roadmap records the evaluation, and
+  the integration guide advises damping stiff elements as real ones are.
+
 ## 0.9.1 (2026-12-16)
 
 Reactions and diagnosis scale with the model too. A 200-body chain's

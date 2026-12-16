@@ -112,6 +112,11 @@ let result = run_study(&sys, &Study {
   from `Body::velocity` / `angular_velocity`, projected onto the joints.
   With `modes: Some(frame)`, every output frame also carries the modes
   of the motion linearized there (§5d).
+  - A stiff element costs no steps as long as it is damped as a real one
+    is. A bushing of 1e10 N/m in place of a joint takes the joint's steps,
+    and so does a spring of 1e10 N/m damped to 1–10 % of critical, however
+    hard it is rung. Undamped and rung hard, its fast oscillation is real,
+    and the error control follows it (`examples/stiffness.rs`).
 - **Static**: equilibrium at every output time with drivers held — a
   quasi-static sweep. Each solve is Newton's. Where Newton stalls, it
   settles onto what will hold the load, in the manner of Adams' static

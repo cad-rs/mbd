@@ -275,6 +275,32 @@ Cards (one commit each):
 - Estimate: the largest card on the route (the gap doc's T4 estimate of 4+
   weeks is reasonable).
 
+### Stiff integrator (GSTIFF / BDF) — evaluated, not adopted (2026-12-16)
+Adams' default integrator is GSTIFF, a variable-order BDF, chosen for
+stiff models. `examples/stiffness.rs` asks whether stiffness costs this
+crate's HHT-α steps. Each case runs two seconds at the default tolerance:
+- **Stiff elements, as models excite them: no cost.** A pendulum on a
+  bushing in place of its revolute takes 997, 872 and 871 steps at 1e6,
+  1e8 and 1e10 N/m, against 862 on the revolute. Its weight rings the
+  bushing at a micrometre or less. α's damping takes the fast motion out,
+  and the error control does not follow it.
+- **A fast mode rung hard and left undamped: real cost.** Take two masses,
+  the second hung on the first by a stiff spring stretched 1 cm. They take
+  29 392, 278 076 and 742 446 steps at 1e6, 1e8 and 1e10 N/m.
+  - That ringing is real: 1e10 N/m stretched 1 cm stores 5e5 J. BDF would
+    be fast here only because its numerical damping removes that energy
+    in a few steps: a wrong answer, quickly.
+  - With 1 % of critical damping the same pairs take about 3 400 steps,
+    and with 10 % about 840, at any of the three stiffnesses.
+- **What a higher order would buy is accuracy per step.** The pendulum
+  ends 4.7e-3, 3.0e-4, 1.8e-5 and 8.9e-7 rad off after 204, 862, 3 648
+  and 16 542 steps at tolerances 1e-4 to 1e-10. That is the second order
+  at work, and it is a separate question from stiffness.
+
+So no BDF integrator: stiffness is not where HHT falls short. Damp stiff
+elements as real ones are damped (Adams users do the same for GSTIFF's
+sake). A higher-order integrator for tight tolerances stays open.
+
 ### M3 Force library — **done**
 Gravity / linear spring-damper / torsional spring / applied force-torque
 (time- and state-functions). Gates: Tier A spring-mass (ω=√(k/m)), forced
@@ -465,7 +491,7 @@ src/
 ├── linalg.rs       // dense rank-revealing QR (redundant/conflicting rows, min-norm solves)
 ├── kinematics.rs   // three levels: position (delegates to gcs) / velocity / acceleration + sweep
 ├── dynamics.rs     // mass matrix, right-hand side, λ recovery
-├── integrate.rs    // BDF(1-3) + step control + stabilization
+├── integrate.rs    // index-3 HHT-α (generalized-α), error control, contact events
 ├── results.rs      // trajectories / reactions / energy audit (serializable)
 └── error.rs        // {code, detail, hint}
 ```
