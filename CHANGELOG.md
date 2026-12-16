@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Dormand–Prince 5(4): a fifth-order integrator for smooth motion
+
+- `simulate_runge_kutta(sys, times, &RungeKuttaSettings)` integrates by
+  Dormand–Prince 5(4), the counterpart of Adams' non-stiff `RKF45` /
+  `ABAM` beside HHT-α. A dynamic study picks it with
+  `Integrator::method = "dormand_prince"`. The default stays `"hht"`, and
+  a document without `method` reads as before.
+  - It integrates the index-1 form: the forward dynamics' accelerations
+    at each stage. Every accepted step is projected back onto the
+    constraints: positions by the minimum-norm Newton, velocities in the
+    kinetic-energy norm.
+  - Rotations step on their Lie group (RKMK: the stage rates through
+    `dexp⁻¹`), so spatial motion keeps the fifth order.
+  - The error is the embedded fourth-order estimate, against the same
+    tolerance (m / rad) as HHT-α. Output times, contact events, sensors
+    and output frames work as they do for HHT-α.
+- Accuracy per step:
+  - The pendulum stays within 3–6 tolerances of its exact motion over two
+    swings: 5.9e-10 rad in 270 steps at 1e-10. HHT-α is 9.0e-7 rad in
+    12 706 steps.
+  - The tumbling body keeps its energy to 1.8e-8 over 20 s at 1e-8.
+  - The four-bar's loop stays closed to 4e-15 m.
+  - Against MuJoCo every Tier C case lands 100–3 000 times closer than
+    HHT-α at the same tolerance (`tier_c_runge_kutta_matches_mujoco`).
+- An explicit step is bounded by the fastest motion in the model, so
+  stiff elements and penalty contact stay HHT-α's. A bouncing ball still
+  runs, its impacts costing steps.
+- **Breaking (Rust only)**: `IntegrationStats` has a new field
+  `evaluations` (stage evaluations, 0 for HHT-α, skipped in documents
+  when 0). `Integrator` has a new field `method`.
+
 ## 0.10.0 (2026-12-16)
 
 The modal basis comes from the sparse factorization: modal analysis of a

@@ -78,7 +78,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Drivers (displacement/velocity/acceleration curves, constant/piecewise-linear/function) | M1 | `MotorProfile` semantics folded in |
 | Kinematic output: position/velocity/acceleration | M1 | = OndselSolver's `runKINEMATIC` tier |
 | Gravity / spring / damper / applied force-torque | M3 | |
-| **Dynamic simulation + time integration** (index-3 HHT-α, variable step, error control) | M2 | Adams HHT tier |
+| **Dynamic simulation + time integration** (index-3 HHT-α, variable step, error control; Dormand–Prince 5(4) for smooth non-stiff motion) | M2, after 0.10.0 | Adams HHT tier; Dormand–Prince for Adams' non-stiff `RKF45` / `ABAM` |
 | **Joint reactions** (bearing loads — the commercial headline feature) | M2 | λ recovery |
 | Result trajectories / energy / momentum audit | M2 | |
 | Joint friction | M5-1 **done** | Commercial staple but mathematically dirty (Stribeck); load-dependent, so after reactions |
@@ -301,7 +301,13 @@ crate's HHT-α steps. Each case runs two seconds at the default tolerance:
 
 So no BDF integrator: stiffness is not where HHT falls short. Damp stiff
 elements as real ones are damped (Adams users do the same for GSTIFF's
-sake). A higher-order integrator for tight tolerances stays open.
+sake). A higher-order integrator for tight tolerances followed (after
+0.10.0): Dormand–Prince 5(4) on the index-1 form, every step projected onto
+the constraints, rotations by RKMK (`dexp⁻¹`). The pendulum's motion over
+two swings stays within 3–6 tolerances of exact: 5.9e-10 rad in 270 steps
+at 1e-10. HHT-α is 9.0e-7 rad in 12 706. Against MuJoCo every Tier C case
+lands 100–3 000 times closer than HHT-α's run does. It is an explicit
+method, so stiff elements and penalty contact stay HHT-α's.
 
 ### M3 Force library — **done**
 Gravity / linear spring-damper / torsional spring / applied force-torque

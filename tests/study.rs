@@ -428,3 +428,43 @@ fn static_and_kinematic_studies_report_the_loads() {
         assert!(r.friction[0].torque > 0.0, "the driven pin rubs");
     }
 }
+
+/// A dynamic study with `"method": "dormand_prince"` runs Dormand–Prince
+/// (`simulate_runge_kutta`) with the document's step settings: its frames
+/// and work counters are that run's, and the method round-trips. Without
+/// a method a document is HHT's, as before.
+#[test]
+fn a_dynamic_study_runs_dormand_prince() {
+    let sys = swing();
+    let study: Study = serde_json::from_str(
+        r#"{"name":"swing","analysis":{"kind":"dynamic","integrator":{"method":"dormand_prince","error_tol":1e-9}},"output":{"grid":"uniform","start":0.0,"end":0.5,"step":0.05}}"#,
+    )
+    .unwrap();
+    let Analysis::Dynamic { integrator, .. } = &study.analysis else {
+        panic!("a dynamic study");
+    };
+    assert_eq!(integrator.method, IntegrationMethod::DormandPrince);
+    let json = serde_json::to_string(&study).unwrap();
+    assert!(json.contains(r#""method":"dormand_prince""#), "{json}");
+    assert_eq!(serde_json::from_str::<Study>(&json).unwrap(), study);
+    let result = run_study(&sys, &study).unwrap();
+    let times: Vec<f64> = (0..=10).map(|k| k as f64 * 0.05).collect();
+    let settings = RungeKuttaSettings {
+        error_tol: Some(1e-9),
+        ..RungeKuttaSettings::default()
+    };
+    let sim = simulate_runge_kutta(&sys, &times, &settings).unwrap();
+    assert_eq!(result.stats, Some(sim.stats));
+    assert!(sim.stats.evaluations > 0 && sim.stats.newton_iterations == 0);
+    for (r, f) in result.frames.iter().zip(&sim.frames) {
+        assert_eq!(r.bodies[&BodyId(2)].position, f.state.body_pose(BodyId(2)).unwrap().0);
+    }
+    let hht: Study = serde_json::from_str(
+        r#"{"name":"s","analysis":{"kind":"dynamic","integrator":{"error_tol":1e-9}},"output":{"grid":"times","times":[0.0,0.5]}}"#,
+    )
+    .unwrap();
+    let Analysis::Dynamic { integrator, .. } = &hht.analysis else {
+        panic!("a dynamic study");
+    };
+    assert_eq!(integrator.method, IntegrationMethod::Hht);
+}

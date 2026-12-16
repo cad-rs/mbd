@@ -191,6 +191,15 @@ pub struct IntegrationStats {
     pub newton_iterations: usize,
     /// Iteration-matrix evaluations.
     pub jacobians: usize,
+    /// Forward-dynamics evaluations: a Runge–Kutta run's stages
+    /// ([`crate::runge_kutta`]); 0 for HHT, whose work is its Newton
+    /// iterations.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub evaluations: usize,
+}
+
+fn is_zero(v: &usize) -> bool {
+    *v == 0
 }
 
 /// A simulated trajectory: one consistent frame per output time — up to
@@ -784,20 +793,19 @@ fn control(settings: &HhtSettings, from: &Point, to: &Point, h: f64) -> Control 
 /// is not smooth there (it starts, or stops, at zero penetration), and the
 /// error estimate only compares a step's two ends — it cannot see a contact
 /// a step jumps into and out of, nor where in a step a contact began.
-struct Events {
+pub(crate) struct Events {
     /// How far past first touch or last release a step may carry a
     /// contact point (m) or a stop (rad / m): the error tolerance.
     band: f64,
 }
 
 impl Events {
-    fn new(sys: &System, settings: &HhtSettings) -> Option<Self> {
+    /// Event control for a run at `error_tol` (none at a fixed step, or
+    /// without contact or joint limits).
+    pub(crate) fn new(sys: &System, error_tol: Option<f64>) -> Option<Self> {
         let contact = sys.forces.values().any(|f| f.contact_pair().is_some());
         let stops = crate::limit::any(sys);
-        settings
-            .error_tol
-            .filter(|_| contact || stops)
-            .map(|band| Self { band })
+        error_tol.filter(|_| contact || stops).map(|band| Self { band })
     }
 
     /// The watched contact points' and stops' `(penetration, closing
@@ -808,11 +816,21 @@ impl Events {
         problem: &Problem,
         point: &Point,
     ) -> Result<Vec<(f64, f64)>, MbdError> {
+        Self::at(events, problem, &point.state.params, &point.v)
+    }
+
+    /// [`Events::watch`] at a pose `params` and velocity `v`.
+    pub(crate) fn at(
+        events: Option<&Self>,
+        problem: &Problem,
+        params: &[f64],
+        v: &[f64],
+    ) -> Result<Vec<(f64, f64)>, MbdError> {
         match events {
             Some(_) => {
-                let vel = problem.twists(&point.v);
-                let mut out = crate::contact::watched(problem, &point.state.params, &vel)?;
-                out.extend(crate::limit::watched(problem, &point.state.params, &vel));
+                let vel = problem.twists(v);
+                let mut out = crate::contact::watched(problem, params, &vel)?;
+                out.extend(crate::limit::watched(problem, params, &vel));
                 Ok(out)
             }
             None => Ok(Vec::new()),
@@ -825,7 +843,7 @@ impl Events {
     /// boundary and its force builds up over steps the error estimate
     /// sees, however fast the approach (no step passes through a thin
     /// part).
-    fn cap(&self, gaps: &[(f64, f64)]) -> f64 {
+    pub(crate) fn cap(&self, gaps: &[(f64, f64)]) -> f64 {
         gaps.iter()
             .filter(|(_, closing)| *closing > 0.0)
             .map(|&(depth, closing)| ((EVENT_GROWTH * depth).max(0.5 * self.band) - depth) / closing)
@@ -836,7 +854,7 @@ impl Events {
     /// or out of a contact from deeper than the band: the step that would
     /// end half the band past the crossing (secant on the penetration);
     /// `None` when the step is fine.
-    fn locate(&self, before: &[(f64, f64)], after: &[(f64, f64)], h: f64) -> Option<f64> {
+    pub(crate) fn locate(&self, before: &[(f64, f64)], after: &[(f64, f64)], h: f64) -> Option<f64> {
         let band = self.band;
         before
             .iter()
@@ -847,7 +865,19 @@ impl Events {
     }
 }
 
-fn too_small(time: f64, h: f64, why: &str) -> MbdError {
+/// An output grid a run can take: non-empty, finite, non-decreasing.
+pub(crate) fn check_grid(times: &[f64]) -> Result<(), MbdError> {
+    if times.is_empty() || times.iter().any(|t| !t.is_finite()) || times.windows(2).any(|w| w[1] < w[0]) {
+        return Err(MbdError::new(
+            codes::BAD_TIME_GRID,
+            "the output grid must be non-empty, finite and non-decreasing",
+            "pass output times in ascending order, starting at the initial time",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn too_small(time: f64, h: f64, why: &str) -> MbdError {
     MbdError::new(
         codes::INTEGRATION_FAILED,
         format!("{why} at t = {time}: the step fell to {h:.3e} s, below the minimum"),
@@ -868,21 +898,12 @@ pub fn simulate(
     settings: &HhtSettings,
 ) -> Result<Simulation, MbdError> {
     check_settings(settings)?;
-    if times.is_empty()
-        || times.iter().any(|t| !t.is_finite())
-        || times.windows(2).any(|w| w[1] < w[0])
-    {
-        return Err(MbdError::new(
-            codes::BAD_TIME_GRID,
-            "the output grid must be non-empty, finite and non-decreasing",
-            "pass output times in ascending order, starting at the initial time",
-        ));
-    }
+    check_grid(times)?;
     let first = dynamic_ic(sys, times[0])?;
     let problem = Problem::new(sys, times[0], &first.state.angles);
     let coloring = Coloring::new(&problem);
     let mut point = Point::initial(&problem, &first);
-    let events = Events::new(sys, settings);
+    let events = Events::new(sys, settings.error_tol);
     let mut gaps = Events::watch(events.as_ref(), &problem, &point)?;
     // The sensors' offsets at a point (empty without sensors).
     let sense = |p: &Point| -> Vec<f64> {

@@ -67,7 +67,8 @@ let times: Vec<f64> = (0..=100).map(|k| k as f64 * 0.01).collect();
 let frames = kinematic_sweep(&sys, &times)?;
 let link = frames[50].velocity[&BodyId(2)].angular; // world-frame ω
 
-// Dynamics (without the driver): index-3 HHT-α with error control;
+// Dynamics (without the driver): index-3 HHT-α with error control
+// (`simulate_runge_kutta` for Dormand–Prince 5(4) on smooth, non-stiff motion);
 // every frame is consistent and carries the joint reactions.
 let sim = simulate(&sys, &times, &HhtSettings::default())?;
 let loads = sim.frames[50].reactions(&sys)?; // force / torque per joint

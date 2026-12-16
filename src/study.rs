@@ -45,6 +45,7 @@ use crate::friction::FrictionLoad;
 use crate::limit::LimitLoad;
 use crate::error::{codes, MbdError};
 use crate::integrate::{simulate, HhtSettings, IntegrationStats};
+use crate::runge_kutta::{simulate_runge_kutta, RungeKuttaSettings};
 use crate::joint::JointId;
 use crate::kinematics::{predict, solve_frame, EquationOwner, EquationRef, KinematicFrame, Twist};
 use crate::measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
@@ -218,11 +219,17 @@ impl PlantFrame {
     }
 }
 
-/// Integrator settings as data (the serializable face of [`HhtSettings`];
-/// every field optional in a document, defaulting as [`HhtSettings`] does).
+/// Integrator settings as data (the serializable face of [`HhtSettings`]
+/// and [`RungeKuttaSettings`]; every field optional in a document,
+/// defaulting as [`HhtSettings`] does).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Integrator {
+    /// Which integrator: HHT-α (the default) or Dormand–Prince 5(4)
+    /// ([`crate::runge_kutta`]), which reads `step`, `error_tol`,
+    /// `min_step` and `max_step` only.
+    #[serde(skip_serializing_if = "IntegrationMethod::is_hht")]
+    pub method: IntegrationMethod,
     pub alpha: f64,
     /// Initial step (variable step) or the step (fixed), s.
     pub step: f64,
@@ -239,6 +246,7 @@ impl Default for Integrator {
     fn default() -> Self {
         let d = HhtSettings::default();
         Self {
+            method: IntegrationMethod::Hht,
             alpha: d.alpha,
             step: d.step,
             error_tol: d.error_tol,
@@ -246,6 +254,35 @@ impl Default for Integrator {
             max_step: None,
             max_newton: d.max_newton,
             newton_tol: d.newton_tol,
+        }
+    }
+}
+
+/// The integrators a dynamic study can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationMethod {
+    /// Index-3 HHT-α ([`crate::simulate`]): stiff elements, contact.
+    #[default]
+    Hht,
+    /// Dormand–Prince 5(4) ([`crate::simulate_runge_kutta`]): smooth,
+    /// non-stiff motion at tight tolerances.
+    DormandPrince,
+}
+
+impl IntegrationMethod {
+    fn is_hht(&self) -> bool {
+        *self == Self::Hht
+    }
+}
+
+impl From<&Integrator> for RungeKuttaSettings {
+    fn from(i: &Integrator) -> Self {
+        RungeKuttaSettings {
+            step: i.step,
+            error_tol: i.error_tol,
+            min_step: i.min_step,
+            max_step: i.max_step.unwrap_or(f64::INFINITY),
         }
     }
 }
@@ -638,7 +675,12 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
                 ),
                 _ => unreachable!("the arm's patterns"),
             };
-            let sim = simulate(sys, &times, &HhtSettings::from(&integrator))?;
+            let sim = match integrator.method {
+                IntegrationMethod::Hht => simulate(sys, &times, &HhtSettings::from(&integrator))?,
+                IntegrationMethod::DormandPrince => {
+                    simulate_runge_kutta(sys, &times, &RungeKuttaSettings::from(&integrator))?
+                }
+            };
             stats = Some(sim.stats);
             stopped = sim.stopped;
             for frame in sim.frames {

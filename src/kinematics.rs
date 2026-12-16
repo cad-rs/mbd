@@ -971,7 +971,7 @@ pub(crate) fn independent_rows(j: &SparseRows) -> bool {
 /// redundant rows disagree off the solution) and retracts it, with
 /// backtracking on `|Φ|∞`. `false` when it cannot (the caller falls back to
 /// the dense `gcs` Newton).
-fn sparse_position(problem: &Problem, params: &mut Vec<f64>) -> bool {
+pub(crate) fn sparse_position(problem: &Problem, params: &mut Vec<f64>) -> bool {
     let n = problem.n_cols;
     let m = problem.rows.len();
     let mut phi = vec![0.0; m];

@@ -895,6 +895,53 @@ fn drift(sys: &System, sim: &Simulation) -> (f64, f64, f64) {
     (dh, dp, de)
 }
 
+/// A free asymmetric body spun near its intermediate axis (the unstable,
+/// tumbling case), no gravity.
+fn tumbler() -> System {
+    let mut sys = System::new("tumbler");
+    let mut b = part(
+        2,
+        2.0,
+        DVec3::new(0.05, 0.0, 0.0),
+        DVec3::new(0.01, 0.02, 0.03),
+        DVec3::ZERO,
+        DQuat::IDENTITY,
+    );
+    b.velocity = DVec3::new(0.1, 0.0, 0.0);
+    b.angular_velocity = DVec3::new(0.05, 6.0, 0.02);
+    sys.add_body(b).unwrap();
+    sys
+}
+
+/// Two bodies on a spherical joint, spinning, no gravity.
+fn spherical_chain() -> System {
+    let mut sys = System::new("chain");
+    let mut b1 = part(
+        2,
+        1.0,
+        DVec3::new(0.1, 0.0, 0.0),
+        DVec3::new(0.002, 0.004, 0.005),
+        DVec3::ZERO,
+        DQuat::IDENTITY,
+    );
+    b1.angular_velocity = DVec3::new(0.3, 0.2, 3.0);
+    let mut b2 = part(
+        3,
+        0.7,
+        DVec3::new(0.1, 0.0, 0.0),
+        DVec3::new(0.001, 0.003, 0.003),
+        DVec3::new(0.2, 0.0, 0.0),
+        DQuat::IDENTITY,
+    );
+    b2.angular_velocity = DVec3::new(-1.0, 2.0, -0.5);
+    sys.add_body(b1).unwrap();
+    sys.add_body(b2).unwrap();
+    marker(&mut sys, 1, 2, DVec3::new(0.2, 0.0, 0.0), DQuat::IDENTITY);
+    marker(&mut sys, 2, 3, DVec3::ZERO, DQuat::IDENTITY);
+    joint(&mut sys, 1, JointKind::Spherical, 1, 2);
+    sys
+}
+
 /// The industry audit of integrator quality: an unloaded system's angular
 /// momentum. A free asymmetric body spun near its intermediate axis (the
 /// unstable, tumbling case) and a two-body chain on a spherical joint keep
@@ -907,48 +954,8 @@ fn drift(sys: &System, sim: &Simulation) -> (f64, f64, f64) {
 /// ~9 s at α = 0 — which is why HHT-I3 defaults to α = −0.3.
 #[test]
 fn unloaded_momentum_drift_audit() {
-    let tumbler = {
-        let mut sys = System::new("tumbler");
-        let mut b = part(
-            2,
-            2.0,
-            DVec3::new(0.05, 0.0, 0.0),
-            DVec3::new(0.01, 0.02, 0.03),
-            DVec3::ZERO,
-            DQuat::IDENTITY,
-        );
-        b.velocity = DVec3::new(0.1, 0.0, 0.0);
-        b.angular_velocity = DVec3::new(0.05, 6.0, 0.02);
-        sys.add_body(b).unwrap();
-        sys
-    };
-    let chain = {
-        let mut sys = System::new("chain");
-        let mut b1 = part(
-            2,
-            1.0,
-            DVec3::new(0.1, 0.0, 0.0),
-            DVec3::new(0.002, 0.004, 0.005),
-            DVec3::ZERO,
-            DQuat::IDENTITY,
-        );
-        b1.angular_velocity = DVec3::new(0.3, 0.2, 3.0);
-        let mut b2 = part(
-            3,
-            0.7,
-            DVec3::new(0.1, 0.0, 0.0),
-            DVec3::new(0.001, 0.003, 0.003),
-            DVec3::new(0.2, 0.0, 0.0),
-            DQuat::IDENTITY,
-        );
-        b2.angular_velocity = DVec3::new(-1.0, 2.0, -0.5);
-        sys.add_body(b1).unwrap();
-        sys.add_body(b2).unwrap();
-        marker(&mut sys, 1, 2, DVec3::new(0.2, 0.0, 0.0), DQuat::IDENTITY);
-        marker(&mut sys, 2, 3, DVec3::ZERO, DQuat::IDENTITY);
-        joint(&mut sys, 1, JointKind::Spherical, 1, 2);
-        sys
-    };
+    let tumbler = tumbler();
+    let chain = spherical_chain();
     // (system, end time, settings, label, H / P / E bounds)
     let runs = [
         (
@@ -1008,4 +1015,147 @@ fn unloaded_momentum_drift_audit() {
     }
     let order = (tumbler_alpha0[0] / tumbler_alpha0[1]).log2();
     assert!((order - 2.0).abs() < 0.2, "momentum drift order {order}");
+}
+
+// ---------------------------------------------------------------------
+// Dormand–Prince 5(4) (`simulate_runge_kutta`).
+
+fn runge_kutta(tol: f64) -> RungeKuttaSettings {
+    RungeKuttaSettings {
+        error_tol: Some(tol),
+        ..RungeKuttaSettings::default()
+    }
+}
+
+/// The large-amplitude pendulum (θ₀ = 0.5 rad) against its exact motion at
+/// the quarter periods of two swings (`4·√(I_o/mgl)·K(sin θ₀/2)` apart: 0
+/// through the bottom, ∓θ₀ at the turns), where a phase error shows. At a
+/// tolerance `tol` Dormand–Prince stays within a few `tol` of it, the fifth
+/// order showing in how few steps the tighter tolerances take. HHT-α at
+/// the same tolerances ends hundreds of times further off (printed).
+#[test]
+fn runge_kutta_keeps_the_pendulum_on_its_exact_motion() {
+    let theta0 = 0.5;
+    let sys = pendulum(theta0);
+    let quarter = (i_hinge() / (M * G * L)).sqrt() * elliptic_k((theta0 / 2.0).sin());
+    let times: Vec<f64> = (0..=8).map(|k| k as f64 * quarter).collect();
+    let exact = |k: usize| [theta0, 0.0, -theta0, 0.0][k % 4];
+    let worst = |sim: &Simulation| {
+        sim.frames
+            .iter()
+            .enumerate()
+            .map(|(k, f)| (f.state.joint_angle(JointId(1)).unwrap() - exact(k)).abs())
+            .fold(0.0_f64, f64::max)
+    };
+    for tol in [1e-6, 1e-8, 1e-10] {
+        let sim = simulate_runge_kutta(&sys, &times, &runge_kutta(tol)).unwrap();
+        let hht = simulate(&sys, &times, &HhtSettings { error_tol: Some(tol), ..HhtSettings::default() }).unwrap();
+        println!(
+            "tolerance {tol:e}: Dormand–Prince {:.1e} rad in {} steps ({} evaluations), HHT {:.1e} rad in {} steps",
+            worst(&sim),
+            sim.stats.steps,
+            sim.stats.evaluations,
+            worst(&hht),
+            hht.stats.steps
+        );
+        assert!(worst(&sim) < 10.0 * tol, "at {tol:e}: {:e} rad", worst(&sim));
+        assert!(10 * sim.stats.steps < hht.stats.steps, "at {tol:e}: {} steps", sim.stats.steps);
+        assert_eq!(sim.stats.evaluations, 7 * (sim.stats.steps + sim.stats.rejected));
+        assert_eq!((sim.stats.newton_iterations, sim.stats.jacobians), (0, 0));
+    }
+}
+
+/// The unloaded audit of [`unloaded_momentum_drift_audit`] under
+/// Dormand–Prince: the tumbling body and the spherical chain keep angular
+/// momentum, linear momentum and energy to about the tolerance over the
+/// same runs, in far fewer steps than HHT-α keeps them to its bounds.
+#[test]
+fn runge_kutta_keeps_unloaded_momentum() {
+    // (system, end time, label, H / P / E bounds at 1e-6 and at 1e-8)
+    let runs = [
+        (tumbler(), 20.0, "tumbler", [[2e-4, 2e-5, 1e-5], [1e-6, 1e-7, 1e-7]]),
+        (spherical_chain(), 10.0, "chain", [[5e-6, 1e-6, 1e-6], [1e-7, 3e-8, 1e-8]]),
+    ];
+    for (sys, end, label, bounds) in runs {
+        for (tol, bound) in [1e-6, 1e-8].into_iter().zip(bounds) {
+            let sim = simulate_runge_kutta(&sys, &grid(end, 0.05), &runge_kutta(tol)).unwrap();
+            let (dh, dp, de) = drift(&sys, &sim);
+            println!("{label} at {tol:e}: drift H {dh:.1e} P {dp:.1e} E {de:.1e} in {} steps", sim.stats.steps);
+            assert!(
+                dh < bound[0] && dp < bound[1] && de < bound[2],
+                "{label} at {tol:e}: drift H {dh:e} P {dp:e} E {de:e}"
+            );
+        }
+    }
+}
+
+/// The four-bar (three redundant equations) under Dormand–Prince: every
+/// step is projected, so the loop stays closed and the output velocities
+/// satisfy the velocity constraints; the energy holds to the tolerance's
+/// size.
+#[test]
+fn runge_kutta_swings_the_four_bar_closed() {
+    let (_, b, c, _) = FOUR_BAR;
+    let sys = four_bar();
+    let sim = simulate_runge_kutta(&sys, &grid(2.0, 0.01), &runge_kutta(1e-8)).unwrap();
+    let e0 = energy(&sys, &sim.frames[0].state, &sim.frames[0].velocity).unwrap();
+    let (mut drift, mut swing, mut gap, mut slip): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0);
+    for f in &sim.frames {
+        assert_eq!(f.redundant.len(), 3, "planar loop of 3D revolutes");
+        let p = f.state.world_point(BodyId(3), DVec3::new(b, 0.0, 0.0)).unwrap();
+        let q = f.state.world_point(BodyId(4), DVec3::new(c, 0.0, 0.0)).unwrap();
+        gap = gap.max((p - q).length());
+        let arm3 = p - f.state.body_pose(BodyId(3)).unwrap().0;
+        let arm4 = q - f.state.body_pose(BodyId(4)).unwrap().0;
+        slip = slip.max((f.velocity[&BodyId(3)].point_velocity(arm3) - f.velocity[&BodyId(4)].point_velocity(arm4)).length());
+        let e = energy(&sys, &f.state, &f.velocity).unwrap();
+        drift = drift.max((e.total() - e0.total()).abs());
+        swing = swing.max(e.kinetic);
+    }
+    println!("four-bar: gap {gap:.1e} m, slip {slip:.1e} m/s, energy {drift:.1e} J of {swing:.3} J, {} steps", sim.stats.steps);
+    assert!(swing > 0.1, "the linkage actually swings: {swing} J");
+    assert!(gap < 1e-12 && slip < 1e-12, "loop {gap:e} m, {slip:e} m/s");
+    assert!(drift < 1e-7 * swing, "energy error {drift:e} J of {swing} J");
+}
+
+/// A driven pendulum under Dormand–Prince: the driver holds exactly (the
+/// projection enforces it at each step's time) and its multiplier is the
+/// inverse-dynamics torque.
+#[test]
+fn runge_kutta_simulates_a_driver() {
+    let mut sys = pendulum(0.0);
+    sys.add_driver(Driver {
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+        profile: DriverProfile::Harmonic {
+            offset: 0.0,
+            amplitude: 0.6,
+            frequency_hz: 0.5,
+            phase: 0.0,
+        },
+    });
+    let sim = simulate_runge_kutta(&sys, &grid(2.0, 0.05), &RungeKuttaSettings::default()).unwrap();
+    for f in &sim.frames {
+        let s = sys.drivers[0].sample(f.time);
+        close(f.state.joint_angle(JointId(1)).unwrap(), s.value, 1e-9, "driver angle");
+        close(f.velocity[&BodyId(2)].angular.z, s.velocity, 1e-9, "driver rate");
+        let torque = i_hinge() * s.acceleration + M * G * L * s.value.sin();
+        let lambda = multiplier(&f.multipliers, EquationOwner::Driver(0));
+        close(lambda[0], -torque, 1e-8, "motor torque");
+    }
+}
+
+/// Bad Runge–Kutta settings and grids are data, as HHT's are.
+#[test]
+fn runge_kutta_settings_are_validated() {
+    let sys = pendulum(0.3);
+    let bad = RungeKuttaSettings {
+        min_step: 1e-2,
+        step: 1e-3,
+        ..RungeKuttaSettings::default()
+    };
+    let err = simulate_runge_kutta(&sys, &[0.0, 1.0], &bad).unwrap_err();
+    assert_eq!(err.code, codes::BAD_INTEGRATOR_SETTINGS);
+    let err = simulate_runge_kutta(&sys, &[1.0, 0.0], &RungeKuttaSettings::default()).unwrap_err();
+    assert_eq!(err.code, codes::BAD_TIME_GRID);
 }

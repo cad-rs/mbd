@@ -109,7 +109,11 @@ fn deviation(case: &cases::Case, reference: &Reference) -> Deviation {
         error_tol: Some(1e-10),
         ..HhtSettings::default()
     };
-    let sim = simulate(&case.system, &reference.times, &settings).unwrap();
+    deviation_of(case, reference, &simulate(&case.system, &reference.times, &settings).unwrap())
+}
+
+/// [`Deviation`] of a run of a case from a reference.
+fn deviation_of(case: &cases::Case, reference: &Reference, sim: &Simulation) -> Deviation {
     let mut d = Deviation {
         position: 0.0,
         rotation: 0.0,
@@ -138,6 +142,35 @@ fn deviation(case: &cases::Case, reference: &Reference) -> Deviation {
         d.drift_theirs = d.drift_theirs.max((theirs - e0_theirs).abs());
     }
     d
+}
+
+/// Every case of [`tier_c_matches_mujoco`] run by Dormand–Prince 5(4)
+/// instead (`simulate_runge_kutta`, the same 1e-10 tolerance), to the same
+/// limits: the index-1 form with its projections reaches the same motion
+/// as the index-3 HHT-α. Observed: see `tests/tier_c/README.md`.
+#[test]
+fn tier_c_runge_kutta_matches_mujoco() {
+    let settings = RungeKuttaSettings {
+        error_tol: Some(1e-10),
+        ..RungeKuttaSettings::default()
+    };
+    let mut failures = Vec::new();
+    for case in cases::all() {
+        let reference = load(case.name);
+        let sim = simulate_runge_kutta(&case.system, &reference.times, &settings).unwrap();
+        let d = deviation_of(&case, &reference, &sim);
+        println!(
+            "{}: {} in {} steps ({} evaluations)",
+            case.name,
+            d.describe("MuJoCo"),
+            sim.stats.steps,
+            sim.stats.evaluations
+        );
+        if d.position >= case.limits.0 || d.rotation >= case.limits.1 || d.energy >= case.energy_limit {
+            failures.push(format!("{}: {}", case.name, d.describe("MuJoCo")));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 /// The modes about a static equilibrium against MuJoCo's linearization of

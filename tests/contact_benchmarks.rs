@@ -1259,3 +1259,39 @@ fn a_bouncing_ball_keeps_its_apex_under_error_control() {
         run.stats
     );
 }
+
+/// The bouncing ball of [`a_bouncing_ball_keeps_its_apex_under_error_control`]
+/// under Dormand–Prince: the contact events put first touch and release on
+/// step boundaries as they do for HHT-α, and the energy and every apex
+/// come back. An explicit step is bounded by the contact's own frequency
+/// while it lasts, so the impacts cost steps (HHT-α is the integrator for
+/// contact), but the flights between them are long steps.
+#[test]
+fn a_bouncing_ball_keeps_its_apex_under_runge_kutta() {
+    let (k, r, drop) = (1.0e8, 0.05, 0.1);
+    let mut sys = on_the_ground(true, DVec3::new(0.0, 0.0, r + drop), DQuat::IDENTITY, DVec3::splat(0.01));
+    sys.add_force(contact(10, sphere(2, r), plane(), hertz(k), None)).unwrap();
+    let flight = 2.0 * (2.0 * drop / G).sqrt();
+    let times = grid(3.1 * flight, 0.002);
+    let settings = RungeKuttaSettings {
+        error_tol: Some(1.0e-8),
+        ..RungeKuttaSettings::default()
+    };
+    let run = simulate_runge_kutta(&sys, &times, &settings).unwrap();
+    let height = |f: &DynamicFrame| f.state.body_pose(BodyId(2)).unwrap().0.z - r;
+    let total = |f: &DynamicFrame| energy(&sys, &f.state, &f.velocity).unwrap().total();
+    let e0 = total(&run.frames[0]);
+    let worst = run.frames.iter().map(|f| (total(f) - e0).abs() / e0).fold(0.0, f64::max);
+    let mut apexes = Vec::new();
+    for w in run.frames.windows(3) {
+        if height(&w[1]) > height(&w[0]) && height(&w[1]) >= height(&w[2]) {
+            apexes.push(height(&w[1]));
+        }
+    }
+    println!("energy {worst:.1e}, apexes {apexes:?}, {:?}", run.stats);
+    assert!(worst < 1.0e-4, "energy over the bounces: {worst:.2e}");
+    assert!(apexes.len() >= 3, "expected three apexes, got {apexes:?}");
+    for apex in &apexes {
+        close(*apex, drop, 2.0e-3, "apex height");
+    }
+}

@@ -47,6 +47,7 @@ pub mod modal;
 pub mod modal_energy;
 pub mod plant;
 pub mod reaction;
+pub mod runge_kutta;
 pub mod sensor;
 pub mod study;
 mod linalg;
@@ -84,6 +85,7 @@ pub use kinematics::{
 pub use measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 pub use merge::{merge_fixed_groups, MergedSystem, Placement};
 pub use mjcf::write_mjcf;
+pub use runge_kutta::{simulate_runge_kutta, RungeKuttaSettings};
 pub use plant::{linear_plant, linear_plant_in_motion, matlab_script, Plant, PlantInput};
 pub use modal::{
     linearize, linearize_in_motion, modal_analysis, modal_analysis_in_motion, Linearization, ModalAnalysis, Mode,
@@ -93,7 +95,7 @@ pub use modal_energy::{energy_distribution, KineticShare, LoadShares, ModeEnergy
 pub use reaction::{reactions, Reaction};
 pub use sensor::{Crossing, Sensor, SensorEvent, SensorId};
 pub use study::{
-    run_study, Analysis, BodyResult, Integrator, MeasureRequest, MeasureValue, PlantFrame, PlantMotion, RandomInput,
+    run_study, Analysis, BodyResult, IntegrationMethod, Integrator, MeasureRequest, MeasureValue, PlantFrame, PlantMotion, RandomInput,
     ReactionResult, ResultFrame, Study, StudyResult, TimeGrid,
 };
 pub use system::{System, STANDARD_GRAVITY};

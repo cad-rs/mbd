@@ -274,3 +274,36 @@ fn sensors_name_their_codes() {
     assert!(sim.stopped.is_none());
     assert_eq!(sim.frames.len(), 4);
 }
+
+/// [`a_falling_body_stops_at_a_height`] under Dormand–Prince: the sensor is
+/// located the same way, to its tolerance.
+#[test]
+fn a_falling_body_stops_at_a_height_under_runge_kutta() {
+    let mut sys = System::new("drop");
+    sys.gravity = Some(DVec3::new(0.0, 0.0, -G));
+    sys.add_body(ground()).unwrap();
+    sys.add_body(part(2, M, DVec3::ZERO, DVec3::splat(0.01), DVec3::new(0.0, 0.0, 1.0), DQuat::IDENTITY))
+        .unwrap();
+    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    let height = Argument::Distance {
+        marker1: MarkerId(1),
+        marker2: MarkerId(2),
+    };
+    sys.add_sensor(sensor(1, height, 0.5, Crossing::Falling)).unwrap();
+    let times = grid(1.0, 0.05);
+    let settings = RungeKuttaSettings {
+        error_tol: Some(1.0e-10),
+        ..RungeKuttaSettings::default()
+    };
+    let sim = simulate_runge_kutta(&sys, &times, &settings).unwrap();
+    let t_star = (2.0 * 0.5 / G).sqrt();
+    let event = sim.stopped.expect("the sensor fires");
+    close(event.time, t_star, 1.0e-9, "time at 0.5 m");
+    let last = sim.frames.last().unwrap();
+    assert_eq!(last.time, event.time);
+    let z = last.state.body_pose(BodyId(2)).unwrap().0.z;
+    assert!((z - 0.5).abs() <= TOL, "height {z}");
+    let kept = times.iter().filter(|t| **t < t_star).count();
+    assert_eq!(sim.frames.len(), kept + 1, "the output times before it, then the crossing");
+}

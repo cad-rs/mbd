@@ -112,6 +112,17 @@ let result = run_study(&sys, &Study {
   from `Body::velocity` / `angular_velocity`, projected onto the joints.
   With `modes: Some(frame)`, every output frame also carries the modes
   of the motion linearized there (§5d).
+  - `Integrator::method` picks the integrator: `hht` (the default), or
+    `dormand_prince` for smooth, non-stiff motion at tight tolerances. That
+    is Dormand–Prince 5(4), the counterpart of Adams' `RKF45` / `ABAM`,
+    with every step projected onto the constraints. It reads `step`,
+    `error_tol`, `min_step` and `max_step`, the tolerance meaning what it
+    means for HHT-α.
+    - Its error stays within a few tolerances of exact, where HHT-α's
+      grows to hundreds of tolerances over a run.
+    - An explicit step is bounded by the model's fastest motion, so stiff
+      elements and penalty contact belong to HHT-α (Rust:
+      `simulate_runge_kutta`, `RungeKuttaSettings`).
   - A stiff element costs no steps as long as it is damped as a real one
     is. A bushing of 1e10 N/m in place of a joint takes the joint's steps,
     and so does a spring of 1e10 N/m damped to 1–10 % of critical, however
