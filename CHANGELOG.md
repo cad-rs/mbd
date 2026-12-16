@@ -1,6 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-16)
+
+Modal energy distribution, forced and random vibration, and linear plants
+to MATLAB and Octave, each in study documents too.
+
+- **Modal energy distribution** (Adams/Linear `KINETIC`, `STRAIN`,
+  `DISSIPAT`): per mode, each body's share of the kinetic energy and each
+  load's share of the strain and dissipated energy. Strain is taken along
+  the coasting motion, so the split does not depend on the coordinates or
+  the bodies' origins. Agrees with MuJoCo to 1.7e-9.
+- **Forced and random vibration** (Adams/Vibration): forced response,
+  output spectral densities with cross spectra, a band's covariance and
+  RMS values, and the exact white-noise covariance (Lyapunov). Agrees with
+  Octave's `covar` to 2.0e-14. New error code `unbounded_response`.
+- **Linear plants to MATLAB and Octave** (Adams/Linear `STATEMAT`,
+  `FORMAT=MATLAB`): a script with `A, B, C, D` and the names and units of
+  the inputs, outputs and states, bit-exact; the scripts run in GNU Octave
+  and agree to 3.4e-15.
+- **In studies**: `Analysis::Modal { energy }` and
+  `Analysis::LinearPlant { random }` put both on every frame and in the
+  CSV.
+- **Breaking (Rust only)**: `Analysis::Modal` is a struct variant
+  (`Modal { energy }`); `Analysis::LinearPlant`, `PlantFrame` and
+  `ResultFrame` have new fields (`random`, `random`, `mode_energy`), so
+  struct literals need them. Study and result documents read as before.
 
 ### Energy distribution and random vibration in studies
 
