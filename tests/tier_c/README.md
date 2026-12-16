@@ -75,12 +75,12 @@ limits). Fifth order lands far closer to MuJoCo:
 
 | case | Dormand–Prince vs MuJoCo | HHT-α vs MuJoCo | steps (evaluations) |
 |---|---|---|---|
-| `double_pendulum` | 7.7e-11 m, 5.1e-10 rad | 1.5e-7 m, 1.0e-6 rad | 499 (3 507) |
-| `spatial_chain` | 7.1e-10 m, 2.5e-8 rad | 2.5e-6 m, 8.9e-5 rad | 633 (4 431) |
-| `tumbler` | 2.6e-11 m, 9.1e-10 rad | 1.5e-7 m, 1.5e-6 rad | 601 (4 207) |
-| `cart_pendulum` | 1.9e-7 m, 7.9e-7 rad | 2.6e-7 m, 1.4e-6 rad | 630 (4 473) |
-| `four_bar` | 1.2e-9 m, 1.2e-8 rad | 4.4e-7 m, 4.4e-6 rad | 302 (2 114) |
-| `rubbing_pendulum` | 3.6e-3 rad | 3.6e-3 rad | 170 (1 260) |
+| `double_pendulum` | 7.7e-11 m, 5.1e-10 rad | 1.5e-7 m, 1.0e-6 rad | 499 (3 007) |
+| `spatial_chain` | 7.1e-10 m, 2.5e-8 rad | 2.5e-6 m, 8.9e-5 rad | 633 (3 799) |
+| `tumbler` | 2.6e-11 m, 9.1e-10 rad | 1.5e-7 m, 1.5e-6 rad | 601 (3 607) |
+| `cart_pendulum` | 1.9e-7 m, 7.9e-7 rad | 2.6e-7 m, 1.4e-6 rad | 630 (3 835) |
+| `four_bar` | 1.2e-9 m, 1.2e-8 rad | 4.4e-7 m, 4.4e-6 rad | 302 (1 813) |
+| `rubbing_pendulum` | 3.6e-3 rad | 3.6e-3 rad | 170 (1 081) |
 
 The rubbing pendulum's figure is the friction models' difference (above).
 The cart pendulum's is closer to MuJoCo's own: its stiff damper takes

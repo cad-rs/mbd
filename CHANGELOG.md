@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Dormand–Prince: first same as last
+
+- A Dormand–Prince step took seven forward-dynamics evaluations. Its last
+  stage is now evaluated at the step's end after the projection, which is
+  where the next step's first stage is, so a step takes six.
+- The fifth-order solution never used the last stage. Only the error
+  estimate does, and it now reads it at the projected end. Every accuracy
+  figure is unchanged (the pendulum, the unloaded audit, the four-bar, and
+  Tier C against MuJoCo to the digits printed), and so are the steps. The
+  evaluations drop by a seventh (the pendulum at 1e-10: 1 645, was 1 918).
+
 ### The lowest modes alone
 
 - `Linearization::lowest_modes(count)` gives the `count` lowest-frequency

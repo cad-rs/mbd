@@ -23,6 +23,12 @@
 //! Newton the position solve uses, the velocities onto `J·v = ṡ` in the
 //! kinetic-energy norm (as the dynamic initial condition does).
 //!
+//! **First same as last.** A step's last stage is evaluated at its end
+//! once that is projected, which is where the next step's first stage is,
+//! so a step costs six forward-dynamics evaluations, not seven. The
+//! fifth-order solution does not use the last stage; only the error
+//! estimate does, at the projected end rather than the unprojected one.
+//!
 //! **The error** of a step is the embedded fourth-order estimate: the
 //! larger of the position error and `h` times the velocity error, in m and
 //! rad, against the same tolerance as HHT's. Steps land on the output
@@ -111,12 +117,14 @@ fn check_settings(settings: &RungeKuttaSettings) -> Result<(), MbdError> {
     }
 }
 
-/// An integrator state: the pose and the tangent velocity at a time.
+/// An integrator state: the pose, the tangent velocity and the
+/// acceleration the forward dynamics gives there, at a time.
 #[derive(Clone)]
 struct Point {
     time: f64,
     state: KinematicState,
     v: Vec<f64>,
+    acc: Vec<f64>,
 }
 
 /// `dexp⁻¹_θ(ω)` to the order Dormand–Prince needs: the rate of the
@@ -131,7 +139,10 @@ fn dexp_inverse(theta: [f64; 3], w: [f64; 3]) -> [f64; 3] {
 
 /// One Dormand–Prince step of `h` from `from`: its end, projected onto the
 /// constraints, and its error estimate. `None` when the projection fails
-/// (the step is retried shorter).
+/// (the step is retried shorter). First same as last: the first stage is
+/// `from`'s own acceleration, and the last is evaluated at the projected
+/// end, where the next step's first stage is (the fifth-order solution
+/// does not use it, `B[6] = 0`), so a step takes six evaluations.
 fn step(sys: &System, from: &Point, h: f64, stats: &mut IntegrationStats) -> Result<Option<(Point, f64)>, MbdError> {
     let n = from.v.len();
     let combine = |weights: &[f64], ks: &[Vec<f64>]| -> Vec<f64> {
@@ -143,11 +154,22 @@ fn step(sys: &System, from: &Point, h: f64, stats: &mut IntegrationStats) -> Res
         }
         out
     };
-    // Per stage: the position rates (rotations through dexp⁻¹) and the
-    // accelerations.
-    let mut rates: Vec<Vec<f64>> = Vec::with_capacity(C.len());
-    let mut accs: Vec<Vec<f64>> = Vec::with_capacity(C.len());
-    for (c, a) in C.iter().zip(&A) {
+    // The position rate of a stage at velocity `v` and rotation increment
+    // `dq`: `v`, its rotations through dexp⁻¹.
+    let rate_at = |problem: &Problem, dq: &[f64], v: &[f64]| -> Vec<f64> {
+        let mut rate = v.to_vec();
+        for b in problem.col_of.iter().flatten() {
+            let theta = [dq[b + 3], dq[b + 4], dq[b + 5]];
+            let w = [v[b + 3], v[b + 4], v[b + 5]];
+            rate[b + 3..b + BODY_TWIST].copy_from_slice(&dexp_inverse(theta, w));
+        }
+        rate
+    };
+    // Per stage: the position rates and the accelerations; the first is
+    // `from`'s own.
+    let mut rates: Vec<Vec<f64>> = vec![from.v.clone()];
+    let mut accs: Vec<Vec<f64>> = vec![from.acc.clone()];
+    for (c, a) in C.iter().zip(&A).take(C.len() - 1).skip(1) {
         let dq = combine(a, &rates);
         let dv = combine(a, &accs);
         let problem = Problem::new(sys, from.time + c * h, &from.state.angles);
@@ -155,31 +177,32 @@ fn step(sys: &System, from: &Point, h: f64, stats: &mut IntegrationStats) -> Res
         let v: Vec<f64> = from.v.iter().zip(&dv).map(|(v, d)| v + d).collect();
         let acc = accelerations(&problem, &params, &problem.twists(&v))?;
         stats.evaluations += 1;
-        let mut rate = v.clone();
-        for b in problem.col_of.iter().flatten() {
-            let theta = [dq[b + 3], dq[b + 4], dq[b + 5]];
-            let w = [v[b + 3], v[b + 4], v[b + 5]];
-            rate[b + 3..b + BODY_TWIST].copy_from_slice(&dexp_inverse(theta, w));
-        }
-        rates.push(rate);
+        rates.push(rate_at(&problem, &dq, &v));
         accs.push(flatten(&problem, &acc.acc));
     }
-    let error = inf_norm(&combine(&E, &rates)).max(h * inf_norm(&combine(&E, &accs)));
+    // The fifth-order end, projected onto the constraints.
     let time = from.time + h;
     let problem = Problem::new(sys, time, &from.state.angles);
-    let mut params = problem.retract(&from.state.params, &combine(&B, &rates));
+    let dq = combine(&B, &rates);
+    let mut params = problem.retract(&from.state.params, &dq);
     if !sparse_position(&problem, &mut params) {
         return Ok(None);
     }
     let dv = combine(&B, &accs);
     let v: Vec<f64> = from.v.iter().zip(&dv).map(|(v, d)| v + d).collect();
-    let v = project_velocity(&problem, &params, &problem.twists(&v), "Runge–Kutta step")?;
+    let v = flatten(&problem, &project_velocity(&problem, &params, &problem.twists(&v), "Runge–Kutta step")?);
+    // The last stage, at the projected end: the error estimate's, and the
+    // next step's first.
+    let acc = flatten(&problem, &accelerations(&problem, &params, &problem.twists(&v))?.acc);
+    stats.evaluations += 1;
+    rates.push(rate_at(&problem, &dq, &v));
+    accs.push(acc.clone());
+    let error = inf_norm(&combine(&E, &rates)).max(h * inf_norm(&combine(&E, &accs)));
     let mut state = from.state.clone();
     state.params = params;
     state.normalize_quaternions();
     state.angles = problem.track_angles(&state.params);
-    let v = flatten(&problem, &v);
-    Ok(Some((Point { time, state, v }, error)))
+    Ok(Some((Point { time, state, v, acc }, error)))
 }
 
 /// Simulate `sys` over an output time grid (finite, non-decreasing; the
@@ -193,9 +216,12 @@ pub fn simulate_runge_kutta(sys: &System, times: &[f64], settings: &RungeKuttaSe
     check_grid(times)?;
     let first = dynamic_ic(sys, times[0])?;
     let problem = Problem::new(sys, times[0], &first.state.angles);
+    let v = flatten(&problem, &slot_twists(sys, &first.velocity));
+    let acc = flatten(&problem, &accelerations(&problem, &first.state.params, &problem.twists(&v))?.acc);
     let mut point = Point {
         time: times[0],
-        v: flatten(&problem, &slot_twists(sys, &first.velocity)),
+        v,
+        acc,
         state: first.state.clone(),
     };
     let events = Events::new(sys, settings.error_tol);
@@ -213,7 +239,10 @@ pub fn simulate_runge_kutta(sys: &System, times: &[f64], settings: &RungeKuttaSe
     let mut gaps = watch(&point)?;
     let mut sensed = sense(&point);
     let mut frames = vec![first];
-    let mut stats = IntegrationStats::default();
+    let mut stats = IntegrationStats {
+        evaluations: 1,
+        ..IntegrationStats::default()
+    };
     let mut h_ctrl = settings.step;
     for &target in &times[1..] {
         let time_eps = 1e-12 * target.abs().max(1.0);

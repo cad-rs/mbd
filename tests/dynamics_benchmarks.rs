@@ -1060,7 +1060,7 @@ fn runge_kutta_keeps_the_pendulum_on_its_exact_motion() {
         );
         assert!(worst(&sim) < 10.0 * tol, "at {tol:e}: {:e} rad", worst(&sim));
         assert!(10 * sim.stats.steps < hht.stats.steps, "at {tol:e}: {} steps", sim.stats.steps);
-        assert_eq!(sim.stats.evaluations, 7 * (sim.stats.steps + sim.stats.rejected));
+        assert_eq!(sim.stats.evaluations, 6 * (sim.stats.steps + sim.stats.rejected) + 1, "first same as last");
         assert_eq!((sim.stats.newton_iterations, sim.stats.jacobians), (0, 0));
     }
 }
