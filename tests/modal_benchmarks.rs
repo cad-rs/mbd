@@ -410,7 +410,7 @@ fn gates_and_the_modal_study() {
     sys.add_force(spring(5, 1, DriverSlot::Rotation, 30.0, 0.4)).unwrap();
     let study = Study {
         name: "modes".into(),
-        analysis: Analysis::Modal { energy: false },
+        analysis: Analysis::Modal { energy: false, lowest: None },
         output: TimeGrid::Times { times: vec![0.0, 1.0] },
         measures: Vec::new(),
         reactions: false,
@@ -631,6 +631,7 @@ fn a_dynamic_study_reports_the_whirl_on_every_frame() {
                 ..Integrator::default()
             },
             modes: Some(ReferenceFrame::Inertial),
+            lowest: None,
         },
         output: TimeGrid::Uniform { start: 0.0, end: 0.2, step: 0.05 },
         measures: Vec::new(),
@@ -696,4 +697,101 @@ fn a_carried_spherical_pendulum_in_either_frame() {
             assert!(mode.real.abs() < 1e-9, "{mode:?}");
         }
     }
+}
+
+/// `count` bodies of mass `m` on slides along X, each joined to the next by
+/// a spring of stiffness `k` (and the first to the ground by one, if
+/// `fixed`).
+fn spring_chain(count: usize, m: f64, k: f64, fixed: bool) -> System {
+    let mut sys = System::new("spring chain");
+    sys.add_body(ground()).unwrap();
+    let along_x = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    marker(&mut sys, 1, 1, DVec3::ZERO, along_x);
+    for i in 0..count {
+        let id = i as u64 + 2;
+        sys.add_body(part(id, m, DVec3::ZERO, DVec3::splat(0.01), DVec3::new(0.1 * (i + 1) as f64, 0.0, 0.0), DQuat::IDENTITY))
+            .unwrap();
+        marker(&mut sys, 10 * id, id, DVec3::ZERO, along_x);
+        joint(&mut sys, id, JointKind::Prismatic, 1, 10 * id);
+        let previous = if i == 0 { 1 } else { 10 * (id - 1) };
+        if i > 0 || fixed {
+            sys.add_force(ForceElement::SpringDamper {
+                id: ForceId(id),
+                name: format!("spring{id}"),
+                marker1: MarkerId(previous),
+                marker2: MarkerId(10 * id),
+                stiffness: k,
+                damping: 0.0,
+                free_length: 0.1,
+                preload: 0.0,
+            })
+            .unwrap();
+        }
+    }
+    sys
+}
+
+/// The lowest modes alone (`Linearization::lowest_modes`, shift-invert
+/// Arnoldi) are the lowest of all the modes, and the chain's closed forms:
+/// - 40 masses held by springs from a wall: `ω_j = 2·√(k/m)·sin((2j − 1)π/(2(2N + 1)))`;
+/// - the same free of the wall: the rigid slide (two modes at 0 Hz), then
+///   `ω_j = 2·√(k/m)·sin(jπ/(2N))`.
+#[test]
+fn lowest_modes_are_the_lowest_of_all() {
+    let (n, m, k): (usize, f64, f64) = (40, 0.5, 2.0e3);
+    let w0 = 2.0 * (k / m).sqrt();
+    for fixed in [true, false] {
+        let sys = spring_chain(n, m, k, fixed);
+        let eq = static_equilibrium(&sys, 0.0, None).unwrap();
+        let lin = linearize(&sys, 0.0, &eq.state).unwrap();
+        let all = lin.modes().unwrap();
+        let lowest = lin.lowest_modes(5).unwrap();
+        assert_eq!(lowest.len(), 5);
+        let exact: Vec<f64> = if fixed {
+            (1..=5).map(|j| w0 * ((2 * j - 1) as f64 * PI / (2.0 * (2 * n + 1) as f64)).sin()).collect()
+        } else {
+            [0.0, 0.0].into_iter().chain((1..=3).map(|j| w0 * (j as f64 * PI / (2.0 * n as f64)).sin())).collect()
+        };
+        for ((low, every), w) in lowest.iter().zip(&all).zip(&exact) {
+            close(omega(low), *w, 1e-10, "closed form");
+            close(low.frequency_hz, every.frequency_hz, 1e-10, "as all the modes give it");
+            if *w > 0.0 {
+                // The same shape, but for its sign: where two entries tie for
+                // the largest, the rounding picks the one made positive.
+                let along = |m: &Mode| -> Vec<f64> { m.shape.values().map(|s| s.real.linear.x).collect() };
+                let (a, b) = (along(low), along(every));
+                let sign = a.iter().zip(&b).map(|(x, y)| x * y).sum::<f64>().signum();
+                let worst = a.iter().zip(&b).map(|(x, y)| (x - sign * y).abs()).fold(0.0_f64, f64::max);
+                assert!(worst < 1e-8, "{fixed}: shape at {} Hz off by {worst:e}", low.frequency_hz);
+            }
+        }
+    }
+    // A modal study asks for them with `lowest`; in motion too.
+    let sys = spring_chain(n, m, k, true);
+    let study: Study = serde_json::from_str(
+        r#"{"name":"lowest","analysis":{"kind":"modal","lowest":3},"output":{"grid":"times","times":[0.0]},"reactions":false}"#,
+    )
+    .unwrap();
+    assert!(serde_json::to_string(&study).unwrap().contains(r#""lowest":3"#));
+    let frame = &run_study(&sys, &study).unwrap().frames[0];
+    assert_eq!(frame.modes.len(), 3);
+    close(omega(&frame.modes[2]), w0 * (5.0 * PI / (2.0 * (2 * n + 1) as f64)).sin(), 1e-10, "third, in a study");
+    let whirl = top(-0.3, 40.0);
+    let in_motion = |lowest: Option<usize>| {
+        let study = Study {
+            name: "whirl".into(),
+            analysis: Analysis::Dynamic {
+                integrator: Integrator::default(),
+                modes: Some(ReferenceFrame::Inertial),
+                lowest,
+            },
+            output: TimeGrid::Times { times: vec![0.0] },
+            measures: Vec::new(),
+            reactions: false,
+        };
+        run_study(&whirl, &study).unwrap().frames[0].modes.clone()
+    };
+    let (all, one) = (in_motion(None), in_motion(Some(1)));
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].frequency_hz, all[0].frequency_hz);
 }

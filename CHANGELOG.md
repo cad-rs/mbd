@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### The lowest modes alone
+
+- `Linearization::lowest_modes(count)` gives the `count` lowest-frequency
+  modes, as `modes()` gives them, without solving for the rest.
+  - It runs shift-invert Arnoldi on the first-order matrix, shifted just
+    below zero. The modes nearest the shift converge first, and every
+    eigenvalue below the last one returned is checked to be among those
+    converged.
+  - The zero floor is scaled by the largest eigenvalue, estimated by
+    power iteration.
+  - A repeated eigenvalue's further shapes come from the pencil, as for
+    all the modes.
+  - Where `count` asks for most of the modes, all of them are solved for.
+- A study asks for them with `lowest`: `Analysis::Modal { energy, lowest }`,
+  and `Analysis::Dynamic { …, modes, lowest }` for the modes in motion.
+- The lowest 10 of a chain take 6 ms at 100 degrees of freedom (all of
+  them 55 ms) and 40 ms at 200 (0.34–0.60 s). They agree with all the
+  modes to 5e-11.
+- Tier A: 40 masses on springs, held from a wall and free. Their 5 lowest
+  modes match the closed forms
+  `2·√(k/m)·sin((2j − 1)π/(2(2N + 1)))` and `2·√(k/m)·sin(jπ/2N)` to
+  1e-10, including the free chain's two modes at 0 Hz.
+- **Breaking (Rust only)**: `Analysis::Modal` and `Analysis::Dynamic` have
+  a new field `lowest`. Documents read and write as before.
+
 ### Mode shapes from the Hessenberg form
 
 - Every mode's shape came from inverse iteration on its own pencil

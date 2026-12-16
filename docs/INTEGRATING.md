@@ -152,10 +152,12 @@ let result = run_study(&sys, &Study {
     follower pressed toward its cam by a spring whose own rest lies beyond
     the cam (Newton aims there), lands on a thin cam or plate instead of
     passing through it.
-- **Modal** `{ energy }`: the static sweep, and at every equilibrium the
-  natural frequencies, damping ratios and mode shapes of the motion
-  linearized about it. With `energy: true`, also how each mode's energy is
-  shared out among the bodies and the loads (§5d).
+- **Modal** `{ energy, lowest }`: the static sweep, and at every
+  equilibrium the natural frequencies, damping ratios and mode shapes of
+  the motion linearized about it. With `energy: true`, also how each mode's
+  energy is shared out among the bodies and the loads (§5d). With `lowest:
+  n`, only the n lowest modes (shift-invert Arnoldi), far cheaper on a
+  large model; a dynamic run's `modes` take `lowest` the same way.
 - **LinearPlant** `{ inputs, outputs, frequencies, motion, random }`: at
   every equilibrium of the static sweep, or with `motion` (an integrator
   and a `ReferenceFrame`) at every frame of a dynamic run, the linear plant

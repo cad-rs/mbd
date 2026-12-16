@@ -265,7 +265,7 @@ fn tier_c_modal_energy_matches_mujoco() {
         let energy = energy_distribution(&case.system, &state, &modal).unwrap();
         let study = Study {
             name: case.name.into(),
-            analysis: Analysis::Modal { energy: true },
+            analysis: Analysis::Modal { energy: true, lowest: None },
             output: TimeGrid::Times { times: vec![0.0] },
             measures: Vec::new(),
             reactions: false,

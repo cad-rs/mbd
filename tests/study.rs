@@ -34,6 +34,7 @@ fn study_documents_are_stable() {
                 ..Integrator::default()
             },
             modes: None,
+            lowest: None,
         },
         output: TimeGrid::Uniform {
             start: 0.0,
@@ -65,6 +66,7 @@ fn study_documents_are_stable() {
         Analysis::Dynamic {
             integrator: Integrator::default(),
             modes: None,
+            lowest: None,
         }
     );
     assert!(sparse.reactions && sparse.measures.is_empty());
@@ -132,6 +134,7 @@ fn dynamic_study_tables() {
         analysis: Analysis::Dynamic {
             integrator: Integrator::default(),
             modes: None,
+            lowest: None,
         },
         output: TimeGrid::Uniform {
             start: 0.0,
@@ -240,6 +243,7 @@ fn bad_studies_are_refused() {
         analysis: Analysis::Dynamic {
             integrator: Integrator::default(),
             modes: None,
+            lowest: None,
         },
         output: TimeGrid::Uniform {
             start: 0.0,
@@ -343,6 +347,7 @@ fn friction_and_contact_loads_reach_the_tables() {
         analysis: Analysis::Dynamic {
             integrator: Integrator::default(),
             modes: None,
+            lowest: None,
         },
         output: TimeGrid::Uniform {
             start: 0.0,

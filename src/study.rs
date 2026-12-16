@@ -50,7 +50,9 @@ use crate::joint::JointId;
 use crate::kinematics::{predict, solve_frame, EquationOwner, EquationRef, KinematicFrame, Twist};
 use crate::measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 use crate::force::{Argument, ForceId};
-use crate::modal::{modal_analysis, modal_analysis_in_motion, Mode, ReferenceFrame};
+use crate::modal::{
+    linearize, linearize_in_motion, modal_analysis, modal_analysis_in_motion, ModalAnalysis, Mode, ReferenceFrame,
+};
 use crate::modal_energy::{energy_distribution, LoadShares, ModeEnergy};
 use crate::plant::{linear_plant, linear_plant_in_motion, matlab_script, Plant, PlantInput};
 use crate::vibration::{check_band, check_density, check_intensity, RandomResponse};
@@ -100,6 +102,10 @@ pub enum Analysis {
         /// diagram.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         modes: Option<ReferenceFrame>,
+        /// With `modes`, only the lowest this many of them
+        /// ([`crate::Linearization::lowest_modes`]); all without.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lowest: Option<usize>,
     },
     /// Static (quasi-static) equilibrium at every output time.
     Static,
@@ -110,6 +116,10 @@ pub enum Analysis {
     Modal {
         #[serde(default, skip_serializing_if = "is_false")]
         energy: bool,
+        /// Only the lowest this many modes
+        /// ([`crate::Linearization::lowest_modes`]); all without.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lowest: Option<usize>,
     },
     /// A linear plant ([`crate::plant`]) at every output time, with its
     /// frequency response at `frequencies` (rad/s) ([`ResultFrame::plant`]).
@@ -661,7 +671,7 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
         }
         Analysis::Dynamic { .. } | Analysis::LinearPlant { motion: Some(_), .. } => {
             let (integrator, modes, plant) = match &study.analysis {
-                Analysis::Dynamic { integrator, modes } => (*integrator, *modes, None),
+                Analysis::Dynamic { integrator, modes, lowest } => (*integrator, modes.map(|m| (m, *lowest)), None),
                 Analysis::LinearPlant {
                     inputs,
                     outputs,
@@ -685,8 +695,11 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
             stopped = sim.stopped;
             for frame in sim.frames {
                 let mut loads = FrameLoads::of(sys, study, &frame)?;
-                if let Some(reference) = modes {
-                    loads.modes = modal_analysis_in_motion(sys, &frame, reference)?.modes;
+                if let Some((reference, lowest)) = modes {
+                    loads.modes = match lowest {
+                        None => modal_analysis_in_motion(sys, &frame, reference)?.modes,
+                        Some(count) => linearize_in_motion(sys, &frame, reference)?.lowest_modes(count)?,
+                    };
                 }
                 if let Some((reference, inputs, outputs, frequencies, random)) = plant {
                     let plant = linear_plant_in_motion(sys, &frame, reference, inputs, outputs)?;
@@ -724,8 +737,15 @@ pub fn run_study(sys: &System, study: &Study) -> Result<StudyResult, MbdError> {
             for eq in sweep {
                 let time = eq.time;
                 let (modes, mode_energy) = match study.analysis {
-                    Analysis::Modal { energy } => {
-                        let modal = modal_analysis(sys, time, &eq.state)?;
+                    Analysis::Modal { energy, lowest } => {
+                        let modal = match lowest {
+                            None => modal_analysis(sys, time, &eq.state)?,
+                            Some(count) => {
+                                let linearization = linearize(sys, time, &eq.state)?;
+                                let modes = linearization.lowest_modes(count)?;
+                                ModalAnalysis { linearization, modes }
+                            }
+                        };
                         let shares = if energy {
                             energy_distribution(sys, &eq.state, &modal)?
                         } else {

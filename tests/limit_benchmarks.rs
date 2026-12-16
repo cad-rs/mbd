@@ -304,6 +304,7 @@ fn joint_limits_name_their_codes() {
         analysis: Analysis::Dynamic {
             integrator: Integrator::default(),
             modes: None,
+            lowest: None,
         },
         output: TimeGrid::Uniform {
             start: 0.0,

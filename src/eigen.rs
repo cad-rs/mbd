@@ -525,6 +525,66 @@ pub(crate) fn congruence(l: &[Vec<f64>], a: &[Vec<f64>]) -> Vec<Vec<f64>> {
     y_cols
 }
 
+/// A real LU factorization with partial pivoting, and how close to
+/// singular it found the matrix: its least pivot relative to its largest
+/// entry.
+pub(crate) struct RealLu {
+    lu: Vec<Vec<f64>>,
+    perm: Vec<usize>,
+    pub(crate) least_pivot: f64,
+}
+
+impl RealLu {
+    pub(crate) fn new(mut a: Vec<Vec<f64>>) -> Self {
+        let n = a.len();
+        let biggest = a.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs())).max(f64::MIN_POSITIVE);
+        let mut perm: Vec<usize> = (0..n).collect();
+        let mut least = f64::INFINITY;
+        for k in 0..n {
+            let p = (k..n).max_by(|&x, &y| a[x][k].abs().total_cmp(&a[y][k].abs())).expect("k < n");
+            if p != k {
+                a.swap(p, k);
+                perm.swap(p, k);
+            }
+            least = least.min(a[k][k].abs() / biggest);
+            if a[k][k] == 0.0 {
+                continue;
+            }
+            let pivot = a[k][k];
+            let (upper, lower) = a.split_at_mut(k + 1);
+            let row_k = &upper[k];
+            for row in lower.iter_mut() {
+                let f = row[k] / pivot;
+                row[k] = f;
+                for (x, v) in row[k + 1..].iter_mut().zip(&row_k[k + 1..]) {
+                    *x -= f * v;
+                }
+            }
+        }
+        Self {
+            lu: a,
+            perm,
+            least_pivot: least,
+        }
+    }
+
+    /// `x` with `A·x = b` (a nonsingular `A`).
+    pub(crate) fn solve(&self, b: &[f64]) -> Vec<f64> {
+        let n = self.lu.len();
+        let mut x: Vec<f64> = self.perm.iter().map(|&p| b[p]).collect();
+        for i in 0..n {
+            let row = &self.lu[i];
+            x[i] -= row[..i].iter().zip(&x[..i]).map(|(l, v)| l * v).sum::<f64>();
+        }
+        for i in (0..n).rev() {
+            let row = &self.lu[i];
+            let t = x[i] - row[i + 1..].iter().zip(&x[i + 1..]).map(|(u, v)| u * v).sum::<f64>();
+            x[i] = t / row[i];
+        }
+        x
+    }
+}
+
 /// A complex LU factorization with partial pivoting. A pivot that
 /// vanishes (the matrix is singular, as an inverse iteration's shifted
 /// matrix is meant to be) is replaced by the rounding of the largest

@@ -280,7 +280,7 @@ fn a_modal_study_shares_out_the_energy() {
     sys.add_force(hinge_spring(5, k, c, 0.0)).unwrap();
     let study = |energy| Study {
         name: "modes".into(),
-        analysis: Analysis::Modal { energy },
+        analysis: Analysis::Modal { energy, lowest: None },
         output: TimeGrid::Times { times: vec![0.0, 1.0] },
         measures: Vec::new(),
         reactions: false,
@@ -321,7 +321,7 @@ fn a_modal_study_shares_out_the_energy() {
     assert!(!plain.to_csv().contains("mode1.kinetic"));
     assert_eq!(serde_json::to_string(&study(false).analysis).unwrap(), r#"{"kind":"modal"}"#);
     assert_eq!(serde_json::to_string(&study(true).analysis).unwrap(), r#"{"kind":"modal","energy":true}"#);
-    assert_eq!(serde_json::from_str::<Analysis>(r#"{"kind":"modal"}"#).unwrap(), Analysis::Modal { energy: false });
+    assert_eq!(serde_json::from_str::<Analysis>(r#"{"kind":"modal"}"#).unwrap(), Analysis::Modal { energy: false, lowest: None });
 
     // The spherical pendulum's free spin stores nothing: NaN in its row.
     let rod = link(DVec3::new(0.0, -L, 0.0), DVec3::ZERO, DQuat::IDENTITY);

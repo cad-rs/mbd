@@ -49,7 +49,10 @@
 //!
 //! Eigenvalues below `1e-6` of the largest are taken as the rounding of
 //! such motions and reported as exactly zero. The modes come lowest
-//! frequency first.
+//! frequency first. [`Linearization::lowest_modes`] gives the lowest few
+//! alone. It runs shift-invert Arnoldi from just below zero, which costs
+//! far less than all the modes past a few dozen degrees of freedom: the
+//! lowest 10 of a 200-degree-of-freedom chain take 40 ms against 0.34 s.
 //!
 //! **In motion** ([`linearize_in_motion`], Adams' `LINEAR` at an instant of
 //! a run): the perturbation of a moving state `(q₀, v₀)`. Positions are
@@ -97,7 +100,7 @@ use crate::contact::contact_report;
 use crate::dynamics::{
     accelerations, applied_forces, flatten, inertias, mass_triplets, slot_twists, solve_saddle, static_multipliers, DynamicFrame,
 };
-use crate::eigen::{cholesky, congruence, ComplexLu, Reduced, C64};
+use crate::eigen::{cholesky, congruence, ComplexLu, RealLu, Reduced, C64};
 use crate::error::{codes, MbdError};
 use crate::force::ForceElement;
 use crate::friction::Loads;
@@ -128,6 +131,16 @@ pub(crate) const COLOURED_FIRST_STEP: f64 = 1.0e-2;
 /// How far the first step shrinks, at most, to keep every contact point
 /// and joint stop on the side of touching it is at.
 const SMALLEST_FIRST_STEP: f64 = 1.0e-12;
+
+/// Lowest modes: the Krylov space beyond four vectors per mode wanted, the
+/// residual a Ritz value converges to (relative to it), the power
+/// iterations that estimate the largest eigenvalue, the shift below zero
+/// (relative to that), and the least pivot of the shifted matrix.
+const KRYLOV_EXTRA: usize = 20;
+const RITZ_TOL: f64 = 1.0e-12;
+const POWER_STEPS: usize = 50;
+const SHIFT: f64 = 1.0e-3;
+const SHIFT_PIVOT: f64 = 1.0e-10;
 
 /// Eigenvalues below this fraction of the largest are reported as zero.
 const ZERO_EIGENVALUE: f64 = 1.0e-6;
@@ -514,6 +527,76 @@ fn motions_allowed(problem: &Problem, params: &[f64]) -> Vec<Vec<f64>> {
         .unwrap_or_else(|| RowFactor::new(&problem.jacobian(params), problem.n_cols).null_space())
 }
 
+/// The first-order matrix `[[0, I], [−k, −c]]`.
+fn first_order(k: &[Vec<f64>], c: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let d = k.len();
+    let mut a = vec![vec![0.0; 2 * d]; 2 * d];
+    for i in 0..d {
+        a[i][d + i] = 1.0;
+        for j in 0..d {
+            a[d + i][j] = -k[i][j];
+            a[d + i][d + j] = -c[i][j];
+        }
+    }
+    a
+}
+
+/// A fixed start with a component along every coordinate (unit length).
+fn start_vector(n: usize) -> Vec<f64> {
+    let v: Vec<f64> = (0..n).map(|i| 1.0 + (0.618_033_988_749_895 * (i + 1) as f64).fract()).collect();
+    let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    v.into_iter().map(|x| x / norm).collect()
+}
+
+/// `size` steps of Arnoldi on `op` (full reorthogonalization) from
+/// [`start_vector`]: every Ritz value `θ` of the Krylov space, its Ritz
+/// vector, and whether its residual `|h_{m+1,m}·y_m|` is within
+/// [`RITZ_TOL`] of `|θ|`. `None` when the small eigenproblem does not
+/// settle.
+fn arnoldi(op: &dyn Fn(&[f64]) -> Vec<f64>, n: usize, size: usize) -> Option<Vec<(C64, Vec<C64>, bool)>> {
+    let mut basis: Vec<Vec<f64>> = vec![start_vector(n)];
+    let mut h = vec![vec![0.0; size]; size + 1];
+    let mut m = size;
+    for j in 0..size {
+        let mut w = op(&basis[j]);
+        for _ in 0..2 {
+            for (i, v) in basis.iter().enumerate() {
+                let hij: f64 = v.iter().zip(&w).map(|(a, b)| a * b).sum();
+                h[i][j] += hij;
+                w.iter_mut().zip(v).for_each(|(x, y)| *x -= hij * y);
+            }
+        }
+        let beta = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+        h[j + 1][j] = beta;
+        let scale = h.iter().take(j + 2).map(|row| row[j].abs()).fold(0.0_f64, f64::max);
+        if beta <= f64::EPSILON * scale {
+            // An invariant subspace: its Ritz values are exact.
+            m = j + 1;
+            break;
+        }
+        basis.push(w.into_iter().map(|x| x / beta).collect());
+    }
+    let small: Vec<Vec<f64>> = h[..m].iter().map(|row| row[..m].to_vec()).collect();
+    let reduced = Reduced::new(small);
+    let values = reduced.eigenvalues()?;
+    let last = h[m][m - 1].abs();
+    Some(
+        values
+            .into_iter()
+            .map(|(re, im)| {
+                let theta = C64::new(re, im);
+                let y = reduced.eigenvector(theta, SHAPE_SWEEPS);
+                let length = y.iter().map(|v| v.abs() * v.abs()).sum::<f64>().sqrt();
+                let converged = last * y[m - 1].abs() <= RITZ_TOL * theta.abs() * length;
+                let x: Vec<C64> = (0..n)
+                    .map(|r| basis[..m].iter().zip(&y).fold(C64::ZERO, |acc, (v, yk)| acc + yk.scale(v[r])))
+                    .collect();
+                (theta, x, converged)
+            })
+            .collect(),
+    )
+}
+
 /// The free bodies in the order of their tangent columns.
 pub(crate) fn free_bodies(problem: &Problem) -> Vec<BodyId> {
     let mut bodies: Vec<(usize, BodyId)> = problem
@@ -692,35 +775,126 @@ impl Linearization {
         if d == 0 {
             return Ok(Vec::new());
         }
-        let l = cholesky(&self.mass).ok_or_else(|| {
-            MbdError::new(
-                codes::DYNAMICS_SINGULAR,
-                format!(
-                    "modal analysis at t = {}: a motion the joints allow carries no inertia",
-                    self.time
-                ),
-                "give every free body positive mass and inertia about every axis it can turn about",
-            )
-        })?;
+        let l = self.mass_factor()?;
         let k = congruence(&l, &self.stiffness);
         let c = congruence(&l, &self.damping);
-        let mut a = vec![vec![0.0; 2 * d]; 2 * d];
-        for i in 0..d {
-            a[i][d + i] = 1.0;
-            for j in 0..d {
-                a[d + i][j] = -k[i][j];
-                a[d + i][d + j] = -c[i][j];
+        let reduced = Reduced::new(first_order(&k, &c));
+        let values = reduced.eigenvalues().ok_or_else(|| self.not_settled())?;
+        let biggest = values.iter().fold(0.0_f64, |m, (re, im)| m.max(re.hypot(*im)));
+        Ok(self.assemble(values, biggest, usize::MAX, |s| {
+            Some(self.first_order_shape(&l, &reduced.eigenvector(s, SHAPE_SWEEPS)))
+        }))
+    }
+
+    /// The `count` lowest-frequency modes, as [`Linearization::modes`]
+    /// gives them, without the others. Past a few dozen degrees of freedom
+    /// this is far cheaper than all of them: shift-invert Arnoldi on the
+    /// first-order matrix, shifted just below zero, so the modes nearest it
+    /// converge first. The eigenvalues `|s|` below `1e-6` of the largest
+    /// are zero as for all the modes, the largest estimated by power
+    /// iteration. Where `count` asks for most of the modes, all of them are
+    /// solved for.
+    pub fn lowest_modes(&self, count: usize) -> Result<Vec<Mode>, MbdError> {
+        let d = self.mass.len();
+        let n = 2 * d;
+        let mut krylov = 4 * count + KRYLOV_EXTRA;
+        if count == 0 || d == 0 {
+            return Ok(Vec::new());
+        }
+        if krylov >= n {
+            return Ok(self.modes()?.into_iter().take(count).collect());
+        }
+        let l = self.mass_factor()?;
+        let k = congruence(&l, &self.stiffness);
+        let c = congruence(&l, &self.damping);
+        // `A·[x; y] = [y; −k·x − c·y]`, and its spectral radius by power
+        // iteration (the zero floor's scale and the shift's).
+        let apply = |v: &[f64]| -> Vec<f64> {
+            let mut out = v[d..].to_vec();
+            out.extend((0..d).map(|i| -(0..d).map(|j| k[i][j] * v[j] + c[i][j] * v[d + j]).sum::<f64>()));
+            out
+        };
+        let mut v = start_vector(n);
+        let mut growth = 0.0;
+        for _ in 0..POWER_STEPS {
+            let w = apply(&v);
+            let norm = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if !(norm > 0.0 && norm.is_finite()) {
+                return Ok(self.modes()?.into_iter().take(count).collect());
+            }
+            growth += norm.ln();
+            v = w.iter().map(|x| x / norm).collect();
+        }
+        let biggest = (growth / POWER_STEPS as f64).exp();
+        // `(A − σ·I)⁻¹` with `σ = −τ`: `x = P(σ)⁻¹·(−g − (c + σ·I)·f)`,
+        // `y = f + σ·x`, `P(σ) = k + σ·c + σ²·I`. The shift moves off an
+        // eigenvalue it lands on.
+        let mut tau = SHIFT * biggest;
+        let lu = loop {
+            let sigma = -tau;
+            let p: Vec<Vec<f64>> = (0..d)
+                .map(|i| (0..d).map(|j| k[i][j] + sigma * c[i][j] + if i == j { sigma * sigma } else { 0.0 }).collect())
+                .collect();
+            let lu = RealLu::new(p);
+            if lu.least_pivot > SHIFT_PIVOT {
+                break lu;
+            }
+            tau *= 1.7;
+        };
+        let sigma = -tau;
+        let invert = |v: &[f64]| -> Vec<f64> {
+            let (f, g) = v.split_at(d);
+            let rhs: Vec<f64> = (0..d)
+                .map(|i| -g[i] - (0..d).map(|j| c[i][j] * f[j]).sum::<f64>() - sigma * f[i])
+                .collect();
+            let x = lu.solve(&rhs);
+            let y: Vec<f64> = f.iter().zip(&x).map(|(f, x)| f + sigma * x).collect();
+            x.into_iter().chain(y).collect()
+        };
+        loop {
+            let ritz = arnoldi(&invert, n, krylov).ok_or_else(|| self.not_settled())?;
+            // Converged Ritz values, nearest the shift first: `s = σ + 1/θ`.
+            let mut near: Vec<(C64, Vec<C64>, bool)> = ritz
+                .into_iter()
+                .map(|(theta, x, converged)| (C64::real(sigma) + C64::real(1.0) / theta, x, converged))
+                .collect();
+            near.sort_by(|a, b| (a.0 - C64::real(sigma)).abs().total_cmp(&(b.0 - C64::real(sigma)).abs()));
+            // The leading converged run: every eigenvalue nearer the shift
+            // than its last is in it.
+            let run = near.iter().take_while(|(_, _, ok)| *ok).count();
+            let reach = near.get(run).map_or(f64::INFINITY, |(s, _, _)| (*s - C64::real(sigma)).abs());
+            let wanted = near[..run].iter().filter(|(s, _, _)| s.im >= 0.0).count();
+            let values: Vec<(f64, f64)> = near[..run].iter().map(|(s, _, _)| (s.re, s.im)).collect();
+            let vectors: Vec<(C64, Vec<C64>)> = near[..run].iter().map(|(s, x, _)| (*s, x.clone())).collect();
+            let modes = self.assemble(values, biggest, count, |s| {
+                let (_, x) = vectors.iter().min_by(|a, b| (a.0 - s).abs().total_cmp(&(b.0 - s).abs()))?;
+                Some(self.first_order_shape(&l, x))
+            });
+            // Every eigenvalue below the last mode's |s| lies within
+            // `|s| + τ` of the shift, so within the run's reach.
+            let last = modes.last().map_or(0.0, |m| C64::new(m.real, m.imag).abs());
+            if wanted >= count && modes.len() == count && last + tau < reach {
+                return Ok(modes);
+            }
+            krylov *= 2;
+            if krylov >= n {
+                return Ok(self.modes()?.into_iter().take(count).collect());
             }
         }
-        let reduced = Reduced::new(a);
-        let values = reduced.eigenvalues().ok_or_else(|| {
-            MbdError::new(
-                codes::MODAL_NOT_CONVERGED,
-                format!("modal analysis at t = {}: the eigenvalue iteration did not settle", self.time),
-                "check the model for loads many orders of magnitude apart",
-            )
-        })?;
-        let biggest = values.iter().fold(0.0_f64, |m, (re, im)| m.max(re.hypot(*im)));
+    }
+
+    /// The modes of eigenvalues `values` (all of the first-order matrix's
+    /// that matter, both of each conjugate pair): the zero floor at `biggest`,
+    /// one per conjugate pair, lowest `|s|` first, the first `count`. A
+    /// first shape of each eigenvalue from `first`; a repeated one's next
+    /// shapes from the pencil, kept mass-orthogonal to those found.
+    fn assemble(
+        &self,
+        values: Vec<(f64, f64)>,
+        biggest: f64,
+        count: usize,
+        first: impl Fn(C64) -> Option<Vec<C64>>,
+    ) -> Vec<Mode> {
         let floor = ZERO_EIGENVALUE * biggest;
         let mut s: Vec<C64> = values
             .into_iter()
@@ -733,6 +907,7 @@ impl Linearization {
                 .then(a.re.total_cmp(&b.re))
                 .then(a.im.total_cmp(&b.im))
         });
+        s.truncate(count);
 
         // (eigenvalue, shape, whether the shape is its own direction)
         let mut found: Vec<(C64, Vec<C64>, bool)> = Vec::with_capacity(s.len());
@@ -745,32 +920,47 @@ impl Linearization {
                 .map(|(_, v, _)| v)
                 .collect();
             let repeats = found.iter().filter(|(s2, _, own)| !*own && same(*s2)).count();
-            // A first shape of its eigenvalue from the reduced first-order
-            // matrix (O(d²)); a repeated one's next shapes from the pencil,
-            // kept mass-orthogonal to those found.
-            let shape = if mates.is_empty() {
-                Some(self.first_order_shape(&reduced, &l, sk))
-            } else {
-                self.shape(sk, &mates)
-            };
+            let shape = if mates.is_empty() { first(sk) } else { self.shape(sk, &mates) };
             let shape = match shape {
                 Some(v) => (v, true),
-                None => (mates[repeats % mates.len()].clone(), false),
+                None if !mates.is_empty() => (mates[repeats % mates.len()].clone(), false),
+                None => (vec![C64::ZERO; self.mass.len()], false),
             };
             found.push((sk, shape.0, shape.1));
         }
-        Ok(found.iter().map(|(s, v, _)| self.mode(*s, v)).collect())
+        found.iter().map(|(s, v, _)| self.mode(*s, v)).collect()
+    }
+
+    /// The Cholesky factor of the reduced mass.
+    fn mass_factor(&self) -> Result<Vec<Vec<f64>>, MbdError> {
+        cholesky(&self.mass).ok_or_else(|| {
+            MbdError::new(
+                codes::DYNAMICS_SINGULAR,
+                format!(
+                    "modal analysis at t = {}: a motion the joints allow carries no inertia",
+                    self.time
+                ),
+                "give every free body positive mass and inertia about every axis it can turn about",
+            )
+        })
+    }
+
+    fn not_settled(&self) -> MbdError {
+        MbdError::new(
+            codes::MODAL_NOT_CONVERGED,
+            format!("modal analysis at t = {}: the eigenvalue iteration did not settle", self.time),
+            "check the model for loads many orders of magnitude apart",
+        )
     }
 
     /// The shape of eigenvalue `s` by inverse iteration on `s²M + sC + K`,
     /// mass-orthogonal to `mates` (the shapes already found for the same
     /// eigenvalue); `None` when no eigenvector is left beside them.
-    /// The shape of eigenvalue `s` from the eigenvector `[ξ; s·ξ]` of the
-    /// first-order matrix in the Cholesky coordinates `ξ = Lᵀ·z`
-    /// ([`Reduced::eigenvector`]), scaled to unit mass norm.
-    fn first_order_shape(&self, reduced: &Reduced, l: &[Vec<f64>], s: C64) -> Vec<C64> {
+    /// The shape from an eigenvector `x = [ξ; s·ξ]` of the first-order
+    /// matrix in the Cholesky coordinates `ξ = Lᵀ·z`, scaled to unit mass
+    /// norm.
+    fn first_order_shape(&self, l: &[Vec<f64>], x: &[C64]) -> Vec<C64> {
         let d = self.mass.len();
-        let x = reduced.eigenvector(s, SHAPE_SWEEPS);
         // z = L⁻ᵀ·ξ: back substitution on the upper triangular Lᵀ.
         let mut z = x[..d].to_vec();
         for i in (0..d).rev() {
