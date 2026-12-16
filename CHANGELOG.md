@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Modal energy distribution in one coloured pass
+
+- `energy_distribution` (and a modal study with `energy`) differenced
+  every load along each mode's shape: modes × loads × 48 evaluations. A
+  200-body chain with a spring-damper on every joint took 41 s, 100 bodies
+  3.2 s.
+- Now every load's derivatives in the pose and the velocity come from one
+  pass:
+  - Each force element is applied alone to one scratch vector, and read
+    back at its bodies; gravity is evaluated the same way.
+  - The pass covers every body coordinate a colour group at a time, as the
+    static modal analysis does.
+  - A mode's shares are then quadratic forms of those derivatives in its
+    shape.
+- The 200-body chain now takes 1.4 s and 100 bodies 0.27 s.
+- The shares agree with MuJoCo as before or better: the cart pendulum to
+  1.6e-11 (was 4.5e-11), the spatial chain to 1.7e-9.
+
 ### Linearization in motion by implicit differentiation
 
 - `linearize_in_motion` (modes in motion, the Campbell diagram, plants in

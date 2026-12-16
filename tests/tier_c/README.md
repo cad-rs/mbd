@@ -535,7 +535,7 @@ worst difference:
 | case | modes | worst share difference, MuJoCo 4.0.1 | tolerance |
 |---|---|---|---|
 | `modal_double_pendulum` | 2 | 8.9e-16 | 1e-7 |
-| `modal_cart_pendulum` | 2 | 4.5e-11 | 1e-7 |
+| `modal_cart_pendulum` | 2 | 1.6e-11 | 1e-7 |
 | `modal_spatial_chain` | 4 | 1.7e-9 | 1e-7 |
 | `modal_gyroscope` | 2 | 4.4e-16 | 1e-7 |
 
@@ -554,7 +554,7 @@ along its free spin. Every equilibrium along that spin is as good, but the
 world-frame parts of the kinetic shares turn with it, by up to 2.0e-5. So
 through the study only the shares that do not depend on it are compared:
 each body's total, and the strain and dissipation shares. They agree to
-8.9e-16, 4.5e-11, 4.8e-10 and 4.4e-16.
+8.9e-16, 1.6e-11, 4.8e-10 and 4.4e-16.
 
 ### Linear plants
 

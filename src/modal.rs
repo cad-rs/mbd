@@ -121,7 +121,7 @@ const STEPS: usize = 12;
 /// larger than [`FIRST_STEP`]: a body turned or moved on its own pulls at
 /// its joints, so the imbalance it leaves has the constraint forces'
 /// rounding in it, and the tableau needs steps well above that floor.
-const COLOURED_FIRST_STEP: f64 = 1.0e-2;
+pub(crate) const COLOURED_FIRST_STEP: f64 = 1.0e-2;
 
 /// How far the first step shrinks, at most, to keep every contact point
 /// and joint stop on the side of touching it is at.
@@ -271,7 +271,7 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
         &problem,
         &coloring,
         |t| body_rows(&problem, &coloring, t),
-        |e| first_step_from(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, &problem.retract(params, &scaled(e, h)), &rest)),
+        |e| first_step(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, &problem.retract(params, &scaled(e, h)), &rest)),
         |e, h| {
             let plus = net(&problem.retract(params, &scaled(e, h)))?;
             let minus = net(&problem.retract(params, &scaled(e, -h)))?;
@@ -282,7 +282,7 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
         &problem,
         &coloring,
         |t| body_rows(&problem, &coloring, t),
-        |e| first_step_from(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, params, &problem.twists(&scaled(e, h)))),
+        |e| first_step(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, params, &problem.twists(&scaled(e, h)))),
         |e, h| {
             let plus = applied(params, &problem.twists(&scaled(e, h)))?;
             let minus = applied(params, &problem.twists(&scaled(e, -h)))?;
@@ -425,7 +425,7 @@ pub(crate) fn motion_linearization(
         r.extend(held[t].iter().map(|k| n + k));
         r
     };
-    let first = |moved: &dyn Fn(f64) -> Result<Vec<bool>, MbdError>| first_step_from(COLOURED_FIRST_STEP, &base, moved);
+    let first = |moved: &dyn Fn(f64) -> Result<Vec<bool>, MbdError>| first_step(COLOURED_FIRST_STEP, &base, moved);
     let f_q = coloured_derivative(
         &problem,
         &coloring,
@@ -532,7 +532,7 @@ pub(crate) fn free_bodies(problem: &Problem) -> Vec<BodyId> {
 /// step `first(e)` allows. `rows(t)` are the rows body slot `t` enters;
 /// every row sees one perturbed coordinate, so a group's quotient holds
 /// each of its coordinates' column. As `(row, coordinate, value)` entries.
-fn coloured_derivative(
+pub(crate) fn coloured_derivative(
     problem: &Problem,
     coloring: &Coloring,
     rows: impl Fn(usize) -> Vec<usize>,
@@ -562,7 +562,7 @@ fn coloured_derivative(
 
 /// The rows of the body loads slot `t`'s pose or velocity enters: its own
 /// and its neighbours' six.
-fn body_rows(problem: &Problem, coloring: &Coloring, t: usize) -> Vec<usize> {
+pub(crate) fn body_rows(problem: &Problem, coloring: &Coloring, t: usize) -> Vec<usize> {
     coloring.neighbors[t]
         .iter()
         .filter_map(|&s| problem.col_of[s])
@@ -584,7 +584,7 @@ fn constraint_rows(problem: &Problem) -> Vec<Vec<usize>> {
 }
 
 /// `A·x` of entries `A`, `rows` long.
-fn apply(a: &[(usize, usize, f64)], x: &[f64], rows: usize) -> Vec<f64> {
+pub(crate) fn apply(a: &[(usize, usize, f64)], x: &[f64], rows: usize) -> Vec<f64> {
     let mut y = vec![0.0; rows];
     for &(r, c, v) in a {
         y[r] += v * x[c];
@@ -673,14 +673,9 @@ pub(crate) fn loaded(problem: &Problem, p: &[f64], v: &[Twist]) -> Result<Vec<bo
     Ok(on)
 }
 
-/// The first difference step: [`FIRST_STEP`], quartered until a step
-/// either way along the direction leaves [`loaded`] as it is at `base`.
-pub(crate) fn first_step(base: &[bool], moved: impl Fn(f64) -> Result<Vec<bool>, MbdError>) -> Result<f64, MbdError> {
-    first_step_from(FIRST_STEP, base, moved)
-}
-
-/// [`first_step`] from `h`.
-fn first_step_from(mut h: f64, base: &[bool], moved: impl Fn(f64) -> Result<Vec<bool>, MbdError>) -> Result<f64, MbdError> {
+/// The first difference step: `h`, quartered until a step either way
+/// along the direction leaves [`loaded`] as it is at `base`.
+pub(crate) fn first_step(mut h: f64, base: &[bool], moved: impl Fn(f64) -> Result<Vec<bool>, MbdError>) -> Result<f64, MbdError> {
     while h > SMALLEST_FIRST_STEP && (moved(h)? != base || moved(-h)? != base) {
         h *= 0.25;
     }

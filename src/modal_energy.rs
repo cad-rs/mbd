@@ -40,6 +40,13 @@
 //!   loads in the velocities. A mode nothing damps, or one at 0 Hz, has
 //!   `None`.
 //!
+//! The derivatives come from one pass over every load at once. Each force
+//! element's loads are evaluated alone (gravity's too), and differenced
+//! over every body coordinate a colour group of bodies at a time, as the
+//! static modal analysis does. A mode's shares are then quadratic forms of
+//! them in its shape, so the cost grows with the model, not with its modes
+//! times its loads.
+//!
 //! The shares are those of the static linearization ([`modal_analysis`]).
 //! Friction does not enter, as it does not enter that. A modal study with
 //! `energy` ([`Analysis::Modal`]) puts them on every frame.
@@ -53,12 +60,15 @@ use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::body::BodyId;
-use crate::dynamics::{accelerations, applied_forces, flatten};
+use crate::dynamics::{accelerations, flatten, loads_by_source};
 use crate::error::{codes, MbdError};
 use crate::force::ForceId;
-use crate::friction::Loads;
+use crate::integrate::{element_slots, Coloring};
 use crate::kinematics::{check_state, KinematicState, Problem, Twist, BODY_TWIST};
-use crate::modal::{first_step, free_bodies, frictionless, loaded, quotient, ridders, ModalAnalysis, Mode};
+use crate::modal::{
+    coloured_derivative, first_step, free_bodies, frictionless, loaded, quotient, ModalAnalysis, Mode,
+    COLOURED_FIRST_STEP,
+};
 use crate::system::System;
 
 /// How one mode's energy is shared out (see the module notes). Each share
@@ -135,67 +145,136 @@ pub fn energy_distribution(
         return Err(mismatch("another basis"));
     }
     let params = &state.params;
-    let j = problem.jacobian(params);
-    let allowed = |u: &[f64]| j.iter().all(|row| dot(row, u).abs() <= 1e-6 * dot(row, row).sqrt().max(1.0));
+    let j = problem.jacobian_sparse(params);
+    let allowed = |u: &[f64]| {
+        j.rows.iter().all(|row| {
+            let along: f64 = row.iter().map(|&(c, v)| v * u[c]).sum();
+            let size: f64 = row.iter().map(|&(_, v)| v * v).sum::<f64>().sqrt();
+            along.abs() <= 1e-6 * size.max(1.0)
+        })
+    };
     if !analysis.linearization.basis.iter().all(|u| allowed(u)) {
         return Err(mismatch("motions the joints do not allow"));
     }
     let rest = vec![Twist::default(); problem.n_bodies()];
     let at_rest = loaded(&problem, params, &rest)?;
 
-    // One system per load, and one with none for the coasting motion.
-    let mut systems: Vec<(Source, System)> = Vec::new();
+    // The loads, gravity first, then the force elements; and the system with
+    // none, for the coasting motion.
+    let mut sources: Vec<(Source, Vec<usize>)> = Vec::new();
     if lin.gravity.is_some() {
-        let mut only = lin.clone();
-        only.forces.clear();
-        systems.push((Source::Gravity, only));
+        sources.push((Source::Gravity, (0..problem.n_bodies()).collect()));
     }
-    for id in lin.forces.keys() {
-        let mut only = lin.clone();
-        only.gravity = None;
-        only.forces.retain(|k, _| k == id);
-        systems.push((Source::Element(*id), only));
+    for (id, element) in &lin.forces {
+        sources.push((Source::Element(*id), element_slots(&problem, element)));
     }
     let mut unloaded = lin.clone();
     unloaded.gravity = None;
     unloaded.forces.clear();
-    let sources: Vec<(Source, Problem)> =
-        systems.iter().map(|(s, sys)| (*s, Problem::new(sys, time, &state.angles))).collect();
     let coasting = Problem::new(&unloaded, time, &state.angles);
-    let load = |p: &Problem, at: &[f64], v: &[Twist]| -> Result<Vec<f64>, MbdError> {
-        Ok(flatten(p, &applied_forces(p, at, v, Loads::NONE)?))
-    };
-    let held: Vec<Vec<f64>> = sources.iter().map(|(_, p)| load(p, params, &rest)).collect::<Result<_, _>>()?;
     let still = flatten(&coasting, &accelerations(&coasting, params, &rest)?.acc);
+    // Every load's loads as one compact vector: per load, the six rows of
+    // each of its slots, in order (`start[s]` where load `s` begins).
+    let slots: Vec<Vec<usize>> = sources.iter().map(|(_, s)| s.clone()).collect();
+    let start: Vec<usize> = slots
+        .iter()
+        .scan(0, |at, own| {
+            let here = *at;
+            *at += BODY_TWIST * own.len();
+            Some(here)
+        })
+        .collect();
+    let compact = |p: &[f64], v: &[Twist]| -> Result<Vec<f64>, MbdError> {
+        Ok(loads_by_source(&problem, p, v, &slots)?
+            .iter()
+            .flatten()
+            .flat_map(|t| t.to_array())
+            .collect())
+    };
+    let held = compact(params, &rest)?;
+    // The compact rows a body slot's pose or velocity enters: its own rows
+    // of gravity, and every row of each element it takes part in.
+    let mut enters: Vec<Vec<usize>> = vec![Vec::new(); problem.n_bodies()];
+    for ((source, own), &at) in sources.iter().zip(&start) {
+        match source {
+            Source::Gravity => {
+                for (i, &slot) in own.iter().enumerate() {
+                    enters[slot].extend(at + BODY_TWIST * i..at + BODY_TWIST * (i + 1));
+                }
+            }
+            Source::Element(_) => {
+                for &slot in own {
+                    enters[slot].extend(at..at + BODY_TWIST * own.len());
+                }
+            }
+        }
+    }
+
+    // The derivatives of every load in the pose and the velocity over every
+    // coordinate, a colour group of bodies at a time (the static modal
+    // analysis's differences, see `crate::modal`), sorted out per load as
+    // `(row, coordinate, value)` entries of `∂Q_s/∂q` and `∂Q_s/∂v`.
+    let coloring = Coloring::new(&problem);
+    let scaled = |e: &[f64], h: f64| -> Vec<f64> { e.iter().map(|x| x * h).collect() };
+    let per_load = |entries: Vec<(usize, usize, f64)>| -> Vec<Vec<(usize, usize, f64)>> {
+        let mut out = vec![Vec::new(); sources.len()];
+        for (r, c, v) in entries {
+            let s = start.partition_point(|&at| at <= r) - 1;
+            let (i, axis) = ((r - start[s]) / BODY_TWIST, (r - start[s]) % BODY_TWIST);
+            if let Some(base) = problem.col_of[slots[s][i]] {
+                out[s].push((base + axis, c, v));
+            }
+        }
+        out
+    };
+    let slopes = per_load(coloured_derivative(
+        &problem,
+        &coloring,
+        |t| enters[t].clone(),
+        |e| first_step(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, &problem.retract(params, &scaled(e, h)), &rest)),
+        |e, h| {
+            let plus = compact(&problem.retract(params, &scaled(e, h)), &rest)?;
+            let minus = compact(&problem.retract(params, &scaled(e, -h)), &rest)?;
+            Ok(quotient(&plus, &minus, h))
+        },
+    )?);
+    let drags = per_load(coloured_derivative(
+        &problem,
+        &coloring,
+        |t| enters[t].clone(),
+        |e| first_step(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, params, &problem.twists(&scaled(e, h)))),
+        |e, h| {
+            let plus = compact(params, &problem.twists(&scaled(e, h)))?;
+            let minus = compact(params, &problem.twists(&scaled(e, -h)))?;
+            Ok(quotient(&plus, &minus, h))
+        },
+    )?);
+    // `uᵀ·A·u` of entries `A`.
+    let quadratic = |a: &[(usize, usize, f64)], u: &[f64]| -> f64 { a.iter().map(|&(r, c, v)| u[r] * v * u[c]).sum() };
 
     // Per load, its strain and dissipation along a unit tangent `u`.
     let along = |u: &[f64]| -> Result<(Vec<f64>, Vec<f64>), MbdError> {
-        let scaled = |h: f64| -> Vec<f64> { u.iter().map(|x| x * h).collect() };
         let coast: Vec<f64> = flatten(&coasting, &accelerations(&coasting, params, &problem.twists(u))?.acc)
             .iter()
             .zip(&still)
             .map(|(a, b)| a - b)
             .collect();
-        let h_q = first_step(&at_rest, |h| loaded(&problem, &problem.retract(params, &scaled(h)), &rest))?;
-        let h_v = first_step(&at_rest, |h| loaded(&problem, params, &problem.twists(&scaled(h))))?;
         let mut strain = Vec::with_capacity(sources.len());
         let mut dissipation = Vec::with_capacity(sources.len());
-        for ((source, p), q0) in sources.iter().zip(&held) {
-            let slope = ridders(h_q, |h| {
-                let plus = load(p, &problem.retract(params, &scaled(h)), &rest)?;
-                let minus = load(p, &problem.retract(params, &scaled(-h)), &rest)?;
-                Ok(vec![dot(u, &quotient(&plus, &minus, h))])
-            })?[0];
-            strain.push(-slope - dot(q0, &coast));
+        for (s, ((source, own), &at)) in sources.iter().zip(&start).enumerate() {
+            // `Q_s(q₀)·coast`: the load at rest on the coasting acceleration.
+            let work: f64 = own
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &slot)| problem.col_of[slot].map(|base| (i, base)))
+                .map(|(i, base)| {
+                    (0..BODY_TWIST).map(|axis| held[at + BODY_TWIST * i + axis] * coast[base + axis]).sum::<f64>()
+                })
+                .sum();
+            strain.push(-quadratic(&slopes[s], u) - work);
             dissipation.push(match source {
                 Source::Gravity => 0.0,
-                Source::Element(_) => {
-                    -ridders(h_v, |h| {
-                        let plus = load(p, params, &problem.twists(&scaled(h)))?;
-                        let minus = load(p, params, &problem.twists(&scaled(-h)))?;
-                        Ok(vec![dot(u, &quotient(&plus, &minus, h))])
-                    })?[0]
-                }
+                Source::Element(_) => -quadratic(&drags[s], u),
             });
         }
         Ok((strain, dissipation))

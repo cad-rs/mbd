@@ -138,7 +138,11 @@ they cannot be differenced by colour groups. The equations of motion's
 residual can, with the accelerations held: its derivatives are coloured,
 and the accelerations' change is solved from the forward dynamics' saddle
 matrix (implicit differentiation). The 100-body chain's modes in motion
-take ≈ 0.54 s a frame (were 8.5 s).
+take ≈ 0.54 s a frame (were 8.5 s). The modal energy distribution went
+the same way: one coloured pass over every load at once (each force
+element applied alone to one scratch vector), then quadratic forms per
+mode. A 200-body chain with a spring-damper on every joint takes ≈ 1.4 s
+(was 41 s).
 
 State representation: position = translation + unit quaternion (same manifold
 as gcs); velocity/acceleration = translational + angular, **fixed at M1 to the

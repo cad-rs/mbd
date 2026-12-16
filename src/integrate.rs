@@ -73,6 +73,7 @@ use crate::dynamics::{
     applied_forces, dynamic_ic, flatten, inertias, output_frame, slot_twists, DynamicFrame,
 };
 use crate::error::{codes, MbdError};
+use crate::force::ForceElement;
 use crate::friction::{read_rows, Loads};
 use crate::kinematics::{joint_slots, KinematicState, Problem, BODY_TWIST};
 use crate::linalg::{inf_norm, RowFactor};
@@ -290,18 +291,7 @@ impl Coloring {
             couple(&group.slots);
         }
         for element in sys.forces.values() {
-            let mut slots: Vec<usize> = element
-                .markers()
-                .iter()
-                .map(|m| problem.slot_of[&sys.markers[m].body])
-                .collect();
-            if let Some((joint, _)) = element.measured_joint() {
-                slots.extend(joint_slots(sys, &problem.slot_of, joint));
-            }
-            if let Some(joint) = element.friction_joint() {
-                slots.extend(joint_slots(sys, &problem.slot_of, joint));
-            }
-            couple(&slots);
+            couple(&element_slots(problem, element));
         }
         let free = |s: usize| problem.col_of[s].is_some();
         let mut color = vec![usize::MAX; n];
@@ -327,6 +317,26 @@ impl Coloring {
             lambda_columns: read_rows(problem),
         }
     }
+}
+
+/// The body slots a force element's loads depend on and act on (ascending):
+/// its markers' bodies, and the bodies of the joint it measures or rubs.
+pub(crate) fn element_slots(problem: &Problem, element: &ForceElement) -> Vec<usize> {
+    let sys = problem.sys;
+    let mut slots: Vec<usize> = element
+        .markers()
+        .iter()
+        .map(|m| problem.slot_of[&sys.markers[m].body])
+        .collect();
+    if let Some((joint, _)) = element.measured_joint() {
+        slots.extend(joint_slots(sys, &problem.slot_of, joint));
+    }
+    if let Some(joint) = element.friction_joint() {
+        slots.extend(joint_slots(sys, &problem.slot_of, joint));
+    }
+    slots.sort_unstable();
+    slots.dedup();
+    slots
 }
 
 /// One step attempt from `from` to `problem.time`.
@@ -1052,7 +1062,7 @@ mod tests {
     use super::*;
     use crate::body::{Body, BodyId, Marker, MarkerId};
     use crate::driver::DriverSlot;
-    use crate::force::{Argument, ForceElement, ForceId, Function};
+    use crate::force::{Argument, ForceId, Function};
     use crate::joint::{Joint, JointId, JointKind};
     use glam::{DMat3, DQuat, DVec3};
 
