@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-16)
+
+Cams of every gcs curve, static sweeps of stiff contacts, and gcs 0.3.1.
+
+- **Cams of ellipses, splines and offset curves**: a cam profile takes
+  lines, arcs, ellipse arcs, splines (NURBS) and offset curves end to end,
+  or one closed curve alone, against knife-edge, roller and flat-faced
+  followers. They go through gcs's public curve API (cad-rs/gcs#4).
+  Checked against closed forms to 1e-12 m and better. A circle drawn as a
+  rational NURBS agrees with Chrono as the circle does.
+- **Faster**: a curve cam's contact evaluation takes a few microseconds,
+  ten times faster than when the cams first went in.
+- **Static sweeps of stiff contacts**: a quasi-static cam sweep runs with
+  contacts up to 1e10 N/m and every follower. Before, it failed from about
+  1e9 N/m. Every solve that found its steps before takes the same steps.
+- **gcs 0.3.1**, re-exported as `multibody::gcs`.
+- **Breaking (Rust only)**: `multibody::gcs` is gcs 0.3.1 (see its
+  "Upgrading from 0.2"); `ProfileSegment` has two new fields (`spline`,
+  `of`). System and study documents read as before.
 
 ### Faster curve cams
 
