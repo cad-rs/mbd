@@ -653,7 +653,7 @@ The figures are for Octave 11.3.0 with control 4.2.1.
 - The covariance comes from another algorithm (Bartels–Stewart in SLICOT
   against Smith's doubling here) and agrees as closely.
 - The tolerance leaves room for the plant's own numbers to move by a
-  solve's tolerance before the references need regenerating. After 0.8.2
+  solve's tolerance before the references need regenerating. In 0.9.0
   the static solve went sparse, moving the cart pendulum's equilibrium at
   rounding. The modal stiffness then went to coloured differences, a
   change of the differences' own size. Together they moved the cart

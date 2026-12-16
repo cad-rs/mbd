@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-16)
+
+Static equilibrium and modal analysis scale with the model. A static
+solve's work now grows with the number of bodies, as a dynamic step's
+does: a 100-body chain's equilibrium takes 0.12–0.2 s (was 18 s). Its
+modes take 0.29 s (was 0.93 s). Results move at rounding, and the
+linearizations at the size of their own differences. No API change.
 
 ### Static equilibrium on sparse matrices
 
