@@ -804,3 +804,51 @@ fn a_stiff_follower_is_swept_quasi_statically() {
         assert!(worst < 1e-12, "{name}: worst {worst:e} m");
     }
 }
+
+/// Knife edges on stiff curve cams (1e10 N/m), swept quasi-statically over
+/// a turn: a centred ellipse, where the edge rests at
+/// `1/√((w_x/a)² + (w_y/b)²)` along the cam-frame vertical `w`, and the
+/// eccentric circle drawn as a rational NURBS, as the circle. Less the sag
+/// `mg/(k·cos²α)` in both. Where such a cam falls away from the edge, the
+/// solve settles onto it, then hands back to Newton: 0.8.0 stopped there.
+#[test]
+fn stiff_knife_edges_ride_curve_cams() {
+    let k = 1.0e10;
+    let sag = |cos: f64| FOLLOWER * G / (k * cos * cos);
+    let (a, b) = (0.04, 0.028);
+    let ellipse = |t: f64| {
+        let w = up_in_cam(t);
+        let y = 1.0 / ((w.x / a).powi(2) + (w.y / b).powi(2)).sqrt();
+        let normal = DVec2::new(w.x * y / (a * a), w.y * y / (b * b)).normalize();
+        y - sag(normal.dot(w))
+    };
+    let (e, r) = (0.01, 0.04);
+    let circle = |t: f64| {
+        let th = RATE * t;
+        let y = e * th.sin() + (r * r - e * e * th.cos() * th.cos()).sqrt();
+        y - sag((y - e * th.sin()) / r)
+    };
+    let h = 0.5_f64.sqrt();
+    let corners = [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0)];
+    let points: Vec<DVec2> = corners.iter().map(|&(x, y)| DVec2::new(e, 0.0) + r * DVec2::new(x, y)).collect();
+    let spline = gcs::Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0],
+        weights: vec![1.0, h, 1.0, h, 1.0, h, 1.0, h, 1.0],
+    };
+    let cases = [
+        ("ellipse", ProfileSegment::ellipse(DVec2::ZERO, DVec2::new(a, 0.0), b), &ellipse as &dyn Fn(f64) -> f64),
+        ("NURBS circle", ProfileSegment::spline(spline, &points), &circle),
+    ];
+    for (name, segment, expected) in cases {
+        let sys = cam_rig(vec![segment], |m| ContactGeometry::Point { marker: m }, DQuat::IDENTITY, (expected(0.0), 0.0), linear(k, 0.0));
+        let result = run_study(&sys, &static_turn(0.004)).unwrap();
+        let worst = result
+            .frames
+            .iter()
+            .map(|f| (f.bodies[&BodyId(3)].position.y - expected(f.time)).abs())
+            .fold(0.0_f64, f64::max);
+        println!("stiff knife edge on the {name}: worst {worst:.2e} m");
+        assert!(worst < 1e-12, "{name}: worst {worst:e} m");
+    }
+}

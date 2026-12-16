@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Stiff knife edges on curve cams
+
+- 0.8.0 said a quasi-static sweep runs with contacts up to 1e10 N/m and
+  every follower. A knife edge on a curve cam (an ellipse, a spline) still
+  stopped from 1e9 N/m where the cam falls away. A sweep of six cams
+  (circle, ellipse, tilted ellipse, NURBS circle, closed spline, tangent
+  cam), three followers and three stiffnesses (1e7, 1e9, 1e10 N/m) fails
+  36 of 54 on 0.7.0, 8 on 0.8.0, and none now. Two causes:
+  - **Settling never handed back to Newton.** Once the edge had settled
+    onto the cam, the regularized settling steps closed in by a third an
+    iteration and ran out of iterations. Each settling iteration now tries
+    Newton's step first (on the fine differences, under Armijo's
+    condition), and stops settling when it is taken.
+  - **The force tolerance's floor was a little tight.** The contact's own
+    geometry rounds too (the cam's turn, its nearest point), so the floor
+    is now 16 ulps of `|K|·|q|` (was 4): about 5e-7 N at 1e10 N/m and 5 cm,
+    1e-16 m of position.
+- Every result is the same but for the ellipse under a flat face, which
+  settles, at rounding (1.7e-15 m before, 9.9e-16 m now), and the earlier
+  stiff sweep's worst values (now 2.7e-13, 3.5e-13 and 1.4e-15 m).
+- Tier A (`stiff_knife_edges_ride_curve_cams`): a knife edge at 1e10 N/m
+  on a centred ellipse, against `1/√((w_x/a)² + (w_y/b)²)`, and on the
+  eccentric circle as a NURBS, against the circle, each less the sag:
+  3.2e-13 and 3.5e-13 m. 0.8.0 stops on both.
+- Known limit: a follower authored far above its cam can be carried
+  through a thin one by settling's growing steps. Author it on or near
+  the cam.
+
 ## 0.8.0 (2026-12-16)
 
 Cams of every gcs curve, static sweeps of stiff contacts, and gcs 0.3.1.

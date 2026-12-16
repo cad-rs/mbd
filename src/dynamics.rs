@@ -86,8 +86,10 @@ const KINK_STEP: f64 = 1.0e-9;
 /// Static equilibrium: the imbalance a pose can be told to, in units of
 /// rounding: a coordinate is known to an ulp or so, which a stiffness `K`
 /// turns into `|K|·ε·|q|` of force (a contact of 1e10 N/m at 5 cm, about
-/// 1e-7 N). The force tolerance is never tighter than this many of those.
-const RESOLUTION_ULPS: f64 = 4.0;
+/// 1e-7 N). The force tolerance is never tighter than this many of those:
+/// the contact's own geometry (a cam's turn, its nearest point) rounds a
+/// few times over.
+const RESOLUTION_ULPS: f64 = 16.0;
 
 /// Static equilibrium: largest rotation (rad) one Newton step may apply to a
 /// body.
@@ -1218,38 +1220,44 @@ pub fn static_equilibrium(
             Ok((pose, trial_lambda, merit(&tf, &tphi)))
         };
         let mut next = None;
-        match settling {
-            None => {
-                // Newton, with a backtracking line search; where it finds no
-                // step, once more on the stiffness differenced finely, solved
-                // with its constraints scaled to it (`solve_static_saddle`).
-                for fine in [false, true] {
-                    let solve = if fine {
-                        k = stiffness(KINK_STEP)?;
-                        solve_static_saddle
-                    } else {
-                        solve_saddle
-                    };
-                    match solve(&problem, &triplets_from_dense(&k), &jacobian, &f, &neg_phi, "static equilibrium") {
-                        Ok(solution) => {
-                            let (step, dl, reach) = limit_rotation(&problem, solution);
-                            let mut scale = 1.0;
-                            for _ in 0..12 {
-                                let (pose, l, value) = trial(&step, &dl, scale)?;
-                                if value < current * (1.0 - 2.0 * SUFFICIENT_FALL * scale * reach) {
-                                    next = Some((pose, l));
-                                    break;
-                                }
-                                scale *= 0.5;
-                            }
+        // Newton, with a backtracking line search; where it finds no step,
+        // once more on the stiffness differenced finely, solved with its
+        // constraints scaled to it (`solve_static_saddle`). While settling,
+        // the fine one alone: once what settles has come to rest on
+        // something, Newton's step is good again, and settling stops.
+        let attempts: &[bool] = if settling.is_some() { &[true] } else { &[false, true] };
+        for &fine in attempts {
+            let solve = if fine {
+                if settling.is_none() {
+                    k = stiffness(KINK_STEP)?;
+                }
+                solve_static_saddle
+            } else {
+                solve_saddle
+            };
+            match solve(&problem, &triplets_from_dense(&k), &jacobian, &f, &neg_phi, "static equilibrium") {
+                Ok(solution) => {
+                    let (step, dl, reach) = limit_rotation(&problem, solution);
+                    let mut scale = 1.0;
+                    for _ in 0..12 {
+                        let (pose, l, value) = trial(&step, &dl, scale)?;
+                        if value < current * (1.0 - 2.0 * SUFFICIENT_FALL * scale * reach) {
+                            next = Some((pose, l));
+                            break;
                         }
-                        Err(e) => stalled = Some(e),
-                    }
-                    if next.is_some() {
-                        break;
+                        scale *= 0.5;
                     }
                 }
-                if next.is_none() {
+                Err(e) => stalled = Some(e),
+            }
+            if next.is_some() {
+                settling = None;
+                break;
+            }
+        }
+        if next.is_none() {
+            match settling {
+                None => {
                     // Settle from here: the first step travels SETTLE_FIRST
                     // at the acceleration the imbalance gives.
                     let mass = mass_triplets(&problem, &inertias(sys, &params));
@@ -1260,39 +1268,39 @@ pub fn static_equilibrium(
                     settling = Some(if drift > 0.0 { SETTLE_FIRST / drift } else { SETTLE_FIRST * SETTLE_FIRST });
                     continue;
                 }
-            }
-            Some(h) => {
-                settled += 1;
-                if settled > SETTLE_MAX_ITER {
-                    break;
-                }
-                let mass = mass_triplets(&problem, &inertias(sys, &params));
-                let mut h = h;
-                for _ in 0..SETTLE_RETRIES {
-                    let mut regularized = k.clone();
-                    for &(r, c, v) in &mass {
-                        regularized[r][c] += v / h;
+                Some(h) => {
+                    settled += 1;
+                    if settled > SETTLE_MAX_ITER {
+                        break;
                     }
-                    let solved = solve_static_saddle(
-                        &problem,
-                        &triplets_from_dense(&regularized),
-                        &jacobian,
-                        &f,
-                        &neg_phi,
-                        "static settling",
-                    );
-                    if let Ok(solution) = solved {
-                        let (step, dl, _) = limit_rotation(&problem, solution);
-                        let (pose, l, value) = trial(&step, &dl, 1.0)?;
-                        if value <= SETTLE_GROWTH * current {
-                            next = Some((pose, l));
-                            h *= SETTLE_LONGER;
-                            break;
+                    let mass = mass_triplets(&problem, &inertias(sys, &params));
+                    let mut h = h;
+                    for _ in 0..SETTLE_RETRIES {
+                        let mut regularized = k.clone();
+                        for &(r, c, v) in &mass {
+                            regularized[r][c] += v / h;
                         }
+                        let solved = solve_static_saddle(
+                            &problem,
+                            &triplets_from_dense(&regularized),
+                            &jacobian,
+                            &f,
+                            &neg_phi,
+                            "static settling",
+                        );
+                        if let Ok(solution) = solved {
+                            let (step, dl, _) = limit_rotation(&problem, solution);
+                            let (pose, l, value) = trial(&step, &dl, 1.0)?;
+                            if value <= SETTLE_GROWTH * current {
+                                next = Some((pose, l));
+                                h *= SETTLE_LONGER;
+                                break;
+                            }
+                        }
+                        h /= SETTLE_SHORTER;
                     }
-                    h /= SETTLE_SHORTER;
+                    settling = Some(h);
                 }
-                settling = Some(h);
             }
         }
         let Some((pose, l)) = next else {
