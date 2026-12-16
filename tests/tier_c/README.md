@@ -493,7 +493,7 @@ The deviation is measured relative to the spectral radius:
 
 | case | spectral radius (1/s) | worst \|Δs\| / radius, MuJoCo 4.0.1 | tolerance |
 |---|---|---|---|
-| `modal_double_pendulum` | 10.03 | 8.4e-14 | 1e-12 |
+| `modal_double_pendulum` | 10.03 | 8.5e-14 | 1e-12 |
 | `modal_cart_pendulum` | 12.93 | 2.3e-11 | 1e-10 |
 | `modal_spatial_chain` | 47.81 | 6.3e-10 | 5e-9 |
 | `modal_gyroscope` | 12.65 | 1.1e-11 | 1e-10 |
@@ -655,9 +655,9 @@ covariance, this crate must refuse with `unbounded_response`.
 
 | case | solved directly | `freqresp` | white-noise covariance | tolerance |
 |---|---|---|---|---|
-| `plant_double_pendulum` | 1.5e-15 | 1.9e-15 | unbounded both sides (undamped) | 1e-10 |
-| `plant_cart_pendulum` | 3.0e-16 | 1.1e-15 | 6.5e-15 | 1e-10 |
-| `plant_spatial_chain` | 4.1e-15 | 1.1e-15 | unbounded both sides (free spin) | 1e-10 |
+| `plant_double_pendulum` | 4.6e-15 | 3.6e-15 | unbounded both sides (undamped) | 1e-10 |
+| `plant_cart_pendulum` | 9.7e-16 | 1.2e-15 | 5.5e-15 | 1e-10 |
+| `plant_spatial_chain` | 1.6e-15 | 2.0e-15 | unbounded both sides (free spin) | 1e-10 |
 | `plant_gyroscope` | 2.0e-15 | 3.4e-15 | unbounded both sides (free spin) | 1e-10 |
 
 Each case also runs as a study with that white noise

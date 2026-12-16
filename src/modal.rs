@@ -106,7 +106,7 @@ use crate::force::ForceElement;
 use crate::friction::Loads;
 use crate::integrate::Coloring;
 use crate::kinematics::{check_state, null_space_basis, KinematicState, Problem, Twist, BODY_TWIST};
-use crate::linalg::{inf_norm, RowFactor};
+use crate::linalg::{dot, inf_norm, RowFactor};
 use crate::system::System;
 
 /// The out-of-balance load, relative to the largest applied load (floor
@@ -711,10 +711,17 @@ fn reduced_mass(problem: &Problem, params: &[f64], basis: &[Vec<f64>]) -> Vec<Ve
             flatten(problem, &p)
         })
         .collect();
-    basis
-        .iter()
-        .map(|u| momenta.iter().map(|p| dot(u, p)).collect())
-        .collect()
+    // Symmetric: the upper triangle, mirrored.
+    let d = basis.len();
+    let mut mass = vec![vec![0.0; d]; d];
+    for a in 0..d {
+        for b in a..d {
+            let v = dot(&basis[a], &momenta[b]);
+            mass[a][b] = v;
+            mass[b][a] = v;
+        }
+    }
+    mass
 }
 
 /// Per free body, `linear(slot) × x_linear` and `angular(slot) × x_angular`
@@ -1114,9 +1121,6 @@ fn not_in_equilibrium(detail: String) -> MbdError {
     )
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
 
 /// The central difference quotient `(plus − minus)/2h`.
 pub(crate) fn quotient(plus: &[f64], minus: &[f64], h: f64) -> Vec<f64> {

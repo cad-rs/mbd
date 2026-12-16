@@ -947,7 +947,7 @@ pub(crate) fn null_space_basis(j: &SparseRows) -> Option<Vec<Vec<f64>>> {
         let mut v = project(p)?;
         for _ in 0..2 {
             for q in &basis {
-                let c: f64 = q.iter().zip(&v).map(|(a, b)| a * b).sum();
+                let c = crate::linalg::dot(q, &v);
                 v.iter_mut().zip(q).for_each(|(vi, qi)| *vi -= c * qi);
             }
         }

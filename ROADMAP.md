@@ -150,7 +150,11 @@ is what is left, O(d³). The lowest few modes alone skip it: shift-invert
 Arnoldi on the first-order matrix from just below zero
 (`Linearization::lowest_modes`, a study's `lowest`). The lowest 10 of 200
 degrees of freedom take ≈ 40 ms (all of them ≈ 0.34 s), and agree with
-all of them to 5e-11.
+all of them to 5e-11. After 0.12.0 the linearization's dense reductions
+(`NᵀMN`, `NᵀKN`, `NᵀCN` and the basis's Gram–Schmidt, `O(n·d²)` inner
+products) were summed in four lanes, which lets them vectorize, and the
+mass was reduced symmetrically. A 400-body chain's linearization takes
+≈ 0.9 s (was 1.4 s). What is left there is the dense basis itself.
 
 State representation: position = translation + unit quaternion (same manifold
 as gcs); velocity/acceleration = translational + angular, **fixed at M1 to the

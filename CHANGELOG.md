@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Faster dense reductions in the linearization
+
+- A linearization reduces the mass, stiffness and damping to the basis of
+  the motions the joints allow. Together with the basis's own
+  Gram–Schmidt, that is `O(n·d²)` inner products. Each was summed in one
+  sequential chain, which does not vectorize. They are now summed in four
+  interleaved lanes (`linalg::dot`), and the mass is reduced
+  symmetrically (its upper triangle, mirrored).
+- A 400-body chain's linearization takes 0.9 s (was 1.4 s). The mass
+  reduction is 5.6 times faster and the stiffness and damping reductions
+  2.5 times. At 200 bodies it takes 0.27 s (was 0.37 s).
+- Results move at rounding only: the Octave plant checks stay within
+  5e-15, and the modes against MuJoCo do not change at the digits shown.
+
 ## 0.12.0 (2026-12-16)
 
 Modal analysis for large models.
