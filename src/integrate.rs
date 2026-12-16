@@ -250,12 +250,14 @@ struct Eval {
 /// neighbours, so bodies more than two links apart can be perturbed in one
 /// residual evaluation and every row still sees one perturbed column —
 /// the same differences as perturbing column by column (Curtis–Powell–Reid).
-/// A chain needs three colours, whatever its length.
-struct Coloring {
+/// A chain needs three colours, whatever its length. The static solve's
+/// tangent stiffness is differenced on the same groups: its rows couple the
+/// same bodies.
+pub(crate) struct Coloring {
     /// Free body slots per colour.
-    groups: Vec<Vec<usize>>,
+    pub(crate) groups: Vec<Vec<usize>>,
     /// Closed neighbourhood of every slot (itself included).
-    neighbors: Vec<Vec<usize>>,
+    pub(crate) neighbors: Vec<Vec<usize>>,
     /// The multiplier columns the iteration matrix needs beyond `Jᵀ`:
     /// where a load-dependent joint friction makes `Q` depend on `λ`
     /// ([`crate::friction`]). Empty without such friction, and then the
@@ -264,7 +266,7 @@ struct Coloring {
 }
 
 impl Coloring {
-    fn new(problem: &Problem) -> Self {
+    pub(crate) fn new(problem: &Problem) -> Self {
         let sys = problem.sys;
         let n = problem.n_bodies();
         let mut adj: Vec<BTreeSet<usize>> = (0..n).map(|s| BTreeSet::from([s])).collect();

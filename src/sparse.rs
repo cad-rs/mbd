@@ -31,6 +31,11 @@ use std::collections::BTreeSet;
 /// Relative regularization of the body block.
 const DELTA_A: f64 = 1.0e-13;
 
+/// A definite factorization ([`SaddleFactor::definite`]): the least body
+/// pivot, relative to its diagonal entry, that does not mark the body block
+/// singular.
+const DEFINITE_PIVOT: f64 = 1.0e-10;
+
 /// A constraint pivot below this fraction of its row's scale marks the row
 /// redundant (relative singular value ≈ 1e-5: a dependent row's pivot is
 /// rounding, ~1e-12 of the scale).
@@ -84,6 +89,7 @@ impl SparseRows {
     }
 
     /// From dense rows (exact zeros dropped).
+    #[cfg(test)]
     pub(crate) fn from_dense(rows: &[Vec<f64>], n_cols: usize) -> Self {
         Self {
             n_cols,
@@ -105,6 +111,7 @@ impl SparseRows {
 pub(crate) type Triplets = Vec<(usize, usize, f64)>;
 
 /// Dense rows as triplets (exact zeros dropped).
+#[cfg(test)]
 pub(crate) fn triplets_from_dense(rows: &[Vec<f64>]) -> Triplets {
     let mut t = Vec::new();
     for (i, row) in rows.iter().enumerate() {
@@ -115,6 +122,21 @@ pub(crate) fn triplets_from_dense(rows: &[Vec<f64>]) -> Triplets {
         }
     }
     t
+}
+
+/// `[A Jᵀ; J 0]·x` (`A` as `n × n` triplets, as they are: not symmetrized).
+pub(crate) fn saddle_mul(n: usize, a: &[(usize, usize, f64)], j: &SparseRows, x: &[f64]) -> Vec<f64> {
+    let mut y = vec![0.0; x.len()];
+    for &(r, c, v) in a {
+        y[r] += v * x[c];
+    }
+    for (k, row) in j.rows.iter().enumerate() {
+        for &(c, v) in row {
+            y[c] += v * x[n + k];
+            y[n + k] += v * x[c];
+        }
+    }
+    y
 }
 
 /// The dense rows of `[A Jᵀ; J 0]` (`A` as `n × n` triplets): the dense,
@@ -435,6 +457,20 @@ impl SaddleFactor {
     /// this ordering (a non-positive body pivot, a zero pivot): use the
     /// dense path.
     pub(crate) fn new(n: usize, a: &[(usize, usize, f64)], j: &SparseRows) -> Option<Self> {
+        Self::build(n, a, j, false)
+    }
+
+    /// [`SaddleFactor::new`] for an `A` that should be positive definite on
+    /// its own (an augmented static stiffness): no regularization, and
+    /// `None` where a body pivot falls to [`DEFINITE_PIVOT`] of its
+    /// diagonal entry, as along a direction nothing holds. The shift would
+    /// otherwise let such a direction through with a step of rounding over
+    /// the shift.
+    pub(crate) fn definite(n: usize, a: &[(usize, usize, f64)], j: &SparseRows) -> Option<Self> {
+        Self::build(n, a, j, true)
+    }
+
+    fn build(n: usize, a: &[(usize, usize, f64)], j: &SparseRows, definite: bool) -> Option<Self> {
         let m = j.len();
         let mut diag = vec![0.0; n];
         let mut entries: Vec<(usize, usize, f64)> = Vec::with_capacity(2 * a.len() + 4 * m * 12);
@@ -470,7 +506,9 @@ impl SaddleFactor {
             })
             .collect();
         let mut k_reg = k.clone();
-        k_reg.shift_diagonal(n, DELTA_A * a_max);
+        if !definite {
+            k_reg.shift_diagonal(n, DELTA_A * a_max);
+        }
         let drop_below: Vec<f64> = (0..n + m)
             .map(|i| {
                 if i < n {
@@ -483,7 +521,10 @@ impl SaddleFactor {
         let (ldl, dropped) = Ldl::factor(&k_reg, ordering(&k_reg, n), &drop_below)?;
         for (pos, &p) in ldl.perm.iter().enumerate() {
             let dk = ldl.d[pos];
-            if (p < n && dk <= 0.0) || (p >= n && dk > 0.0) {
+            if p < n && dk <= if definite { DEFINITE_PIVOT * diag[p].abs() } else { 0.0 } {
+                return None;
+            }
+            if p >= n && dk > 0.0 {
                 return None;
             }
         }
@@ -512,6 +553,18 @@ impl SaddleFactor {
     /// against the unregularized matrix. `None` when the refinement does not
     /// reach the tolerance (an inconsistent or singular system).
     pub(crate) fn solve(&self, top: &[f64], bottom: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+        self.solve_against(top, bottom, |x| self.k.mul(x))
+    }
+
+    /// [`SaddleFactor::solve`] refined against the matrix `mul` applies,
+    /// which the factored one approximates (as an unsymmetric `A` its
+    /// symmetric part).
+    pub(crate) fn solve_against(
+        &self,
+        top: &[f64],
+        bottom: &[f64],
+        mul: impl Fn(&[f64]) -> Vec<f64>,
+    ) -> Option<(Vec<f64>, Vec<f64>)> {
         let b: Vec<f64> = top.iter().chain(bottom).copied().collect();
         let scale = b
             .iter()
@@ -519,7 +572,7 @@ impl SaddleFactor {
             .max(f64::MIN_POSITIVE);
         let mut x = self.ldl.solve(&b);
         let residual = |x: &[f64]| -> (Vec<f64>, f64) {
-            let kx = self.k.mul(x);
+            let kx = mul(x);
             let r: Vec<f64> = b.iter().zip(&kx).map(|(bi, ki)| bi - ki).collect();
             let res = r.iter().fold(0.0_f64, |s, v| s.max(v.abs()));
             (r, res)
@@ -671,5 +724,40 @@ mod tests {
             .zip(&reference)
             .fold(0.0_f64, |w, (s, d)| w.max((s - d).abs()));
         assert!(worst < 1e-9, "sparse vs dense {worst:e}");
+    }
+
+    /// The definite factorization of a static step: two unit masses on a
+    /// line, the first tied to the ground by a joint row, the second to the
+    /// first by a spring, with no stiffness of their own along the joint.
+    /// `A` alone is singular (the plain one only factors it regularized);
+    /// augmented by `ρ·JᵀJ` it is definite, and refined against an
+    /// unsymmetric `A` it solves that one, as the dense path does. With the
+    /// spring gone the second mass is free, and the definite one declines.
+    #[test]
+    fn a_definite_factorization_solves_an_unsymmetric_step_and_declines_a_free_one() {
+        let j = SparseRows {
+            n_cols: 2,
+            rows: vec![vec![(0, 1.0)]],
+        };
+        let k = 3.0;
+        // An unsymmetric spring (a follower load's stiffness).
+        let a = vec![(0, 0, k), (0, 1, -k), (1, 0, -0.9 * k), (1, 1, k)];
+        let rho = k;
+        let augmented: Triplets = a.iter().copied().chain([(0, 0, rho)]).collect();
+        let (top, bottom) = ([0.4, 1.0], [0.2]);
+        let top_aug = [top[0] + rho * bottom[0], top[1]];
+        let f = SaddleFactor::definite(2, &augmented, &j).expect("definite");
+        let (x, mu) = f
+            .solve_against(&top_aug, &bottom, |x| saddle_mul(2, &augmented, &j, x))
+            .expect("refines");
+        let dense = dense_saddle(2, &a, &j);
+        let rhs = [top[0], top[1], bottom[0]];
+        let (reference, conflicts) = RowFactor::new(&dense, 3).solve(&rhs);
+        assert!(conflicts.is_empty());
+        for (s, d) in x.iter().chain(&mu).zip(&reference) {
+            assert!((s - d).abs() < 1e-14, "{s} vs {d}");
+        }
+        let free: Triplets = vec![(0, 0, k + rho)];
+        assert!(SaddleFactor::definite(2, &free, &j).is_none());
     }
 }

@@ -114,8 +114,14 @@ channel (**done**, after M3) made the per-step work sparse: owner-local
 Jacobian, coloured differences for the iteration matrix, a sparse LDLᵀ of
 the saddle-point systems with a constrained minimum-degree ordering (dense
 rank-revealing QR as the diagnosing fallback). A 100-body chain simulates
-one second in ≈ 2.3 s, 200 bodies in ≈ 6 s (`examples/scaling.rs`); one-off
-analyses (`diagnose`, static equilibrium, reactions) stay dense.
+one second in ≈ 2.3 s, 200 bodies in ≈ 6 s (`examples/scaling.rs`).
+Static equilibrium followed after 0.8.2: the tangent stiffness by the same
+coloured differences, the Newton step on the sparse factorization of the
+augmented Lagrangian `[K + ρ·JᵀJ  Jᵀ; J  0]` (a jointed part has no
+stiffness of its own along its joint, so `K` alone does not factor). The
+100-body chain's equilibrium takes ≈ 0.15 s, 200 bodies ≈ 0.4 s (dense, it
+took 18 s at 100 bodies and grew as the cube). The other one-off analyses
+(`diagnose`, reactions, modal) stay dense.
 
 State representation: position = translation + unit quaternion (same manifold
 as gcs); velocity/acceleration = translational + angular, **fixed at M1 to the

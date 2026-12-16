@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+### Static equilibrium on sparse matrices
+
+- A static solve now grows with the number of bodies, as a dynamic step
+  does.
+  - On the 100-body chain of `examples/scaling.rs`, which now times it,
+    it took 18 s and grew as the cube of the body count.
+  - It now takes 0.12–0.2 s there, 0.3–0.4 s for 200 bodies and 0.6 s for
+    400. A quasi-static sweep is that per frame.
+- Three parts were dense:
+  - **The tangent stiffness** was differenced column by column: two
+    imbalance evaluations per coordinate, each building a dense Jacobian.
+    It is now differenced a colour group of bodies at a time, on the
+    integrator's colouring, with the sparse Jacobian. Every entry is the
+    same to the bit: this was checked against the column-by-column
+    differences in every test.
+  - **The Newton step** went to the dense QR almost always (7 of 8 steps
+    on the chain). The sparse factorization needs a positive body block,
+    and a jointed part has no stiffness of its own along its joint. The
+    step is now solved on the sparse factorization of the augmented
+    Lagrangian `[K + ρ·JᵀJ  Jᵀ; J  0]`, which has the same solution, with
+    `ρ` the stiffness's largest diagonal entry. It is refined against the
+    unsymmetric matrix. Where that matrix is not definite (a direction
+    nothing holds, an unstable pose), the dense path decides, as before.
+  - **The reported multipliers and redundant rows** came from two dense
+    factorizations. Where the sparse factorization finds the joints' rows
+    independent, the multipliers are unique and are now solved sparse, as
+    the least squares of the balance with the dense path's equilibration.
+    Where rows are redundant, the dense path still names them and splits
+    the load at minimum norm, as before.
+- Results:
+  - Equilibria move only at rounding: the Tier C cart pendulum's pose
+    moves by 2e-15.
+  - The linearizations' Ridders differences amplify that. The cart
+    pendulum's plant moves by 3.2e-10 of its largest response, past the
+    1e-10 of the Octave check. Its Octave reference is regenerated; the
+    other three came out the same to the byte.
+  - Against MuJoCo, the cart pendulum's modes now agree to 4.3e-11 (was
+    2.3e-11) and its plant to 3.7e-10 (was 2.2e-10). Both are within
+    tolerance.
+  - The stiff cam sweeps' worst errors are now 6.3e-14 m (was 3.1e-14).
+  - Everything else is unchanged.
+
 ## 0.8.2 (2026-12-16)
 
 A fix to static equilibrium. A static solve could carry a part through a

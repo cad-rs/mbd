@@ -120,6 +120,9 @@ let result = run_study(&sys, &Study {
   falling away) or when it overshoots into a stiff contact. So a sweep
   seeded from the last pose follows a contact that opens and closes. A
   load nothing resists at all is still `dynamics_singular`.
+  - A solve's work grows with the number of bodies, as a dynamic step's
+    does: a 100-body chain's equilibrium takes about 0.15 s, 200 bodies
+    about 0.4 s.
   - Contacts up to 1e10 N/m are swept like soft ones, with a knife edge, a
     roller or a flat face, on cams of any gcs curve. Such a contact sags
     under a nanometre, finer than the stiffness's differences: where Newton

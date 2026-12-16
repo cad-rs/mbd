@@ -48,6 +48,7 @@ use crate::force::{Argument, ForceElement, Function};
 use crate::friction::{self, friction_report, reads_reactions, FrictionLoad, Loads};
 use crate::limit::LimitLoad;
 use crate::driver::DriverSlot;
+use crate::integrate::Coloring;
 use crate::jet::PlacedFrame;
 use crate::joint::{joint_coordinate, JointId};
 use crate::kinematics::{
@@ -55,7 +56,7 @@ use crate::kinematics::{
     KinematicState, Problem, Twist, BODY_PARAMS, BODY_TWIST,
 };
 use crate::linalg::{inf_norm, transpose, RowFactor};
-use crate::sparse::{dense_saddle, triplets_from_dense, SaddleFactor, SparseRows, Triplets};
+use crate::sparse::{dense_saddle, saddle_mul, SaddleFactor, SparseRows, Triplets};
 use crate::system::System;
 
 /// Below this length (m) a spring's line of action is undefined.
@@ -674,15 +675,20 @@ fn solve_saddle(
     solve_factored(problem, factor.as_ref(), a, j, top, bottom, what, 1.0)
 }
 
-/// [`solve_saddle`] for a static step once Newton has found none, `A` a
-/// tangent stiffness. Where the sparse factorization declines, the dense one
-/// is fed `J` scaled by a power of two near `A`'s largest entry (and `μ`
-/// scaled back): its rank test normalizes each row, and a contact of
-/// 1e10 N/m would otherwise leave the constraint entries of order 1 beside
-/// it below its threshold, two bodies' rows the contact couples alike, and
-/// the step at nothing. The scaling changes which of several solutions the
-/// dense solve picks along a free motion, so a solve that finds its steps
-/// without it never meets it.
+/// [`solve_saddle`] for a static step, `A` a tangent stiffness (with or
+/// without the settling's `M/h`). In turn:
+/// - the sparse factorization of `[A Jᵀ; J 0]` as it is;
+/// - the sparse factorization of the augmented Lagrangian
+///   ([`augmented_step`]), which takes a stiffness whose body blocks are
+///   singular, as a jointed part's translation is;
+/// - the dense, diagnosing one. Once Newton has found no step (`scaled`),
+///   it is fed `J` scaled by a power of two near `A`'s largest entry (and
+///   `μ` scaled back): its rank test normalizes each row, and a contact of
+///   1e10 N/m would otherwise leave the constraint entries of order 1
+///   beside it below its threshold, two bodies' rows the contact couples
+///   alike, and the step at nothing. The scaling changes which of several
+///   solutions the dense solve picks along a free motion, so a solve that
+///   finds its steps without it never meets it.
 fn solve_static_saddle(
     problem: &Problem,
     a: &[(usize, usize, f64)],
@@ -690,11 +696,59 @@ fn solve_static_saddle(
     top: &[f64],
     bottom: &[f64],
     what: &str,
+    scaled: bool,
 ) -> Result<SaddleSolution, MbdError> {
+    let n = problem.n_cols;
+    if let Some(factor) = SaddleFactor::new(n, a, j) {
+        if let Some((x, mu)) = factor.solve(top, bottom) {
+            let redundant = factor.redundant().to_vec();
+            return Ok(SaddleSolution { x, mu, redundant });
+        }
+    }
+    if let Some(solution) = augmented_step(n, a, j, top, bottom) {
+        return Ok(solution);
+    }
     let biggest = a.iter().fold(0.0_f64, |m, &(_, _, v)| m.max(v.abs()));
-    let scale = if biggest > 0.0 && biggest.is_finite() { biggest.log2().round().exp2() } else { 1.0 };
-    let factor = SaddleFactor::new(problem.n_cols, a, j);
-    solve_factored(problem, factor.as_ref(), a, j, top, bottom, what, scale)
+    let scale = if scaled && biggest > 0.0 && biggest.is_finite() { biggest.log2().round().exp2() } else { 1.0 };
+    solve_factored(problem, None, a, j, top, bottom, what, scale)
+}
+
+/// A static step `[A Jᵀ; J 0]·[x; μ] = [top; bottom]` on the sparse
+/// factorization of the augmented Lagrangian
+/// `[A + ρ·JᵀJ  Jᵀ; J  0]·[x; μ] = [top + ρ·Jᵀ·bottom; bottom]`, which has
+/// the same solution. A part held by a joint has no stiffness of its own
+/// along the joint (`A`'s body block is singular there, and the plain
+/// factorization's body pivots fail); `ρ` as large as `A`'s diagonal makes
+/// the block definite wherever `A` is along the joints. Refined against the
+/// augmented matrix as it is, unsymmetric. `None` where the block is not
+/// definite (a direction nothing holds, an unstable pose) or the refinement
+/// stalls.
+fn augmented_step(
+    n: usize,
+    a: &[(usize, usize, f64)],
+    j: &SparseRows,
+    top: &[f64],
+    bottom: &[f64],
+) -> Option<SaddleSolution> {
+    let rho = a
+        .iter()
+        .filter(|&&(r, c, _)| r == c)
+        .fold(0.0_f64, |m, &(_, _, v)| m.max(v.abs()));
+    if !(rho > 0.0 && rho.is_finite()) {
+        return None;
+    }
+    let mut augmented = a.to_vec();
+    let mut top = top.to_vec();
+    for (row, b) in j.rows.iter().zip(bottom) {
+        for &(r, u) in row {
+            top[r] += rho * u * b;
+            augmented.extend(row.iter().map(|&(c, v)| (r, c, rho * u * v)));
+        }
+    }
+    let factor = SaddleFactor::definite(n, &augmented, j)?;
+    let (x, mu) = factor.solve_against(&top, bottom, |x| saddle_mul(n, &augmented, j, x))?;
+    let redundant = factor.redundant().to_vec();
+    Some(SaddleSolution { x, mu, redundant })
 }
 
 /// [`solve_saddle`] with the sparse factorization of `[A Jᵀ; J 0]` given
@@ -1052,26 +1106,29 @@ pub fn dynamic_ic(sys: &System, time: f64) -> Result<DynamicFrame, MbdError> {
     forward_dynamics(sys, time, &state, &velocity)
 }
 
-/// `Q − Jᵀλ` at rest (the static force imbalance), with the Jacobian.
+/// `Q − Jᵀλ` at rest (the static force imbalance), with the Jacobian (its
+/// exact zeros dropped).
 fn static_imbalance(
     problem: &Problem,
     params: &[f64],
     lambda: &[f64],
     anchor: &[f64],
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), MbdError> {
+) -> Result<(Vec<f64>, SparseRows), MbdError> {
     let rest = vec![Twist::default(); problem.n_bodies()];
-    let jacobian = problem.jacobian_sparse(params);
+    let mut jacobian = problem.jacobian_sparse(params);
     let mut f = flatten(
         problem,
         &applied_forces(problem, params, &rest, Loads::static_at(lambda, &jacobian, anchor))?,
     );
-    let j = jacobian.to_dense();
-    for (jr, l) in j.iter().zip(lambda) {
-        for (fi, ji) in f.iter_mut().zip(jr) {
-            *fi -= ji * l;
+    for row in &mut jacobian.rows {
+        row.retain(|&(_, v)| v != 0.0);
+    }
+    for (row, l) in jacobian.rows.iter().zip(lambda) {
+        for &(c, v) in row {
+            f[c] -= v * l;
         }
     }
-    Ok((f, j))
+    Ok((f, jacobian))
 }
 
 /// The minimum-norm multipliers balancing the applied loads at rest at
@@ -1089,6 +1146,44 @@ pub(crate) fn min_norm_multipliers(
         .0)
 }
 
+/// The multipliers a static equilibrium reports, and the redundant rows of
+/// `j` there. Where the sparse factorization finds the rows independent,
+/// the multipliers are unique: the least squares of the balance `Jᵀλ = Q`,
+/// each coordinate's equation scaled by its row of `Jᵀ` as the dense path
+/// equilibrates them, solved sparse. Otherwise the dense path names the
+/// redundant rows and splits the load among them at minimum norm
+/// ([`min_norm_multipliers`]).
+fn static_multipliers(
+    problem: &Problem,
+    params: &[f64],
+    j: &SparseRows,
+    loads: Loads,
+) -> Result<(Vec<f64>, Vec<usize>), MbdError> {
+    let n = problem.n_cols;
+    // `[W Jᵀ; J 0]·[r; λ] = [Q; 0]`: `λ` minimizes `(Q − Jᵀλ)ᵀ·W⁻¹·(Q − Jᵀλ)`.
+    let mut weight = vec![0.0; n];
+    for row in &j.rows {
+        for &(c, v) in row {
+            weight[c] += v * v;
+        }
+    }
+    let w: Triplets = weight
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (i, i, if v > 0.0 { v } else { 1.0 }))
+        .collect();
+    if let Some(factor) = SaddleFactor::new(n, &w, j).filter(|f| f.redundant().is_empty()) {
+        let rest = vec![Twist::default(); problem.n_bodies()];
+        let q = flatten(problem, &applied_forces(problem, params, &rest, loads)?);
+        if let Some((_, lambda)) = factor.solve(&q, &vec![0.0; j.len()]) {
+            return Ok((lambda, Vec::new()));
+        }
+    }
+    let dense = j.to_dense();
+    let lambda = min_norm_multipliers(problem, params, &dense, loads)?;
+    Ok((lambda, RowFactor::new(&dense, n).dependent_sorted()))
+}
+
 /// Static equilibrium at `time` (drivers held at their values): the pose at
 /// which the applied loads balance the constraint reactions, `Q(q) = Jᵀλ`,
 /// `Φ(q, t) = 0`, with velocities zero (dampers carry nothing). Equivalent
@@ -1098,7 +1193,12 @@ pub(crate) fn min_norm_multipliers(
 /// Newton iteration from the position IC (from `seed`, or the authored
 /// poses) on the tangent stiffness by central differences, with a
 /// backtracking line search. Like the commercial solvers it finds the
-/// equilibrium nearest the start, stable or not.
+/// equilibrium nearest the start, stable or not. The work is sparse, as a
+/// dynamic step's is: the stiffness is differenced a colour group of bodies
+/// at a time, and the step solved on a sparse factorization (of the
+/// augmented Lagrangian `[K + ρ·JᵀJ  Jᵀ; J  0]`, as a jointed part has no
+/// stiffness of its own along its joint), so a solve grows with the number
+/// of bodies, not its cube.
 ///
 /// Where Newton stalls it settles instead, in the manner of Adams' static
 /// `STABILITY` and dynamic settling. This happens when the tangent
@@ -1167,8 +1267,11 @@ pub fn static_equilibrium(
     let mut stalled: Option<MbdError> = None;
     // The finest imbalance the last stiffness lets the pose resolve.
     let mut resolution = 0.0;
+    // The bodies the stiffness is differenced together (the problem is
+    // rebuilt each iteration, but its coupling is the same).
+    let coloring = Coloring::new(&problem);
     for iteration in 0..STATIC_MAX_ITER {
-        let (f, j) = static_imbalance(&problem, &params, &lambda, &anchor)?;
+        let (f, jacobian) = static_imbalance(&problem, &params, &lambda, &anchor)?;
         problem.constraint_residuals(&params, &mut phi);
         let force_tol = (STATIC_FORCE_TOL * load_scale).max(resolution);
         if inf_norm(&f) <= force_tol && inf_norm(&phi) <= STATIC_CONSTRAINT_TOL {
@@ -1177,10 +1280,10 @@ pub fn static_equilibrium(
             state.angles = problem.track_angles(&state.params);
             // Report the minimum-norm multipliers at the converged pose.
             let converged = problem.jacobian_sparse(&state.params);
-            let lambda = min_norm_multipliers(
+            let (lambda, redundant) = static_multipliers(
                 &problem,
                 &state.params,
-                &j,
+                &jacobian,
                 Loads::static_at(&lambda, &converged, &anchor),
             )?;
             let rest = vec![Twist::default(); problem.n_bodies()];
@@ -1193,33 +1296,48 @@ pub fn static_equilibrium(
             return Ok(StaticEquilibrium {
                 time,
                 multipliers: problem.rows.iter().copied().zip(lambda).collect(),
-                redundant: problem.refs(&RowFactor::new(&j, n).dependent_sorted()),
+                redundant: problem.refs(&redundant),
                 iterations: iteration,
                 friction,
                 state,
             });
         }
         // Tangent stiffness K = −∂(Q − Jᵀλ)/∂q by central differences of
-        // step `h`.
-        let stiffness = |h: f64| -> Result<Vec<Vec<f64>>, MbdError> {
-            let mut k = vec![vec![0.0; n]; n];
-            let mut delta = vec![0.0; n];
-            for c in 0..n {
-                delta[c] = h;
-                let (fp, _) = static_imbalance(&problem, &problem.retract(&params, &delta), &lambda, &anchor)?;
-                delta[c] = -h;
-                let (fm, _) = static_imbalance(&problem, &problem.retract(&params, &delta), &lambda, &anchor)?;
-                delta[c] = 0.0;
-                for (row, (p, q)) in k.iter_mut().zip(fp.iter().zip(&fm)) {
-                    row[c] = -(p - q) / (2.0 * h);
+        // step `h`, a colour group of bodies at a time ([`Coloring`]): every
+        // row sees one perturbed column, so the entries are those of the
+        // differences column by column. As triplets, by row.
+        let stiffness = |h: f64| -> Result<Triplets, MbdError> {
+            let mut k = Vec::new();
+            for group in &coloring.groups {
+                for dir in 0..BODY_TWIST {
+                    let shifted = |sign: f64| -> Result<Vec<f64>, MbdError> {
+                        let mut delta = vec![0.0; n];
+                        for &t in group {
+                            delta[problem.col_of[t].expect("free slot") + dir] = sign * h;
+                        }
+                        Ok(static_imbalance(&problem, &problem.retract(&params, &delta), &lambda, &anchor)?.0)
+                    };
+                    let (fp, fm) = (shifted(1.0)?, shifted(-1.0)?);
+                    for &t in group {
+                        let c = problem.col_of[t].expect("free slot") + dir;
+                        for &s in &coloring.neighbors[t] {
+                            let Some(rb) = problem.col_of[s] else { continue };
+                            for r in rb..rb + BODY_TWIST {
+                                let v = -(fp[r] - fm[r]) / (2.0 * h);
+                                if v != 0.0 {
+                                    k.push((r, c, v));
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            k.sort_unstable_by_key(|&(r, c, _)| (r, c));
             Ok(k)
         };
         let mut k = stiffness(if settling.is_some() { KINK_STEP } else { STIFFNESS_STEP })?;
         resolution = force_resolution(&problem, &params, &k);
         let neg_phi: Vec<f64> = phi.iter().map(|v| -v).collect();
-        let jacobian = SparseRows::from_dense(&j, n);
         let current = merit(&f, &phi);
         // A step tried: the pose, multipliers and merit it leads to.
         let trial = |step: &[f64], dl: &[f64], scale: f64| -> Result<(Vec<f64>, Vec<f64>, f64), MbdError> {
@@ -1239,15 +1357,10 @@ pub fn static_equilibrium(
         // something, Newton's step is good again, and settling stops.
         let attempts: &[bool] = if settling.is_some() { &[true] } else { &[false, true] };
         for &fine in attempts {
-            let solve = if fine {
-                if settling.is_none() {
-                    k = stiffness(KINK_STEP)?;
-                }
-                solve_static_saddle
-            } else {
-                solve_saddle
-            };
-            match solve(&problem, &triplets_from_dense(&k), &jacobian, &f, &neg_phi, "static equilibrium") {
+            if fine && settling.is_none() {
+                k = stiffness(KINK_STEP)?;
+            }
+            match solve_static_saddle(&problem, &k, &jacobian, &f, &neg_phi, "static equilibrium", fine) {
                 Ok(solution) => {
                     let (step, dl, reach) = limit_step(&problem, &params, solution)?;
                     let mut scale = 1.0;
@@ -1288,17 +1401,24 @@ pub fn static_equilibrium(
                     let mass = mass_triplets(&problem, &inertias(sys, &params));
                     let mut h = h;
                     for _ in 0..SETTLE_RETRIES {
-                        let mut regularized = k.clone();
+                        let mut regularized: BTreeMap<(usize, usize), f64> =
+                            k.iter().map(|&(r, c, v)| ((r, c), v)).collect();
                         for &(r, c, v) in &mass {
-                            regularized[r][c] += v / h;
+                            *regularized.entry((r, c)).or_insert(0.0) += v / h;
                         }
+                        let regularized: Triplets = regularized
+                            .into_iter()
+                            .filter(|&(_, v)| v != 0.0)
+                            .map(|((r, c), v)| (r, c, v))
+                            .collect();
                         let solved = solve_static_saddle(
                             &problem,
-                            &triplets_from_dense(&regularized),
+                            &regularized,
                             &jacobian,
                             &f,
                             &neg_phi,
                             "static settling",
+                            true,
                         );
                         if let Ok(solution) = solved {
                             let (step, dl, _) = limit_step(&problem, &params, solution)?;
@@ -1347,7 +1467,11 @@ pub fn static_equilibrium(
 /// column, its largest stiffness times the rounding of its coordinate (the
 /// body's position for a translation, a radian for a turn), a few ulps
 /// ([`RESOLUTION_ULPS`]).
-fn force_resolution(problem: &Problem, params: &[f64], k: &[Vec<f64>]) -> f64 {
+fn force_resolution(problem: &Problem, params: &[f64], k: &[(usize, usize, f64)]) -> f64 {
+    let mut stiffest = vec![0.0_f64; problem.n_cols];
+    for &(_, c, v) in k {
+        stiffest[c] = stiffest[c].max(v.abs());
+    }
     let mut out: f64 = 0.0;
     for (slot, col) in problem.col_of.iter().enumerate() {
         let Some(base) = *col else {
@@ -1355,10 +1479,9 @@ fn force_resolution(problem: &Problem, params: &[f64], k: &[Vec<f64>]) -> f64 {
         };
         let at = &params[slot * BODY_PARAMS..slot * BODY_PARAMS + 3];
         let reach = at.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-        for c in base..base + BODY_TWIST {
+        for (c, stiff) in stiffest.iter().enumerate().skip(base).take(BODY_TWIST) {
             let size = if c < base + 3 { reach } else { 1.0 };
-            let stiffest = k.iter().fold(0.0_f64, |m, row| m.max(row[c].abs()));
-            out = out.max(RESOLUTION_ULPS * f64::EPSILON * stiffest * size);
+            out = out.max(RESOLUTION_ULPS * f64::EPSILON * stiff * size);
         }
     }
     out
