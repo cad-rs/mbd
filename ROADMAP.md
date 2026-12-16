@@ -142,7 +142,7 @@ take ≈ 0.54 s a frame (were 8.5 s). The modal energy distribution went
 the same way: one coloured pass over every load at once (each force
 element applied alone to one scratch vector), then quadratic forms per
 mode. A 200-body chain with a spring-damper on every joint takes ≈ 1.4 s
-(was 41 s). The mode shapes, last, came from inverse iteration on the
+(was 41 s). In 0.12.0 the mode shapes came from inverse iteration on the
 first-order matrix's Hessenberg form (O(d²) a mode) in place of a fresh
 complex LU of the d × d pencil for each (O(d³) a mode): all the modes of
 400 degrees of freedom take ≈ 4.4 s (were 17 s). The eigenvalue QR itself

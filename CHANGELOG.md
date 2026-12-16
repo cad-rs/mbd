@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 (2026-12-16)
+
+Modal analysis for large models.
+- **The lowest modes alone** (`Linearization::lowest_modes`, a study's
+  `lowest`), by shift-invert Arnoldi. The lowest 10 of 200 degrees of
+  freedom take 40 ms; all of them take 0.34 s.
+- **All the modes in O(d³)**: the shapes come from the Hessenberg form,
+  so 400 degrees of freedom take 4.4 s (were 17 s). The results are
+  unchanged.
+- **Dormand–Prince takes six evaluations a step** (first same as last),
+  with unchanged results.
+- **Breaking (Rust only)**: `Analysis::Modal` and `Analysis::Dynamic` have
+  a new field, `lowest`. Documents read and write as before.
 
 ### Dormand–Prince: first same as last
 
