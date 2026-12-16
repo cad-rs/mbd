@@ -477,13 +477,13 @@ The deviation is measured relative to the spectral radius:
 | case | spectral radius (1/s) | worst \|Δs\| / radius, MuJoCo 4.0.1 | tolerance |
 |---|---|---|---|
 | `modal_double_pendulum` | 10.03 | 8.4e-14 | 1e-12 |
-| `modal_cart_pendulum` | 12.93 | 4.3e-11 | 1e-10 |
+| `modal_cart_pendulum` | 12.93 | 2.3e-11 | 1e-10 |
 | `modal_spatial_chain` | 47.81 | 6.3e-10 | 5e-9 |
-| `modal_gyroscope` | 12.65 | 1.4e-11 | 1e-10 |
+| `modal_gyroscope` | 12.65 | 1.1e-11 | 1e-10 |
 
 The spatial chain's figure is MuJoCo's rounding of the free spin, ±3e-8 i
 against this crate's exact zero. Its other eight eigenvalues agree to
-8.4e-12, including the two lightly damped swings at 4.48 and 4.52 rad/s.
+8.5e-12, including the two lightly damped swings at 4.48 and 4.52 rad/s.
 The test prints both figures.
 
 Contacts and joint stops are not in these cases. MuJoCo's soft
@@ -537,7 +537,7 @@ along its free spin. Every equilibrium along that spin is as good, but the
 world-frame parts of the kinetic shares turn with it, by up to 2.0e-5. So
 through the study only the shares that do not depend on it are compared:
 each body's total, and the strain and dissipation shares. They agree to
-6.1e-16, 4.5e-11, 4.1e-10 and 5.6e-16.
+6.1e-16, 4.5e-11, 4.8e-10 and 5.6e-16.
 
 ### Linear plants
 
@@ -578,7 +578,7 @@ relative to the largest entry there:
 | case | frequencies (rad/s) | worst \|ΔG\| / largest, MuJoCo 4.0.1 | tolerance |
 |---|---|---|---|
 | `plant_double_pendulum` | 0, 2, 6, 15, 40 | 1.7e-10 | 1e-9 |
-| `plant_cart_pendulum` | 0, 3, 6, 12, 25 | 3.7e-10 | 1e-9 |
+| `plant_cart_pendulum` | 0, 3, 6, 12, 25 | 2.2e-10 | 1e-9 |
 | `plant_spatial_chain` | 1.5, 3, 8, 20 | 3.5e-11 | 1e-9 |
 | `plant_gyroscope` (spinning) | 1, 6, 15, 60 | 7.9e-10 | 4e-9 |
 
@@ -586,7 +586,7 @@ Each case also runs as a study (`Analysis::LinearPlant` at t = 0). The
 static cases go through the static sweep, and the gyroscope through the
 dynamic run from its authored spin (`PlantMotion`). Each study frame's
 `PlantFrame` response is matched the same way, to the same tolerance:
-2.0e-11, 5.3e-10, 1.3e-10 and 7.9e-10. Where they differ from the direct
+2.0e-11, 2.9e-10, 1.3e-10 and 7.9e-10. Where they differ from the direct
 call, it is because the study solves its own equilibrium, to the static
 solve's tolerance.
 
@@ -636,8 +636,8 @@ covariance, this crate must refuse with `unbounded_response`.
 | case | solved directly | `freqresp` | white-noise covariance | tolerance |
 |---|---|---|---|---|
 | `plant_double_pendulum` | 9.3e-16 | 5.5e-16 | unbounded both sides (undamped) | 1e-10 |
-| `plant_cart_pendulum` | 1.6e-15 | 1.4e-15 | 7.0e-14 | 1e-10 |
-| `plant_spatial_chain` | 3.4e-15 | 3.2e-15 | unbounded both sides (free spin) | 1e-10 |
+| `plant_cart_pendulum` | 1.3e-15 | 9.3e-16 | 9.8e-14 | 1e-10 |
+| `plant_spatial_chain` | 3.3e-15 | 1.8e-15 | unbounded both sides (free spin) | 1e-10 |
 | `plant_gyroscope` | 3.2e-15 | 6.9e-16 | unbounded both sides (free spin) | 1e-10 |
 
 Each case also runs as a study with that white noise
@@ -653,9 +653,11 @@ The figures are for Octave 11.3.0 with control 4.2.1.
 - The covariance comes from another algorithm (Bartels–Stewart in SLICOT
   against Smith's doubling here) and agrees as closely.
 - The tolerance leaves room for the plant's own numbers to move by a
-  solve's tolerance before the references need regenerating. The static
-  solve going sparse (after 0.8.2) moved the cart pendulum's equilibrium
-  at rounding, and its plant, through the linearization's Ridders
-  differences, by 3.2e-10: its reference was regenerated. The other three
-  came out the same to the byte.
+  solve's tolerance before the references need regenerating. After 0.8.2
+  the static solve went sparse, moving the cart pendulum's equilibrium at
+  rounding. The modal stiffness then went to coloured differences, a
+  change of the differences' own size. Together they moved the cart
+  pendulum's plant by 3.2e-10 and the spatial chain's by 1.4e-12. Both
+  references were regenerated. The other two came out the same to the
+  byte.
 - A rerun writes the same files to the byte.

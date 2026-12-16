@@ -120,8 +120,15 @@ coloured differences, the Newton step on the sparse factorization of the
 augmented Lagrangian `[K + ρ·JᵀJ  Jᵀ; J  0]` (a jointed part has no
 stiffness of its own along its joint, so `K` alone does not factor). The
 100-body chain's equilibrium takes ≈ 0.15 s, 200 bodies ≈ 0.4 s (dense, it
-took 18 s at 100 bodies and grew as the cube). The other one-off analyses
-(`diagnose`, reactions, modal) stay dense.
+took 18 s at 100 bodies and grew as the cube). Modal analysis followed:
+its stiffness and damping by Ridders differences over every coordinate, a
+colour group at a time, reduced to the null-space basis afterwards. The
+chain's modes take ≈ 0.3 s at 100 bodies and ≈ 1.9 s at 200 (were 0.9 s
+and 9 s). What remains dense there is the basis (a QR of `J`) and the
+eigenproblem (O(d³) in the degrees of freedom). `diagnose`, reactions and
+the linearization in motion stay dense too: a motion's accelerations
+couple every body through the constraints, so its differences cannot be
+coloured.
 
 State representation: position = translation + unit quaternion (same manifold
 as gcs); velocity/acceleration = translational + angular, **fixed at M1 to the

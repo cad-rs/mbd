@@ -1115,14 +1115,12 @@ fn static_imbalance(
     anchor: &[f64],
 ) -> Result<(Vec<f64>, SparseRows), MbdError> {
     let rest = vec![Twist::default(); problem.n_bodies()];
-    let mut jacobian = problem.jacobian_sparse(params);
+    let jacobian = problem.jacobian_sparse(params);
     let mut f = flatten(
         problem,
         &applied_forces(problem, params, &rest, Loads::static_at(lambda, &jacobian, anchor))?,
     );
-    for row in &mut jacobian.rows {
-        row.retain(|&(_, v)| v != 0.0);
-    }
+    let jacobian = jacobian.without_zeros();
     for (row, l) in jacobian.rows.iter().zip(lambda) {
         for &(c, v) in row {
             f[c] -= v * l;
@@ -1153,7 +1151,7 @@ pub(crate) fn min_norm_multipliers(
 /// equilibrates them, solved sparse. Otherwise the dense path names the
 /// redundant rows and splits the load among them at minimum norm
 /// ([`min_norm_multipliers`]).
-fn static_multipliers(
+pub(crate) fn static_multipliers(
     problem: &Problem,
     params: &[f64],
     j: &SparseRows,

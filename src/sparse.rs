@@ -77,6 +77,14 @@ impl SparseRows {
             .collect()
     }
 
+    /// The same rows without their exact zeros.
+    pub(crate) fn without_zeros(mut self) -> Self {
+        for row in &mut self.rows {
+            row.retain(|&(_, v)| v != 0.0);
+        }
+        self
+    }
+
     /// `Jᵀ·λ`.
     pub(crate) fn t_mul(&self, lambda: &[f64]) -> Vec<f64> {
         let mut out = vec![0.0; self.n_cols];

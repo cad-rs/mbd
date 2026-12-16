@@ -16,10 +16,13 @@
 //! multipliers holding the equilibrium. The constraint forces enter the
 //! stiffness at `λ₀`. That is the geometric stiffness that makes gravity
 //! restore a pendulum through its pivot. Both derivatives are numerical, at
-//! rest: Ridders' extrapolated central differences. Their steps stay
-//! within the pose and velocity changes that keep every contact point and
-//! joint stop as loaded as it is at the equilibrium, so a stiff contact's
-//! slope is taken inside its small equilibrium penetration.
+//! rest: Ridders' extrapolated central differences. They are taken over
+//! every body coordinate, a colour group of bodies at a time (the static
+//! solve's colouring: every load row sees one perturbed coordinate), and
+//! then reduced to `N`, so their cost grows with the number of bodies. Their
+//! steps stay within the pose and velocity changes that keep every contact
+//! point and joint stop as loaded as it is at the equilibrium, so a stiff
+//! contact's slope is taken inside its small equilibrium penetration.
 //!
 //! The following loads enter the linearization:
 //! - gravity;
@@ -82,13 +85,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::body::BodyId;
 use crate::contact::contact_report;
-use crate::dynamics::{
-    accelerations, applied_forces, flatten, inertias, min_norm_multipliers, slot_twists, DynamicFrame,
-};
+use crate::dynamics::{accelerations, applied_forces, flatten, inertias, slot_twists, static_multipliers, DynamicFrame};
 use crate::eigen::{cholesky, congruence, eigenvalues, ComplexLu, C64};
 use crate::error::{codes, MbdError};
 use crate::force::ForceElement;
 use crate::friction::Loads;
+use crate::integrate::Coloring;
 use crate::kinematics::{check_state, KinematicState, Problem, Twist, BODY_TWIST};
 use crate::linalg::{inf_norm, RowFactor};
 use crate::system::System;
@@ -105,6 +107,12 @@ const ASSEMBLY_TOL: f64 = 1.0e-8;
 pub(crate) const FIRST_STEP: f64 = 1.0e-3;
 const STEP_RATIO: f64 = 2.0;
 const STEPS: usize = 12;
+
+/// The first step of the coloured differences ([`coloured_derivative`]),
+/// larger than [`FIRST_STEP`]: a body turned or moved on its own pulls at
+/// its joints, so the imbalance it leaves has the constraint forces'
+/// rounding in it, and the tableau needs steps well above that floor.
+const COLOURED_FIRST_STEP: f64 = 1.0e-2;
 
 /// How far the first step shrinks, at most, to keep every contact point
 /// and joint stop on the side of touching it is at.
@@ -229,8 +237,7 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
     let applied = |p: &[f64], v: &[Twist]| -> Result<Vec<f64>, MbdError> {
         Ok(flatten(&problem, &applied_forces(&problem, p, v, Loads::NONE)?))
     };
-    let j = problem.jacobian(params);
-    let lambda = min_norm_multipliers(&problem, params, &j, Loads::NONE)?;
+    let lambda = static_multipliers(&problem, params, &problem.jacobian_sparse(params).without_zeros(), Loads::NONE)?.0;
     // The net load with the constraint forces held at λ₀.
     let net = |p: &[f64]| -> Result<Vec<f64>, MbdError> {
         let held = problem.jacobian_sparse(p).t_mul(&lambda);
@@ -244,33 +251,35 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
         )));
     }
 
-    let basis = RowFactor::new(&j, n).null_space();
-    let d = basis.len();
-    let project = |f: &[f64]| -> Vec<f64> { basis.iter().map(|u| dot(u, f)).collect() };
+    let basis = RowFactor::new(&problem.jacobian(params), n).null_space();
     let scaled = |u: &[f64], h: f64| -> Vec<f64> { u.iter().map(|v| v * h).collect() };
     let at_rest = loaded(&problem, params, &rest)?;
     let mass = reduced_mass(&problem, params, &basis);
 
-    let mut stiffness = vec![vec![0.0; d]; d];
-    let mut damping = vec![vec![0.0; d]; d];
-    for (b, u) in basis.iter().enumerate() {
-        let h = first_step(&at_rest, |h| loaded(&problem, &problem.retract(params, &scaled(u, h)), &rest))?;
-        let k = ridders(h, |h| {
-            let plus = net(&problem.retract(params, &scaled(u, h)))?;
-            let minus = net(&problem.retract(params, &scaled(u, -h)))?;
-            Ok(project(&quotient(&plus, &minus, h)))
-        })?;
-        let h = first_step(&at_rest, |h| loaded(&problem, params, &problem.twists(&scaled(u, h))))?;
-        let c = ridders(h, |h| {
-            let plus = applied(params, &problem.twists(&scaled(u, h)))?;
-            let minus = applied(params, &problem.twists(&scaled(u, -h)))?;
-            Ok(project(&quotient(&plus, &minus, h)))
-        })?;
-        for a in 0..d {
-            stiffness[a][b] = -k[a];
-            damping[a][b] = -c[a];
-        }
-    }
+    // `∂(Q − Jᵀλ₀)/∂q` and `∂Q/∂v` over all the coordinates, then reduced.
+    let coloring = Coloring::new(&problem);
+    let k = coloured_derivative(
+        &problem,
+        &coloring,
+        |e| first_step_from(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, &problem.retract(params, &scaled(e, h)), &rest)),
+        |e, h| {
+            let plus = net(&problem.retract(params, &scaled(e, h)))?;
+            let minus = net(&problem.retract(params, &scaled(e, -h)))?;
+            Ok(quotient(&plus, &minus, h))
+        },
+    )?;
+    let c = coloured_derivative(
+        &problem,
+        &coloring,
+        |e| first_step_from(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, params, &problem.twists(&scaled(e, h)))),
+        |e, h| {
+            let plus = applied(params, &problem.twists(&scaled(e, h)))?;
+            let minus = applied(params, &problem.twists(&scaled(e, -h)))?;
+            Ok(quotient(&plus, &minus, h))
+        },
+    )?;
+    let stiffness = reduced(&basis, &k);
+    let damping = reduced(&basis, &c);
 
     Ok(Linearization {
         time,
@@ -449,6 +458,61 @@ pub(crate) fn free_bodies(problem: &Problem) -> Vec<BodyId> {
     bodies.into_iter().map(|(_, id)| id).collect()
 }
 
+/// The derivative of a load over every tangent coordinate, a colour group
+/// of bodies at a time ([`Coloring`]): Ridders' extrapolation of the central
+/// quotient `quotient(e, h)` along the group's unit perturbation `e`, from
+/// the first step `first(e)` allows. Every row sees one perturbed
+/// coordinate, so a group's quotient holds each of its coordinates' column.
+/// As `(row, coordinate, value)` entries.
+fn coloured_derivative(
+    problem: &Problem,
+    coloring: &Coloring,
+    first: impl Fn(&[f64]) -> Result<f64, MbdError>,
+    quotient: impl Fn(&[f64], f64) -> Result<Vec<f64>, MbdError>,
+) -> Result<Vec<(usize, usize, f64)>, MbdError> {
+    let mut out = Vec::new();
+    for group in &coloring.groups {
+        for dir in 0..BODY_TWIST {
+            let column = |t: usize| problem.col_of[t].expect("free slot") + dir;
+            let mut e = vec![0.0; problem.n_cols];
+            for &t in group {
+                e[column(t)] = 1.0;
+            }
+            let derivative = ridders(first(&e)?, |h| quotient(&e, h))?;
+            for &t in group {
+                for &s in &coloring.neighbors[t] {
+                    let Some(rb) = problem.col_of[s] else { continue };
+                    for (r, &v) in derivative.iter().enumerate().skip(rb).take(BODY_TWIST) {
+                        if v != 0.0 {
+                            out.push((r, column(t), v));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `−Nᵀ·A·N` of a load's derivative `A` (entries), in the basis `N`: a
+/// restoring stiffness or damping is positive.
+fn reduced(basis: &[Vec<f64>], a: &[(usize, usize, f64)]) -> Vec<Vec<f64>> {
+    let applied: Vec<Vec<f64>> = basis
+        .iter()
+        .map(|u| {
+            let mut au = vec![0.0; u.len()];
+            for &(r, c, v) in a {
+                au[r] += v * u[c];
+            }
+            au
+        })
+        .collect();
+    basis
+        .iter()
+        .map(|u| applied.iter().map(|au| -dot(u, au)).collect())
+        .collect()
+}
+
 /// `Nᵀ·M_b·N`, the bodies' mass matrices reduced to the basis.
 fn reduced_mass(problem: &Problem, params: &[f64], basis: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let inertia = inertias(problem.sys, params);
@@ -514,7 +578,11 @@ pub(crate) fn loaded(problem: &Problem, p: &[f64], v: &[Twist]) -> Result<Vec<bo
 /// The first difference step: [`FIRST_STEP`], quartered until a step
 /// either way along the direction leaves [`loaded`] as it is at `base`.
 pub(crate) fn first_step(base: &[bool], moved: impl Fn(f64) -> Result<Vec<bool>, MbdError>) -> Result<f64, MbdError> {
-    let mut h = FIRST_STEP;
+    first_step_from(FIRST_STEP, base, moved)
+}
+
+/// [`first_step`] from `h`.
+fn first_step_from(mut h: f64, base: &[bool], moved: impl Fn(f64) -> Result<Vec<bool>, MbdError>) -> Result<f64, MbdError> {
     while h > SMALLEST_FIRST_STEP && (moved(h)? != base || moved(-h)? != base) {
         h *= 0.25;
     }

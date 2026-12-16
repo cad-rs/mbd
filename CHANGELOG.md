@@ -35,14 +35,41 @@
   - Equilibria move only at rounding: the Tier C cart pendulum's pose
     moves by 2e-15.
   - The linearizations' Ridders differences amplify that. The cart
-    pendulum's plant moves by 3.2e-10 of its largest response, past the
-    1e-10 of the Octave check. Its Octave reference is regenerated; the
-    other three came out the same to the byte.
-  - Against MuJoCo, the cart pendulum's modes now agree to 4.3e-11 (was
-    2.3e-11) and its plant to 3.7e-10 (was 2.2e-10). Both are within
-    tolerance.
+    pendulum's plant moved by 3.2e-10 of its largest response, past the
+    1e-10 of the Octave check, so its Octave reference was regenerated.
+    The other three came out the same to the byte.
+  - Against MuJoCo, the cart pendulum's modes moved to 4.3e-11 (from
+    2.3e-11) and its plant to 3.7e-10 (from 2.2e-10), both within
+    tolerance. The modal change below brings them back.
   - The stiff cam sweeps' worst errors are now 6.3e-14 m (was 3.1e-14).
   - Everything else is unchanged.
+
+### Modal analysis: coloured differences
+
+- A modal analysis about a static equilibrium is now 3 to 5 times faster
+  on long chains: 0.29 s at 100 bodies (was 0.93 s) and 1.9 s at 200 (was
+  9.1 s).
+- The stiffness and the damping were differenced along each degree of
+  freedom of the null-space basis. Each of Ridders' 24 quotients was
+  projected onto the whole basis, which costs O(n·d²) per degree of
+  freedom.
+  - They are now differenced over every body coordinate, a colour group of
+    bodies at a time (the static solve's colouring), and reduced to the
+    basis once. The chain rule makes this the same quantity.
+  - Moving one body on its own pulls at its joints, so its first step is
+    1e-2 rather than 1e-3. That keeps the tableau above the constraint
+    forces' rounding.
+  - The multipliers `λ₀` come from the static solve's sparse path.
+- The basis (a dense QR of the Jacobian) and the eigenproblem (O(d³))
+  remain. Linearization in motion is unchanged: there a motion's
+  accelerations couple every body through the constraints.
+- Accuracy against MuJoCo is as before or better: the cart pendulum's
+  modes to 2.3e-11 and its plant to 2.2e-10, as in 0.8.2, and the
+  gyroscope's modes to 1.1e-11 (was 1.4e-11). The spatial chain's energy
+  shares agree to 1.7e-9.
+- The Octave references of the cart pendulum and the spatial chain are
+  regenerated, because their plants moved by 3.2e-10 and 1.4e-12 since
+  0.8.2.
 
 ## 0.8.2 (2026-12-16)
 
