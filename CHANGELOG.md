@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 (2026-12-16)
+
+A fix to 0.8.0's stiff static sweeps: a knife edge on a curve cam at
+1e9 N/m and above now sweeps a turn too, as 0.8.0 said every follower
+did. No API change.
 
 ### Stiff knife edges on curve cams
 
