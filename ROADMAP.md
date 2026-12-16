@@ -378,7 +378,7 @@ Kernel-neutral penalty contact between primitives, as
   a closing contact deepens at most threefold per step, so no step passes
   through a thin part (without them: 1.3e-2, 4.2e-4, 2.5e-5, and a 20 m/s
   ball went through a 2 mm plate). Documented in `docs/INTEGRATING.md`
-  §5b. Static solves likewise (after 0.8.1): no Newton or settling step
+  §5b. Static solves likewise (0.8.2): no Newton or settling step
   carries a contact point more than 1e-9 m past first touch, so a part
   dropped from far above, or a follower pressed toward its cam by a
   spring, lands on a thin cam or plate (before, a ball dropped 5 cm onto a

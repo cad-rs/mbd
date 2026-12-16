@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.8.2 (2026-12-16)
+
+A fix to static equilibrium. A static solve could carry a part through a
+thin cam or plate. Sometimes it then had nothing to rest on, and failed.
+Sometimes, worse, it reported the part at rest beyond the cam, where a
+spring held it. Now it lands on the part. No API change.
 
 ### Static solves land on thin parts instead of passing through them
 
