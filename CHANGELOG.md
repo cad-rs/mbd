@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 (2026-12-17)
+
+Linear plants of large models.
+- **Modal truncation** (`Plant::truncated`, a linear plant study's
+  `lowest`): the lowest undamped modes, with one residual mode per input
+  so the static response stays the whole plant's. A 200-link chain's
+  plant cut to 10 modes answers 100 frequencies in ≈ 1 ms (the whole
+  plant's take 3 s).
+- **Faster linearization**: the dense reductions vectorize, so a
+  400-body chain's linearization takes 0.9 s (was 1.4 s). Results move at
+  rounding only.
+- **Breaking (Rust only)**: `Analysis::LinearPlant` has new fields,
+  `lowest` and `static_correction`. Documents read and write as before.
 
 ### Modal truncation of linear plants
 
@@ -24,9 +36,9 @@
   10 modes alone, and by 5e-3 with the correction.
 - `Linearization::truncated(count)` is the same truncation without inputs.
 - On a 200-link chain the truncation to 10 modes (and the correction)
-  takes ≈ 10 ms beside the whole plant's 0.34 s, and 100 frequencies of
-  its response take ≈ 1 ms (the whole plant's take 1.9 s). At 400 links,
-  ≈ 0.13 s beside 2.4 s, and ≈ 2 ms against 27 s.
+  takes ≈ 10 ms beside the whole plant's 0.28 s, and 100 frequencies of
+  its response take ≈ 1 ms (the whole plant's take 3 s). At 400 links,
+  ≈ 0.1 s beside 2.2 s, and ≈ 1 ms against 23 s.
 - A linear plant study's `lowest` (and `static_correction`) truncates
   every frame's plant. The responses, and the random response, are the
   truncated plant's.

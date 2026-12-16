@@ -150,7 +150,7 @@ is what is left, O(d³). The lowest few modes alone skip it: shift-invert
 Arnoldi on the first-order matrix from just below zero
 (`Linearization::lowest_modes`, a study's `lowest`). The lowest 10 of 200
 degrees of freedom take ≈ 40 ms (all of them ≈ 0.34 s), and agree with
-all of them to 5e-11. After 0.12.0 the linearization's dense reductions
+all of them to 5e-11. In 0.13.0 the linearization's dense reductions
 (`NᵀMN`, `NᵀKN`, `NᵀCN` and the basis's Gram–Schmidt, `O(n·d²)` inner
 products) were summed in four lanes, which lets them vectorize, and the
 mass was reduced symmetrically. A 400-body chain's linearization takes
@@ -159,10 +159,11 @@ A linear plant of a large model can be kept to its lowest modes
 (`Plant::truncated`): shift-invert Lanczos on the symmetric stiffness
 from just below zero, then a Galerkin projection with a residual mode
 per input for the static response. A 200-link chain's plant takes
-≈ 0.34 s and its truncation to 10 modes ≈ 10 ms, after which 100
-frequencies of its response take ≈ 1 ms (the whole plant's ≈ 1.9 s; at
-400 links ≈ 27 s against ≈ 2 ms). The linearization under the plant is
-then nearly all of the cost.
+≈ 0.28 s and its truncation to 10 modes ≈ 10 ms, after which 100
+frequencies of its response take ≈ 1 ms (the whole plant's ≈ 3 s; at
+400 links ≈ 23 s against ≈ 1 ms). The plant itself is then the cost: at
+200 links nearly all of it is the linearization, while at 400 links the
+plant takes ≈ 2.2 s, of which the linearization is ≈ 0.9 s.
 
 State representation: position = translation + unit quaternion (same manifold
 as gcs); velocity/acceleration = translational + angular, **fixed at M1 to the
