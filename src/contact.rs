@@ -419,7 +419,7 @@ enum Placed {
     Profile {
         origin: DVec3,
         axes: [DVec3; 3],
-        outline: Outline,
+        outline: std::rc::Rc<Outline>,
     },
 }
 
@@ -485,7 +485,7 @@ fn place(problem: &Problem, params: &[f64], vel: &[Twist], g: &ContactGeometry) 
         ContactGeometry::Profile { segments, .. } => Placed::Profile {
             origin: p,
             axes: [x, y, z],
-            outline: Outline::new(segments).expect("validated profile"),
+            outline: Outline::shared(segments).expect("validated profile"),
         },
     }
 }

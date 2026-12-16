@@ -297,8 +297,9 @@ face box-box (its face contact spreads over the clipped overlap).
     of the curve, refined to rounding. A hollow narrower than the samples
     are apart can be missed. A segment touches at one place at a time, so
     draw a curve that would touch twice at once (a wavy spline under a
-    face) as two segments. They cost more: a four-piece spline takes some
-    30–50 µs a contact evaluation, against 0.1 µs for a circle.
+    face) as two segments. They cost more than a circle's 0.1 µs a contact
+    evaluation: a four-piece spline about 2–4 µs, its samples worked out
+    once when the profile is first met.
   - A profile touches a point (a knife edge), a sphere (a roller, centred
     in the cam's plane) or a plane (a flat-faced follower, its normal taken
     in the cam's plane). A profile against a capsule, a box or another

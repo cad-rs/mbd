@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Faster curve cams
+
+- A curve cam's contact evaluation is about ten times faster: a
+  four-piece NURBS 3.7 µs against a roller (was 36 µs) and 1.9 µs under a
+  flat face (was 50 µs). Its dynamic turn in Tier A takes 0.17 s (was
+  1.13 s).
+  - The places a curve is looked at (64 a piece, as gcs looks) have their
+    points and directions worked out once, with the outline. A query takes
+    the lows between them from dot products and closes in by Newton's
+    steps kept in their bracket, instead of 64 halvings each.
+  - The outline is built once for a run of evaluations: the last eight
+    built on a thread are shared (`Outline::shared`).
+- The search is gcs's `nearest` and `extremes`, only faster: a unit test
+  holds the two to 1e-14 at 200 points round a rational spline, an ellipse
+  arc and an offset. Every result is the same but for the ellipse under a
+  flat face, at rounding (4.1e-15 m before, 1.7e-15 m now), and the NURBS
+  cams against Chrono print the same numbers.
+
 ### Static solves of stiff contacts
 
 - A quasi-static sweep of a cam now runs with contacts up to 1e10 N/m, a

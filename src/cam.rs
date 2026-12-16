@@ -41,19 +41,25 @@
 //! curve is gcs's ([`gcs::curves::Curve`]), evaluated by the code gcs
 //! solves it with:
 //! - its nearest point to a disc's centre, and its lowest point along a
-//!   face's normal, are found from 64 places a piece of it (a spline's
-//!   pieces) and closed in on to rounding: global to that sampling, so a
-//!   hollow narrower than the places are apart can be missed;
+//!   face's normal, are found as gcs's `nearest` and `extremes` find them,
+//!   from 64 places a piece of it (a spline's pieces), then closed in on
+//!   to rounding: global to that sampling, so a hollow narrower than the
+//!   places are apart can be missed. The places' points and directions are
+//!   worked out once, with the outline, and Newton's steps close in;
+//! - an outline is built once for a run of force evaluations, not at each
+//!   ([`Outline::shared`]);
 //! - a segment touches a disc, and a face, at one place at a time: draw a
 //!   curve that would touch at two places at once (a wavy spline under a
 //!   face, a notch a roller sits in) as two segments;
 //! - an offset that turns back on itself (a curve bent tighter than its
 //!   distance) is not a cam's outline, and nothing here cuts its loop off.
 
+use std::cell::RefCell;
 use std::f64::consts::TAU;
+use std::rc::Rc;
 
 use glam::DVec2;
-use gcs::curves::Curve;
+use gcs::curves::{Curve, Jet};
 use gcs::{EntityId, EntityKind, Sketch, Spline};
 use serde::{Deserialize, Serialize};
 
@@ -313,8 +319,89 @@ enum Piece {
     Circle { c: DVec2, r: f64 },
     /// Any other curve of gcs's, travelled from its parameter `from` to
     /// `to` (either way round: its whole range); `closed` when it closes
-    /// on itself, the whole outline.
-    Curve { curve: Box<Curve>, from: f64, to: f64, closed: bool },
+    /// on itself, the whole outline; with its [`places`].
+    Curve {
+        curve: Box<Curve>,
+        from: f64,
+        to: f64,
+        closed: bool,
+        places: Rc<[Place]>,
+    },
+}
+
+/// A curve where it is looked at: its parameter, point and derivative.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    t: f64,
+    point: DVec2,
+    d1: DVec2,
+}
+
+/// How many places each piece of a curve is looked at in, as gcs looks
+/// ([`Curve::nearest`], [`Curve::extremes`]).
+const PLACES: usize = 64;
+
+/// Most of Newton's steps in closing in on a place.
+const CLOSING_STEPS: usize = 100;
+
+/// A curve's places: [`PLACES`] spread evenly over each of its pieces, the
+/// breaks among them, its end last; ascending.
+fn places(curve: &Curve) -> Rc<[Place]> {
+    let breaks = curve.breaks();
+    let mut out = Vec::with_capacity(PLACES * breaks.len());
+    let mut at = |t: f64| {
+        let jet = curve.at(t);
+        out.push(Place {
+            t,
+            point: jet.point,
+            d1: jet.d1,
+        });
+    };
+    for w in breaks.windows(2) {
+        (0..PLACES).for_each(|k| at(w[0] + (w[1] - w[0]) * k as f64 / PLACES as f64));
+    }
+    at(*breaks.last().expect("a curve's range has ends"));
+    out.into()
+}
+
+/// Where `f` (a value and its slope, from the curve's jet) rises through
+/// nothing between `lo` and `hi` (`f(lo) ≤ 0 ≤ f(hi)`), to rounding:
+/// Newton's steps, kept in the bracket by halving it where one would leave.
+fn rise(curve: &Curve, mut lo: f64, mut hi: f64, f: impl Fn(&Jet) -> (f64, f64)) -> f64 {
+    let mut t = 0.5 * (lo + hi);
+    for _ in 0..CLOSING_STEPS {
+        let (value, slope) = f(&curve.at(t));
+        if value < 0.0 {
+            lo = t;
+        } else if value > 0.0 {
+            hi = t;
+        } else {
+            return t;
+        }
+        let newton = t - value / slope;
+        let next = if newton > lo && newton < hi { newton } else { 0.5 * (lo + hi) };
+        if (next - t).abs() <= 2.0 * f64::EPSILON * t.abs().max(1.0) {
+            return next;
+        }
+        t = next;
+    }
+    t
+}
+
+/// The parameter of the curve's nearest point to `p`, as gcs's `nearest`
+/// finds it: the nearest of its ends and of every low of the distance
+/// between two places, where `(C − p)·C′` rises through nothing.
+fn nearest_on(curve: &Curve, places: &[Place], p: DVec2) -> f64 {
+    let grows = |at: &Place| (at.point - p).dot(at.d1);
+    let distance = |t: f64| (curve.at(t).point - p).length_squared();
+    let (start, end) = (places[0].t, places[places.len() - 1].t);
+    places
+        .windows(2)
+        .filter(|w| grows(&w[0]) <= 0.0 && grows(&w[1]) >= 0.0)
+        .map(|w| rise(curve, w[0].t, w[1].t, |j| ((j.point - p).dot(j.d1), j.d1.length_squared() + (j.point - p).dot(j.d2))))
+        .chain([start, end])
+        .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
+        .expect("a curve has ends")
 }
 
 /// The right-hand normal of a direction of travel: outward, with the
@@ -406,11 +493,18 @@ impl Piece {
                 start: start + sweep,
                 sweep: -sweep,
             },
-            Piece::Curve { curve, from, to, closed } => Piece::Curve {
+            Piece::Curve {
+                curve,
+                from,
+                to,
+                closed,
+                places,
+            } => Piece::Curve {
                 curve,
                 from: to,
                 to: from,
                 closed,
+                places,
             },
             circle => circle,
         }
@@ -510,8 +604,14 @@ impl Piece {
                 let sign = if let Piece::Arc { sweep, .. } = *self { sweep.signum() } else { 1.0 };
                 (near, sign * (q - c).normalize())
             }
-            Piece::Curve { ref curve, from, to, closed } => {
-                let t = curve.nearest(p);
+            Piece::Curve {
+                ref curve,
+                from,
+                to,
+                closed,
+                ref places,
+            } => {
+                let t = nearest_on(curve, places, p);
                 let near = if !closed && t == from {
                     Nearest::Start
                 } else if !closed && t == to {
@@ -526,12 +626,15 @@ impl Piece {
 
     /// A curve's lowest point along `n` from `o`, and whether a face there
     /// carries it: a place within the curve where it runs across `n`, its
-    /// outside facing against `n`.
-    fn lowest(curve: &Curve, from: f64, to: f64, closed: bool, o: DVec2, n: DVec2) -> (DVec2, bool) {
+    /// outside facing against `n`. The lowest of its ends and of every
+    /// low of its height between two places, where `C′·n` rises through
+    /// nothing (the lows among gcs's `extremes`).
+    fn lowest(curve: &Curve, places: &[Place], from: f64, to: f64, closed: bool, o: DVec2, n: DVec2) -> (DVec2, bool) {
         let height = |t: f64| (curve.at(t).point - o).dot(n);
-        let t = curve
-            .extremes(n)
-            .into_iter()
+        let t = places
+            .windows(2)
+            .filter(|w| w[0].d1.dot(n) < 0.0 && w[1].d1.dot(n) >= 0.0)
+            .map(|w| rise(curve, w[0].t, w[1].t, |j| (j.d1.dot(n), j.d2.dot(n))))
             .chain([from, to])
             .min_by(|a, b| height(*a).total_cmp(&height(*b)))
             .expect("a curve has ends");
@@ -561,7 +664,35 @@ pub(crate) struct Touch {
     pub share: f64,
 }
 
+thread_local! {
+    /// The outlines last built on this thread, the newest last: a run
+    /// evaluates the same profiles again and again, and a curve's places
+    /// cost more to work out than an evaluation.
+    static BUILT: RefCell<Vec<(Vec<ProfileSegment>, Rc<Outline>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How many outlines [`BUILT`] keeps.
+const KEPT: usize = 8;
+
 impl Outline {
+    /// The outline of `segments`, built once and shared while it is among
+    /// the last few built on this thread.
+    pub(crate) fn shared(segments: &[ProfileSegment]) -> Result<Rc<Self>, &'static str> {
+        if let Some(outline) = BUILT.with_borrow(|built| {
+            built.iter().find(|(s, _)| s.as_slice() == segments).map(|(_, o)| o.clone())
+        }) {
+            return Ok(outline);
+        }
+        let outline = Rc::new(Self::new(segments)?);
+        BUILT.with_borrow_mut(|built| {
+            if built.len() == KEPT {
+                built.remove(0);
+            }
+            built.push((segments.to_vec(), outline.clone()));
+        });
+        Ok(outline)
+    }
+
     /// The outline of `segments`, or what is wrong with them.
     pub(crate) fn new(segments: &[ProfileSegment]) -> Result<Self, &'static str> {
         let mut pieces = Vec::with_capacity(segments.len());
@@ -599,6 +730,7 @@ impl Outline {
                     let closed = a.distance(b) <= JOIN_TOL * a.abs().max(b.abs()).max_element().max(1.0);
                     Piece::Curve {
                         closed,
+                        places: places(&curve),
                         curve: Box::new(curve),
                         from,
                         to,
@@ -778,7 +910,13 @@ impl Outline {
                 Piece::Arc { c, r, .. } | Piece::Circle { c, r } if convex && piece.spans(lowest_dir) => {
                     (c - r * n, true)
                 }
-                Piece::Curve { ref curve, from, to, closed } => Piece::lowest(curve, from, to, closed, o, n),
+                Piece::Curve {
+                    ref curve,
+                    from,
+                    to,
+                    closed,
+                    ref places,
+                } => Piece::lowest(curve, places, from, to, closed, o, n),
                 _ => {
                     let (a, b) = (piece.start(), piece.end());
                     (if height(a) <= height(b) { a } else { b }, false)
@@ -1023,6 +1161,60 @@ mod tests {
         assert_eq!(carried.len(), 1, "{touches:?}");
         assert!((carried[0].point - lowest).length() < 1e-12, "{:?} vs {lowest:?}", carried[0].point);
         assert!((carried[0].depth - 0.01).abs() < 1e-12, "{}", carried[0].depth);
+    }
+
+    /// The search over the places found once agrees with gcs's own
+    /// `nearest` and `extremes`, for points all round a rational spline, an
+    /// ellipse arc and an offset of an ellipse.
+    #[test]
+    fn the_places_search_as_gcs_does() {
+        let h = 0.5_f64.sqrt();
+        let square = [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0)];
+        let circle = Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0],
+            weights: vec![1.0, h, 1.0, h, 1.0, h, 1.0, h, 1.0],
+        };
+        let points: Vec<DVec2> = square.iter().map(|&(x, y)| DVec2::new(x, y)).collect();
+        let ellipse = ProfileSegment::ellipse(DVec2::new(0.2, -0.1), DVec2::new(1.5, 0.4), 0.7);
+        for segment in [
+            ProfileSegment::spline(circle, &points),
+            ProfileSegment::ellipse_arc(DVec2::ZERO, DVec2::new(2.0, 0.0), 1.0, -0.5, 2.5),
+            ProfileSegment::offset(ellipse, -0.3),
+        ] {
+            let curve = segment.curve().unwrap();
+            let all = places(&curve);
+            let (from, to) = curve.range();
+            for k in 0..200 {
+                let angle = k as f64 * 0.731;
+                let p = (0.5 + 2.5 * (k % 7) as f64 / 7.0) * unit(angle);
+                let ours = (curve.at(nearest_on(&curve, &all, p)).point - p).length();
+                let theirs = (curve.at(curve.nearest(p)).point - p).length();
+                assert!((ours - theirs).abs() <= 1e-14, "{:?} at {p:?}: {ours} vs {theirs}", segment.kind);
+                let n = unit(angle + 0.2);
+                let height = |t: f64| curve.at(t).point.dot(n);
+                let (low, _) = Piece::lowest(&curve, &all, from, to, false, DVec2::ZERO, n);
+                let theirs = curve
+                    .extremes(n)
+                    .into_iter()
+                    .chain([from, to])
+                    .map(height)
+                    .fold(f64::INFINITY, f64::min);
+                assert!((low.dot(n) - theirs).abs() <= 1e-14, "{:?} along {n:?}", segment.kind);
+            }
+        }
+    }
+
+    /// An outline is shared while it is among the last few built, and built
+    /// again once it is not.
+    #[test]
+    fn outlines_are_shared() {
+        let a = Outline::shared(&rectangle()).unwrap();
+        assert!(Rc::ptr_eq(&a, &Outline::shared(&rectangle()).unwrap()));
+        for k in 0..KEPT {
+            Outline::shared(&[ProfileSegment::circle(DVec2::ZERO, 1.0 + k as f64)]).unwrap();
+        }
+        assert!(!Rc::ptr_eq(&a, &Outline::shared(&rectangle()).unwrap()));
     }
 
     #[test]
