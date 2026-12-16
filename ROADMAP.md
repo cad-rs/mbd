@@ -132,9 +132,13 @@ eigenproblem stays dense (O(d³) in the degrees of freedom). In 0.9.1 the reacti
 factorization finds the rows independent (a 200-body chain's reactions
 0.5 s → 2 ms a frame, its diagnosis 8.9 s → 2 ms); a redundant mechanism
 still goes through it, to name its redundant rows and the indeterminate
-directions. The linearization in motion stays dense: a motion's
-accelerations couple every body through the constraints, so its
-differences cannot be coloured.
+directions. The linearization in motion came last (after 0.10.0). A
+motion's accelerations couple every body through the constraints, so
+they cannot be differenced by colour groups. The equations of motion's
+residual can, with the accelerations held: its derivatives are coloured,
+and the accelerations' change is solved from the forward dynamics' saddle
+matrix (implicit differentiation). The 100-body chain's modes in motion
+take ≈ 0.54 s a frame (were 8.5 s).
 
 State representation: position = translation + unit quaternion (same manifold
 as gcs); velocity/acceleration = translational + angular, **fixed at M1 to the

@@ -653,17 +653,17 @@ pub fn power(
 }
 
 /// A saddle-point solution with the redundant constraint rows (ascending).
-struct SaddleSolution {
-    x: Vec<f64>,
-    mu: Vec<f64>,
-    redundant: Vec<usize>,
+pub(crate) struct SaddleSolution {
+    pub(crate) x: Vec<f64>,
+    pub(crate) mu: Vec<f64>,
+    pub(crate) redundant: Vec<usize>,
 }
 
 /// Solve the saddle-point system `[A Jᵀ; J 0]·[x; μ] = [top; bottom]` (`A`
 /// as `n × n` triplets): the sparse LDLᵀ ([`SaddleFactor`]) first; the dense
 /// rank-revealing QR when the sparse path declines (an inconsistent or
 /// singular system — the dense path then names the offending equations).
-fn solve_saddle(
+pub(crate) fn solve_saddle(
     problem: &Problem,
     a: &[(usize, usize, f64)],
     j: &SparseRows,
@@ -824,7 +824,7 @@ fn solve_factored(
 }
 
 /// The block-diagonal mass matrix as triplets.
-fn mass_triplets(problem: &Problem, inertia: &[Option<BodyInertia>]) -> Triplets {
+pub(crate) fn mass_triplets(problem: &Problem, inertia: &[Option<BodyInertia>]) -> Triplets {
     let mut t = Vec::with_capacity(problem.n_cols * BODY_TWIST);
     for (slot, col) in problem.col_of.iter().enumerate() {
         let (Some(b), Some(inertia)) = (*col, inertia[slot]) else {

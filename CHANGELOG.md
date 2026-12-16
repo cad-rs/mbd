@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Linearization in motion by implicit differentiation
+
+- `linearize_in_motion` (modes in motion, the Campbell diagram, plants in
+  motion) used to difference the forward dynamics' accelerations along
+  each degree of freedom. Each of those differences cost 24 complete
+  forward-dynamics solves, each one a factorization. A 100-body chain
+  took 8.5 s a frame, so a study with modes on every frame was out of
+  reach.
+- It now differentiates implicitly:
+  - The equations of motion's residual
+    `[M·a₀ + b + Jᵀλ₀ − Q;  J·a₀ − (s̈ − γ)]` holds the accelerations and
+    multipliers fixed. It is differenced over the pose and the velocity a
+    colour group of bodies at a time, because its rows are local.
+  - Then `S·[δa; δλ] = −(∂F/∂q·δq + ∂F/∂v·δv)` is solved on the forward
+    dynamics' own saddle matrix, one solve per degree of freedom.
+  - The velocity a displacement carries (`J⁺·∂(J·v₀)/∂q`) is coloured the
+    same way and solved sparse, in place of a dense QR.
+- The 100-body chain's modes in motion take 0.54 s a frame (were 8.5 s),
+  and its lowest frequency agrees to nine digits.
+- The closed forms (whirl, a sleeping top, the shaft pendulum) hold as
+  before. The spinning gyroscope's plant agrees with MuJoCo to 8.2e-10
+  (was 7.5e-10, tolerance 4e-9). Its Octave reference is regenerated (it
+  moved 7e-11).
+- One test no longer relies on an order its two modes share. A slow
+  top's growing and decaying modes have the same frequency, and the
+  rounding decides which is listed first.
+
 ### Dormand–Prince 5(4): a fifth-order integrator for smooth motion
 
 - `simulate_runge_kutta(sys, times, &RungeKuttaSettings)` integrates by

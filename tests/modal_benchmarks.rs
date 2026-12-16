@@ -515,7 +515,13 @@ fn a_top_sleeps_above_its_critical_spin() {
     let modal = spinning(&top(l, slow), ReferenceFrame::Inertial);
     let r = (4.0 * i_t * M * G * l - I_AXIAL * I_AXIAL * slow * slow).sqrt() / (2.0 * i_t);
     let b = I_AXIAL * slow / (2.0 * i_t);
-    let (falling, settling) = (&modal.modes[3], &modal.modes[2]);
+    // The two share a frequency (|s| to rounding), so which comes first is
+    // the rounding's: tell them by the sign of their real parts.
+    let (settling, falling) = if modal.modes[2].real < modal.modes[3].real {
+        (&modal.modes[2], &modal.modes[3])
+    } else {
+        (&modal.modes[3], &modal.modes[2])
+    };
     close(falling.real, r, 1e-9, "growing");
     close(settling.real, -r, 1e-9, "decaying");
     close(falling.imag, b, 1e-9, "precessing");

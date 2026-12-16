@@ -58,8 +58,13 @@
 //! perturbation the joints allow keeps `J·v = ṡ` to first order, so a
 //! displacement `N·z` carries the velocity change
 //! `P·z = −J⁺·∂(J·v₀)/∂q·N·z` with it. The derivatives are those of the
-//! forward dynamics (gyroscopic and centrifugal terms included), and the
-//! result is written back as `M·z̈ + C·ż + K·z = 0`: the gyroscopic
+//! forward dynamics (gyroscopic and centrifugal terms included), taken by
+//! implicit differentiation. The equations of motion's residual, with the
+//! accelerations and multipliers held, is differenced over every
+//! coordinate a colour group at a time (its rows are local), and the
+//! accelerations' change is solved from the forward dynamics' own saddle
+//! matrix: `S·[δa; δλ] = −(∂F/∂q·δq + ∂F/∂v·δv)`. The result is
+//! written back as `M·z̈ + C·ż + K·z = 0`: the gyroscopic
 //! coupling lands in `C`, the centrifugal stiffening or softening in `K`.
 //! The eigenvalues are those of the motion's instantaneous linearization.
 //! They are the motion's own when the motion is steady in the frame the
@@ -87,7 +92,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::body::BodyId;
 use crate::contact::contact_report;
-use crate::dynamics::{accelerations, applied_forces, flatten, inertias, slot_twists, static_multipliers, DynamicFrame};
+use crate::dynamics::{
+    accelerations, applied_forces, flatten, inertias, mass_triplets, slot_twists, solve_saddle, static_multipliers, DynamicFrame,
+};
 use crate::eigen::{cholesky, congruence, eigenvalues, ComplexLu, C64};
 use crate::error::{codes, MbdError};
 use crate::force::ForceElement;
@@ -263,6 +270,7 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
     let k = coloured_derivative(
         &problem,
         &coloring,
+        |t| body_rows(&problem, &coloring, t),
         |e| first_step_from(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, &problem.retract(params, &scaled(e, h)), &rest)),
         |e, h| {
             let plus = net(&problem.retract(params, &scaled(e, h)))?;
@@ -273,6 +281,7 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
     let c = coloured_derivative(
         &problem,
         &coloring,
+        |t| body_rows(&problem, &coloring, t),
         |e| first_step_from(COLOURED_FIRST_STEP, &at_rest, |h| loaded(&problem, params, &problem.twists(&scaled(e, h)))),
         |e, h| {
             let plus = applied(params, &problem.twists(&scaled(e, h)))?;
@@ -365,7 +374,7 @@ pub(crate) fn motion_linearization(
         )));
     }
     let v0 = slot_twists(&lin, &frame.velocity);
-    let factor = RowFactor::new(&problem.jacobian(params), n);
+    let m = problem.rows.len();
     let basis = motions_allowed(&problem, params);
     let d = basis.len();
     let project = |f: &[f64]| -> Vec<f64> { basis.iter().map(|u| dot(u, f)).collect() };
@@ -380,21 +389,80 @@ pub(crate) fn motion_linearization(
             })
             .collect()
     };
-    let acceleration = |p: &[f64], v: &[Twist]| -> Result<Vec<f64>, MbdError> {
-        Ok(flatten(&problem, &accelerations(&problem, p, v)?.acc))
+    // The forward dynamics at the state, and its equations as a residual of
+    // the pose and velocity with the accelerations and multipliers held:
+    // `[M·a₀ + b + Jᵀλ₀ − Q;  J·a₀ − (s̈ − γ)]`. Its derivatives are local, so
+    // they are coloured; the accelerations' then follow from one saddle
+    // matrix, `S·[δa; δλ] = −(∂F/∂q·δq + ∂F/∂v·δv)` (implicit differentiation).
+    let solved = accelerations(&problem, params, &v0)?;
+    let a0 = flatten(&problem, &solved.acc);
+    let residual = |p: &[f64], v: &[Twist]| -> Result<Vec<f64>, MbdError> {
+        let loads = applied_forces(&problem, p, v, Loads::NONE)?;
+        let j = problem.jacobian_sparse(p);
+        let mut r = j.t_mul(&solved.lambda);
+        for ((slot, col), i) in problem.col_of.iter().enumerate().zip(inertias(problem.sys, p)) {
+            let (Some(b), Some(i)) = (*col, i) else { continue };
+            let ma = i.apply(Twist::from_slice(&a0[b..b + BODY_TWIST]));
+            let bias = i.bias(v[slot].angular);
+            let own = [ma.linear + bias.linear - loads[slot].linear, ma.angular + bias.angular - loads[slot].angular];
+            for (k, w) in own.iter().enumerate() {
+                for (axis, value) in w.to_array().iter().enumerate() {
+                    r[b + 3 * k + axis] += value;
+                }
+            }
+        }
+        let rhs = problem.acceleration_rhs(p, v);
+        r.extend(j.rows.iter().zip(rhs).map(|(row, s)| row.iter().map(|&(c, x)| x * a0[c]).sum::<f64>() - s));
+        Ok(r)
     };
     // J(q)·v₀, the joints' rates at a pose with the base velocity.
     let rates = |p: &[f64]| -> Vec<f64> { problem.jets(p, &v0).iter().map(|g| g.d).collect() };
     let base = loaded(&problem, params, &v0)?;
+    let coloring = Coloring::new(&problem);
+    let held = constraint_rows(&problem);
+    let all_rows = |t: usize| -> Vec<usize> {
+        let mut r = body_rows(&problem, &coloring, t);
+        r.extend(held[t].iter().map(|k| n + k));
+        r
+    };
+    let first = |moved: &dyn Fn(f64) -> Result<Vec<bool>, MbdError>| first_step_from(COLOURED_FIRST_STEP, &base, moved);
+    let f_q = coloured_derivative(
+        &problem,
+        &coloring,
+        all_rows,
+        |e| first(&|h| loaded(&problem, &problem.retract(params, &scaled(e, h)), &v0)),
+        |e, h| Ok(quotient(&residual(&problem.retract(params, &scaled(e, h)), &v0)?, &residual(&problem.retract(params, &scaled(e, -h)), &v0)?, h)),
+    )?;
+    let f_v = coloured_derivative(
+        &problem,
+        &coloring,
+        all_rows,
+        |e| first(&|h| loaded(&problem, params, &moving(e, h))),
+        |e, h| Ok(quotient(&residual(params, &moving(e, h))?, &residual(params, &moving(e, -h))?, h)),
+    )?;
+    let h_q = coloured_derivative(
+        &problem,
+        &coloring,
+        |t| held[t].clone(),
+        |_| Ok(COLOURED_FIRST_STEP),
+        |e, h| Ok(quotient(&rates(&problem.retract(params, &scaled(e, h))), &rates(&problem.retract(params, &scaled(e, -h))), h)),
+    )?;
+    let j = problem.jacobian_sparse(params);
+    let mass = mass_triplets(&problem, &inertias(problem.sys, params));
+    // δa from the residual's change `f` (n + m rows).
+    let respond = |f: &[f64]| -> Result<Vec<f64>, MbdError> {
+        let (top, bottom): (Vec<f64>, Vec<f64>) = (f[..n].iter().map(|v| -v).collect(), f[n..].iter().map(|v| -v).collect());
+        Ok(solve_saddle(&problem, &mass, &j, &top, &bottom, "linearization in motion")?.x)
+    };
 
-    // The velocity change each displacement carries: P·e_b = −J⁺·H·N·e_b.
+    // The velocity change each displacement carries: P·e_b = −J⁺·H·N·e_b,
+    // the minimum-norm solve.
+    let identity: Vec<(usize, usize, f64)> = (0..n).map(|i| (i, i, 1.0)).collect();
+    let zeros = vec![0.0; n];
     let mut carried: Vec<Vec<f64>> = Vec::with_capacity(d);
     for u in &basis {
-        let h_u = ridders(FIRST_STEP, |h| {
-            Ok(quotient(&rates(&problem.retract(params, &scaled(u, h))), &rates(&problem.retract(params, &scaled(u, -h))), h))
-        })?;
-        let rhs: Vec<f64> = h_u.iter().map(|v| -v).collect();
-        carried.push(factor.solve(&rhs).0);
+        let rhs: Vec<f64> = apply(&h_q, u, m).iter().map(|v| -v).collect();
+        carried.push(solve_saddle(&problem, &identity, &j, &zeros, &rhs, "linearization in motion")?.x);
     }
 
     // ż = Nᵀ(W − Ω̂)N·z + w and ẇ = B·z + D·w (module notes).
@@ -403,20 +471,9 @@ pub(crate) fn motion_linearization(
     let mut b_mat = vec![vec![0.0; d]; d];
     let mut d_mat = vec![vec![0.0; d]; d];
     for (b, (u, pu)) in basis.iter().zip(&carried).enumerate() {
-        let h = first_step(&base, |h| {
-            loaded(&problem, &problem.retract(params, &scaled(u, h)), &moving(pu, h))
-        })?;
-        let col_b = ridders(h, |h| {
-            let plus = acceleration(&problem.retract(params, &scaled(u, h)), &moving(pu, h))?;
-            let minus = acceleration(&problem.retract(params, &scaled(u, -h)), &moving(pu, -h))?;
-            Ok(project(&quotient(&plus, &minus, h)))
-        })?;
-        let h = first_step(&base, |h| loaded(&problem, params, &moving(u, h)))?;
-        let col_d = ridders(h, |h| {
-            let plus = acceleration(params, &moving(u, h))?;
-            let minus = acceleration(params, &moving(u, -h))?;
-            Ok(project(&quotient(&plus, &minus, h)))
-        })?;
+        let moved: Vec<f64> = apply(&f_q, u, n + m).iter().zip(apply(&f_v, pu, n + m)).map(|(a, b)| a + b).collect();
+        let col_b = project(&respond(&moved)?);
+        let col_d = project(&respond(&apply(&f_v, u, n + m))?);
         let own_spin = project(&cross_blocks(&problem, u, |_| DVec3::ZERO, |slot| spin[slot]));
         let frame_turn = project(&cross_blocks(&problem, u, |_| turning, |_| turning));
         let frame_carry = project(&cross_blocks(&problem, pu, |_| turning, |_| turning));
@@ -468,15 +525,17 @@ pub(crate) fn free_bodies(problem: &Problem) -> Vec<BodyId> {
     bodies.into_iter().map(|(_, id)| id).collect()
 }
 
-/// The derivative of a load over every tangent coordinate, a colour group
-/// of bodies at a time ([`Coloring`]): Ridders' extrapolation of the central
-/// quotient `quotient(e, h)` along the group's unit perturbation `e`, from
-/// the first step `first(e)` allows. Every row sees one perturbed
-/// coordinate, so a group's quotient holds each of its coordinates' column.
-/// As `(row, coordinate, value)` entries.
+/// The derivative of a function of the pose or velocity (a load, a
+/// residual) over every tangent coordinate, a colour group of bodies at a
+/// time ([`Coloring`]): Ridders' extrapolation of the central quotient
+/// `quotient(e, h)` along the group's unit perturbation `e`, from the first
+/// step `first(e)` allows. `rows(t)` are the rows body slot `t` enters;
+/// every row sees one perturbed coordinate, so a group's quotient holds
+/// each of its coordinates' column. As `(row, coordinate, value)` entries.
 fn coloured_derivative(
     problem: &Problem,
     coloring: &Coloring,
+    rows: impl Fn(usize) -> Vec<usize>,
     first: impl Fn(&[f64]) -> Result<f64, MbdError>,
     quotient: impl Fn(&[f64], f64) -> Result<Vec<f64>, MbdError>,
 ) -> Result<Vec<(usize, usize, f64)>, MbdError> {
@@ -490,18 +549,47 @@ fn coloured_derivative(
             }
             let derivative = ridders(first(&e)?, |h| quotient(&e, h))?;
             for &t in group {
-                for &s in &coloring.neighbors[t] {
-                    let Some(rb) = problem.col_of[s] else { continue };
-                    for (r, &v) in derivative.iter().enumerate().skip(rb).take(BODY_TWIST) {
-                        if v != 0.0 {
-                            out.push((r, column(t), v));
-                        }
+                for r in rows(t) {
+                    if derivative[r] != 0.0 {
+                        out.push((r, column(t), derivative[r]));
                     }
                 }
             }
         }
     }
     Ok(out)
+}
+
+/// The rows of the body loads slot `t`'s pose or velocity enters: its own
+/// and its neighbours' six.
+fn body_rows(problem: &Problem, coloring: &Coloring, t: usize) -> Vec<usize> {
+    coloring.neighbors[t]
+        .iter()
+        .filter_map(|&s| problem.col_of[s])
+        .flat_map(|rb| rb..rb + BODY_TWIST)
+        .collect()
+}
+
+/// Per body slot, the constraint rows its pose enters (the row groups of
+/// the joints, couplers and drivers it takes part in).
+fn constraint_rows(problem: &Problem) -> Vec<Vec<usize>> {
+    let mut out = vec![Vec::new(); problem.n_bodies()];
+    let ends = problem.groups.iter().skip(1).map(|g| g.start).chain([problem.rows.len()]);
+    for (g, end) in problem.groups.iter().zip(ends) {
+        for &s in &g.slots {
+            out[s].extend(g.start..end);
+        }
+    }
+    out
+}
+
+/// `A·x` of entries `A`, `rows` long.
+fn apply(a: &[(usize, usize, f64)], x: &[f64], rows: usize) -> Vec<f64> {
+    let mut y = vec![0.0; rows];
+    for &(r, c, v) in a {
+        y[r] += v * x[c];
+    }
+    y
 }
 
 /// `−Nᵀ·A·N` of a load's derivative `A` (entries), in the basis `N`: a

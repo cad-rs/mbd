@@ -597,13 +597,13 @@ relative to the largest entry there:
 | `plant_double_pendulum` | 0, 2, 6, 15, 40 | 1.7e-10 | 1e-9 |
 | `plant_cart_pendulum` | 0, 3, 6, 12, 25 | 2.2e-10 | 1e-9 |
 | `plant_spatial_chain` | 1.5, 3, 8, 20 | 2.9e-11 | 1e-9 |
-| `plant_gyroscope` (spinning) | 1, 6, 15, 60 | 7.5e-10 | 4e-9 |
+| `plant_gyroscope` (spinning) | 1, 6, 15, 60 | 8.2e-10 | 4e-9 |
 
 Each case also runs as a study (`Analysis::LinearPlant` at t = 0). The
 static cases go through the static sweep, and the gyroscope through the
 dynamic run from its authored spin (`PlantMotion`). Each study frame's
 `PlantFrame` response is matched the same way, to the same tolerance:
-2.0e-11, 2.9e-10, 3.4e-11 and 7.5e-10. Where they differ from the direct
+2.0e-11, 2.9e-10, 3.4e-11 and 8.2e-10. Where they differ from the direct
 call, it is because the study solves its own equilibrium, to the static
 solve's tolerance.
 
@@ -658,7 +658,7 @@ covariance, this crate must refuse with `unbounded_response`.
 | `plant_double_pendulum` | 1.5e-15 | 1.9e-15 | unbounded both sides (undamped) | 1e-10 |
 | `plant_cart_pendulum` | 3.0e-16 | 1.1e-15 | 6.5e-15 | 1e-10 |
 | `plant_spatial_chain` | 4.1e-15 | 1.1e-15 | unbounded both sides (free spin) | 1e-10 |
-| `plant_gyroscope` | 1.0e-15 | 3.2e-15 | unbounded both sides (free spin) | 1e-10 |
+| `plant_gyroscope` | 2.0e-15 | 3.4e-15 | unbounded both sides (free spin) | 1e-10 |
 
 Each case also runs as a study with that white noise
 (`RandomInput::WhiteNoise`, the study's plant as in [Linear
@@ -684,5 +684,7 @@ The figures are for Octave 11.3.0 with control 4.2.1.
   rounding, and the spinning gyroscope's, differenced along the new basis,
   by 4e-11. All four were regenerated. The decay criterion above replaced
   `isstable`, which had flipped to "stable" on the undamped double
-  pendulum's new rounding.
+  pendulum's new rounding. The linearization in motion then went to
+  implicit differentiation, which moved the spinning gyroscope's plant by
+  7e-11, so its reference was regenerated once more.
 - A rerun writes the same files to the byte.
