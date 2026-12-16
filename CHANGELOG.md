@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-16)
+
+The modal basis comes from the sparse factorization: modal analysis of a
+200-body chain takes 0.87 s (was 1.6 s). It is another orthonormal basis
+of the same motions, so a linearization's reduced matrices and a plant's
+`A`, `B`, `C` are new numbers. Frequencies, shapes, energy shares and
+responses are unchanged. Stiff models were evaluated against a BDF
+integrator, and none was adopted. No API change.
 
 ### Modal basis from the sparse factorization
 

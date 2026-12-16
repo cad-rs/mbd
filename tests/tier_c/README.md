@@ -662,7 +662,7 @@ The figures are for Octave 11.3.0 with control 4.2.1.
   change of the differences' own size. Together they moved the cart
   pendulum's plant by 3.2e-10 and the spatial chain's by 1.4e-12. Both
   references were regenerated. The other two came out the same to the
-  byte. After 0.9.1 the modal basis changed (`null_space_basis`, another
+  byte. In 0.10.0 the modal basis changed (`null_space_basis`, another
   orthonormal basis of the same motions). That moved the plants by
   rounding, and the spinning gyroscope's, differenced along the new basis,
   by 4e-11. All four were regenerated. The decay criterion above replaced

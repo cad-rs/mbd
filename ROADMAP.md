@@ -124,7 +124,7 @@ took 18 s at 100 bodies and grew as the cube). Modal analysis followed:
 its stiffness and damping by Ridders differences over every coordinate, a
 colour group at a time, reduced to the null-space basis afterwards. The
 chain's modes take ≈ 0.3 s at 100 bodies and ≈ 1.9 s at 200 (were 0.9 s
-and 9 s). After 0.9.1 the null-space basis came from the sparse
+and 9 s). In 0.10.0 the null-space basis came from the sparse
 factorization too (Gram–Schmidt on the projected coordinate directions,
 freest first), in place of a dense QR of `J`: ≈ 0.18 s and 0.87 s. The
 eigenproblem stays dense (O(d³) in the degrees of freedom). In 0.9.1 the reactions and
