@@ -756,3 +756,51 @@ fn curve_profiles_from_a_sketch_and_their_gates() {
 }
 
 
+
+/// A stiff contact (1e10 N/m: a follower sags 0.5 nm) swept quasi-statically
+/// over a turn of the eccentric cam, each solve seeded from the last pose:
+/// a roller, a knife edge and a flat face, each starting exactly on the cam
+/// (no sag yet, on the contact's kink). They rest at the closed forms of
+/// the dynamic tests above, less the sag `mg/(k·cos²α)`, `α` the contact
+/// normal's angle to the follower's line. Where the cam rises, the seed
+/// starts deep in it; where it falls away, a hair clear of it.
+#[test]
+fn a_stiff_follower_is_swept_quasi_statically() {
+    let (e, big_r, k) = (0.01, 0.04, 1.0e10);
+    let weight = FOLLOWER * G;
+    let cases: [(&str, Follower, DQuat, f64); 3] = [
+        ("roller", |m| ContactGeometry::Sphere { marker: m, radius: 0.01 }, DQuat::IDENTITY, 0.01),
+        ("knife edge", |m| ContactGeometry::Point { marker: m }, DQuat::IDENTITY, 0.0),
+        ("flat face", |m| ContactGeometry::Plane { marker: m }, face_down(), 0.0),
+    ];
+    for (name, follower, face, radius) in cases {
+        let reach = big_r + radius;
+        // The follower's height on the cam turned by θ, and the cosine of
+        // the contact normal to the vertical there.
+        let rest = |t: f64| {
+            let th = RATE * t;
+            if name == "flat face" {
+                (e * th.sin() + big_r, 1.0)
+            } else {
+                let y = e * th.sin() + (reach * reach - e * e * th.cos() * th.cos()).sqrt();
+                (y, (y - e * th.sin()) / reach)
+            }
+        };
+        let sys = cam_rig(
+            vec![ProfileSegment::circle(DVec2::new(e, 0.0), big_r)],
+            follower,
+            face,
+            (rest(0.0).0, 0.0),
+            linear(k, 0.0),
+        );
+        let result = run_study(&sys, &static_turn(0.004)).unwrap();
+        let mut worst: f64 = 0.0;
+        for frame in &result.frames {
+            let (y, cos) = rest(frame.time);
+            let expected = y - weight / (k * cos * cos);
+            worst = worst.max((frame.bodies[&BodyId(3)].position.y - expected).abs());
+        }
+        println!("stiff {name}: worst {worst:.2e} m");
+        assert!(worst < 1e-12, "{name}: worst {worst:e} m");
+    }
+}

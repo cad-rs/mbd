@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### Static solves of stiff contacts
+
+- A quasi-static sweep of a cam now runs with contacts up to 1e10 N/m, a
+  knife edge, a roller or a flat face alike. Before, a roller or a knife
+  edge failed from about 1e9 N/m, and a flat face too where the cam falls
+  away. Three causes, three fixes:
+  - **A step that overshoots across the contact's kink was accepted.** A
+    contact pressed in less than the stiffness's difference step (1e-6 m)
+    shows it half its stiffness, so the Newton step overshoots to the
+    other side, and the line search took any step that lowered the
+    imbalance at all. The imbalance then flipped sign for 200 iterations.
+    A step must now cut it by a real fraction (Armijo's condition,
+    `SUFFICIENT_FALL`), so the half step that lands is taken.
+  - **A gap smaller than the difference step looked stiff.** A follower
+    left 2e-7 m clear of its cam seemed held by half the contact's
+    stiffness, and both Newton and settling stopped short of the cam.
+    Where Newton finds no step, the stiffness is differenced again at
+    1e-9 m (`KINK_STEP`), and settling uses that too.
+  - **The dense fallback lost the constraints beside a stiff contact.**
+    Its rank test normalizes each row, so entries of order 1 beside
+    1e10 N/m fell below its threshold, and the step came out zero. On the
+    retry the constraint block is scaled to the stiffness, a power of two,
+    and scaled back.
+- The force tolerance is never tighter than the stiffness lets a pose
+  resolve, `|K|·ε·|q|` (about 1e-7 N at 1e10 N/m at 5 cm).
+- Every solve that found its steps before takes the same steps: all
+  earlier tests print the same numbers, but for the ellipse under a flat
+  face, which settles where its cam falls away (1.1e-15 m before, 4.1e-15 m
+  now).
+- Tier A (`a_stiff_follower_is_swept_quasi_statically`): the eccentric cam
+  at 1e10 N/m, swept over a turn from exactly touching, against the closed
+  forms less the sag `mg/(k·cos²α)`: roller 3.4e-13 m, knife edge
+  3.2e-13 m, flat face 1.2e-13 m. Before the fix it stops at t = 0.
+
 ### Cams of ellipses, splines and offset curves
 
 - A cam profile now takes every sketch curve of gcs: lines, arcs, ellipse

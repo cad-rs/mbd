@@ -120,6 +120,13 @@ let result = run_study(&sys, &Study {
   falling away) or when it overshoots into a stiff contact. So a sweep
   seeded from the last pose follows a contact that opens and closes. A
   load nothing resists at all is still `dynamics_singular`.
+  - Contacts up to 1e10 N/m are swept like soft ones, with a knife edge, a
+    roller or a flat face. Such a contact sags under a nanometre, finer
+    than the stiffness's differences: where Newton finds no step it tries
+    again with finer differences, and its steps must cut the imbalance by
+    a real fraction (Armijo's condition). The force tolerance is never
+    tighter than the stiffness lets a pose resolve (`|K|·ε·|q|`, about
+    1e-7 N at 1e10 N/m).
 - **Modal** `{ energy }`: the static sweep, and at every equilibrium the
   natural frequencies, damping ratios and mode shapes of the motion
   linearized about it. With `energy: true`, also how each mode's energy is
