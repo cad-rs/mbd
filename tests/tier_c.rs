@@ -551,12 +551,17 @@ fn mjcf_refuses_what_it_cannot_express() {
 /// measures this crate's track and the reference's the same way:
 /// `(quantity, ours, theirs)`.
 fn measured(case: &cases::ContactCase, reference: &Reference) -> Vec<(&'static str, f64, f64)> {
+    measured_on(&case.system, case, reference)
+}
+
+/// [`measured`], with `system` run in the case's place.
+fn measured_on(system: &System, case: &cases::ContactCase, reference: &Reference) -> Vec<(&'static str, f64, f64)> {
     let settings = HhtSettings {
         error_tol: Some(1e-9),
         ..HhtSettings::default()
     };
-    let sim = simulate(&case.system, &reference.times, &settings).unwrap();
-    let free: Vec<BodyId> = case.system.bodies.values().filter(|b| !b.grounded).map(|b| b.id).collect();
+    let sim = simulate(system, &reference.times, &settings).unwrap();
+    let free: Vec<BodyId> = system.bodies.values().filter(|b| !b.grounded).map(|b| b.id).collect();
     let pose = |id: BodyId, k: usize| sim.frames[k].state.body_pose(id).unwrap();
     let ours = cases::Track {
         times: reference.times.clone(),
@@ -639,6 +644,10 @@ fn tier_c_contact_matches_mujoco_macroscopically() {
 /// - a flat face on it to ≤ 1.7e-7, and on a circular-arc cam to ≤ 7.5e-7;
 /// - the tangent cam agrees to ≤ 1.3e-5. It throws its roller off the nose
 ///   and catches it again.
+///
+/// The eccentric cams run again with their circle drawn as a closed
+/// rational NURBS (`cases::with_nurbs_cams`), the same curve through gcs's
+/// general curve code, against the same Chrono references and tolerance.
 #[test]
 fn tier_c_contact_matches_chrono_macroscopically() {
     let mut failures = Vec::new();
@@ -647,14 +656,19 @@ fn tier_c_contact_matches_chrono_macroscopically() {
             continue;
         };
         let reference = load(&format!("chrono/{}", case.name));
-        for (what, a, b) in measured(&case, &reference) {
-            let relative = (a - b).abs() / b.abs();
-            println!(
-                "{}: {what}: ours {a:.6}, Chrono {b:.6} ({relative:.2e} relative; {})",
-                case.name, reference.source
-            );
-            if relative > tolerance {
-                failures.push(format!("{} {what}: {a} vs {b}", case.name));
+        let nurbs = cases::with_nurbs_cams(&case.system);
+        let runs = std::iter::once((String::new(), case.system.clone()))
+            .chain(nurbs.map(|sys| (" (as a NURBS)".to_string(), sys)));
+        for (label, system) in runs {
+            for (what, a, b) in measured_on(&system, &case, &reference) {
+                let relative = (a - b).abs() / b.abs();
+                println!(
+                    "{}{label}: {what}: ours {a:.6}, Chrono {b:.6} ({relative:.2e} relative; {})",
+                    case.name, reference.source
+                );
+                if relative > tolerance {
+                    failures.push(format!("{}{label} {what}: {a} vs {b}", case.name));
+                }
             }
         }
     }

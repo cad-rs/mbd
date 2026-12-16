@@ -411,6 +411,30 @@ lands. Halving Chrono's step moves them by up to 4e-6: 4.5e-6, 4.1e-6,
 9.0e-6, 8.0e-8 and 5.6e-6 at 0.5 µs. The lowest lift is not compared: it
 is the landing's depth, set by how the damping takes hold.
 
+**Cams of gcs's other curves.** The two eccentric cases run again with
+their circle drawn as a closed rational quadratic NURBS of four pieces
+(`cases::nurbs_circle`). It is the same circle, but this crate now takes
+it through gcs's general curve code: sampled nearest points and
+extremes, the inside told from the nearest point. Against the same Chrono
+references it agrees as the circle does, to the printed digits: 9.4e-7
+for the roller and 1.7e-7 for the flat face, at the same tolerance.
+
+Ellipses and general splines are not compared with Chrono. Its 2D paths
+are segments and arcs only, so such a cam would have to go over as arcs,
+and the arcs themselves move the measured quantities. Measured here, each
+arc through three points of the curve:
+
+| arcs to the curve | 128 | 256 | 512 |
+|---|---|---|---|
+| an ellipse under a roller | 1.9e-5 | 1.3e-6 | 3.8e-7 |
+| a closed cubic spline under a flat face | 6.4e-5 | 1.2e-5 | 1.2e-6 |
+
+The peak and fall times are what move: a small change in the outline
+shifts a flat maximum. Getting under the 5e-6 tolerance takes 512 arcs,
+and with that many Chrono 10.0.0's Bullet path collision ran for 50
+minutes without finishing one case (each case with a few arcs takes two).
+Those curves rest on the closed forms of Tier A (`tests/cam_benchmarks.rs`).
+
 ## Modal analysis
 
 Three tree cases are re-authored at rest at the static equilibrium that

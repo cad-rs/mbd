@@ -17,6 +17,10 @@
 //! candidates against a disc (a knife edge or a roller) and against a
 //! line (a flat face). Each candidate belongs to one feature of the
 //! outline: a segment's interior or a corner between two segments.
+//! - **Inside**: a point is inside the material when it lies against the
+//!   outward normal at the outline's nearest point to it. At a corner that
+//!   normal is both segments' together, which tells a convex corner (the
+//!   point outside) from a concave one (inside).
 //! - **Against a disc**, a feature carries force only where the disc's
 //!   centre lies in its own region: a segment where its nearest point is
 //!   inside the segment, a corner where it is the nearest point of both
@@ -24,9 +28,10 @@
 //!   without counting it twice. A roller in a concave notch presses on both
 //!   flanks. A centre that has passed inside the material is pushed out
 //!   through the nearest point of the outline.
-//! - **Against a flat face**, the candidates are the corners and the
-//!   lowest points of the convex arcs, and each carries force where it is
-//!   a lowest point of the outline along the face's normal.
+//! - **Against a flat face**, the candidates are the corners and each
+//!   segment's lowest point (a convex arc's or a curve's), and each carries
+//!   force where it is a lowest point of the outline along the face's
+//!   normal.
 //!
 //! A candidate outside its region reports its geometric overlap without
 //! force (share 0), so every candidate's overlap stays continuous for the
@@ -187,18 +192,25 @@ impl ProfileSegment {
         sketch.curve(id).ok_or("a cam profile is made of gcs's curves")
     }
 
-    /// Draw the segment in `sketch`: its entity there.
-    fn draw(&self, sketch: &mut Sketch) -> Result<EntityId, &'static str> {
-        let p = &self.params;
-        if !p.iter().all(|v| v.is_finite()) {
-            return Err("a cam profile segment has non-finite numbers");
-        }
+    /// Whether it carries a spline's knots, and the curve an offset is of,
+    /// when it is one and only then.
+    fn fields_fit(&self) -> Result<(), &'static str> {
         if self.spline.is_some() != (self.kind == EntityKind::Spline) {
             return Err("a cam profile segment has a spline's knots when it is a spline, and only then");
         }
         if self.of.is_some() != (self.kind == EntityKind::Offset) {
             return Err("a cam profile segment is of another curve when it is an offset, and only then");
         }
+        Ok(())
+    }
+
+    /// Draw the segment in `sketch`: its entity there.
+    fn draw(&self, sketch: &mut Sketch) -> Result<EntityId, &'static str> {
+        let p = &self.params;
+        if !p.iter().all(|v| v.is_finite()) {
+            return Err("a cam profile segment has non-finite numbers");
+        }
+        self.fields_fit()?;
         let count = |n: usize| {
             if p.len() == n {
                 Ok(())
@@ -461,111 +473,54 @@ impl Piece {
         }
     }
 
-    /// The piece's nearest point to `p`.
-    fn nearest(&self, p: DVec2) -> Nearest {
+    /// The piece's nearest point to `p`, and the outward normal there (at
+    /// an end, the piece's own there).
+    fn locate(&self, p: DVec2) -> (Nearest, DVec2) {
         match *self {
             Piece::Line { a, b } => {
                 let d = b - a;
                 let t = (p - a).dot(d) / d.length_squared();
-                if t <= 0.0 {
+                let near = if t <= 0.0 {
                     Nearest::Start
                 } else if t >= 1.0 {
                     Nearest::End
                 } else {
                     Nearest::Inside(a + t * d)
-                }
+                };
+                (near, right(d.normalize()))
             }
             Piece::Arc { c, r, .. } | Piece::Circle { c, r } => {
                 let rel = p - c;
-                if rel.length_squared() > 0.0 && self.spans(rel.y.atan2(rel.x)) {
-                    return Nearest::Inside(c + r * rel.normalize());
-                }
-                if matches!(self, Piece::Circle { .. }) {
-                    return Nearest::Inside(c + r * DVec2::X);
-                }
-                if p.distance_squared(self.start()) <= p.distance_squared(self.end()) {
+                let near = if rel.length_squared() > 0.0 && self.spans(rel.y.atan2(rel.x)) {
+                    Nearest::Inside(c + r * rel.normalize())
+                } else if matches!(self, Piece::Circle { .. }) {
+                    Nearest::Inside(c + r * DVec2::X)
+                } else if p.distance_squared(self.start()) <= p.distance_squared(self.end()) {
                     Nearest::Start
                 } else {
                     Nearest::End
-                }
+                };
+                let q = match near {
+                    Nearest::Inside(q) => q,
+                    Nearest::Start => self.start(),
+                    Nearest::End => self.end(),
+                };
+                // Material on the left: outward from the centre, unless
+                // the arc runs clockwise (a concave one).
+                let sign = if let Piece::Arc { sweep, .. } = *self { sweep.signum() } else { 1.0 };
+                (near, sign * (q - c).normalize())
             }
-            Piece::Curve { .. } => self.locate(p).0,
-        }
-    }
-
-    /// The piece's nearest point to `p`, and the outward normal there (at
-    /// an end, the piece's own there).
-    fn locate(&self, p: DVec2) -> (Nearest, DVec2) {
-        if let Piece::Curve { ref curve, from, to, closed } = *self {
-            let t = curve.nearest(p);
-            let normal = right(travel(curve, from, to, t));
-            return if !closed && t == from {
-                (Nearest::Start, normal)
-            } else if !closed && t == to {
-                (Nearest::End, normal)
-            } else {
-                (Nearest::Inside(curve.at(t).point), normal)
-            };
-        }
-        let near = self.nearest(p);
-        let q = match near {
-            Nearest::Inside(q) => q,
-            Nearest::Start => self.start(),
-            Nearest::End => self.end(),
-        };
-        (near, self.outward(q))
-    }
-
-    /// The outward normal at the piece's corner point `v`: its start when
-    /// `start`, else its end.
-    fn outward_at(&self, v: DVec2, start: bool) -> DVec2 {
-        match *self {
-            Piece::Curve { .. } => {
-                let (first, last) = self.tangents();
-                right(if start { first } else { last })
-            }
-            _ => self.outward(v),
-        }
-    }
-
-    /// The outward normal at a point `q` of the piece (the outline runs
-    /// counter-clockwise, material on its left).
-    fn outward(&self, q: DVec2) -> DVec2 {
-        match *self {
-            Piece::Line { a, b } => {
-                let t = (b - a).normalize();
-                DVec2::new(t.y, -t.x)
-            }
-            Piece::Arc { c, sweep, .. } => sweep.signum() * (q - c).normalize(),
-            Piece::Circle { c, .. } => (q - c).normalize(),
-            Piece::Curve { ref curve, from, to, .. } => right(travel(curve, from, to, curve.nearest(q))),
-        }
-    }
-
-    /// How many times the ray from `p` along `+X` crosses the piece (a
-    /// line, an arc or a circle).
-    fn crossings(&self, p: DVec2) -> usize {
-        match *self {
-            Piece::Line { a, b } => {
-                if (a.y > p.y) != (b.y > p.y) {
-                    let x = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
-                    usize::from(x > p.x)
+            Piece::Curve { ref curve, from, to, closed } => {
+                let t = curve.nearest(p);
+                let near = if !closed && t == from {
+                    Nearest::Start
+                } else if !closed && t == to {
+                    Nearest::End
                 } else {
-                    0
-                }
+                    Nearest::Inside(curve.at(t).point)
+                };
+                (near, right(travel(curve, from, to, t)))
             }
-            Piece::Arc { c, r, .. } | Piece::Circle { c, r } => {
-                let dy = p.y - c.y;
-                if dy.abs() >= r {
-                    return 0;
-                }
-                let dx = (r * r - dy * dy).sqrt();
-                [dx, -dx]
-                    .into_iter()
-                    .filter(|x| c.x + x > p.x && self.spans(dy.atan2(*x)))
-                    .count()
-            }
-            Piece::Curve { .. } => unreachable!("an outline with curves tells its inside by its nearest point"),
         }
     }
 
@@ -611,11 +566,8 @@ impl Outline {
     pub(crate) fn new(segments: &[ProfileSegment]) -> Result<Self, &'static str> {
         let mut pieces = Vec::with_capacity(segments.len());
         for s in segments {
+            s.fields_fit()?;
             let p = &s.params;
-            if s.spline.is_some() || s.of.is_some() {
-                // Which kinds may carry them, `curve` says.
-                s.curve()?;
-            }
             let finite = p.iter().all(|v| v.is_finite());
             let piece = match (s.kind, p.len()) {
                 (EntityKind::Line, 4) => Piece::Line {
@@ -641,12 +593,10 @@ impl Outline {
                 _ => {
                     let curve = s.curve()?;
                     let (from, to) = curve.range();
-                    // Closed as gcs says (`Curve::is_closed`), without its
-                    // sampling for the curve's size: a whole ellipse, or
-                    // ends that meet.
+                    // Closed when its ends meet, as gcs's `is_closed` says,
+                    // without its sampling for the curve's size.
                     let (a, b) = (curve.at(from).point, curve.at(to).point);
-                    let size = a.abs().max(b.abs()).max_element().max(1.0);
-                    let closed = s.kind == EntityKind::Ellipse || a.distance(b) <= JOIN_TOL * size;
+                    let closed = a.distance(b) <= JOIN_TOL * a.abs().max(b.abs()).max_element().max(1.0);
                     Piece::Curve {
                         closed,
                         curve: Box::new(curve),
@@ -711,71 +661,46 @@ impl Outline {
         Ok(Self { pieces })
     }
 
-    /// Candidates per outline: one per piece, then one per corner (none on
-    /// one closed curve).
+    /// Candidates per outline: one per piece, then one per corner.
     pub(crate) fn candidates(&self) -> usize {
-        if self.is_closed_curve() {
-            1
-        } else {
-            2 * self.pieces.len()
+        self.pieces.len() + self.corners()
+    }
+
+    /// Its corners, one where each piece starts: none on one closed curve.
+    fn corners(&self) -> usize {
+        match self.pieces.as_slice() {
+            [Piece::Circle { .. }] | [Piece::Curve { closed: true, .. }] => 0,
+            pieces => pieces.len(),
         }
     }
 
-    /// Whether the outline is one closed curve, with no corner.
-    fn is_closed_curve(&self) -> bool {
-        matches!(
-            self.pieces.as_slice(),
-            [Piece::Circle { .. }] | [Piece::Curve { closed: true, .. }]
-        )
+    /// Whether `p` is inside the material (see the module notes).
+    #[cfg(test)]
+    fn contains(&self, p: DVec2) -> bool {
+        let located: Vec<(Nearest, DVec2)> = self.pieces.iter().map(|piece| piece.locate(p)).collect();
+        self.inside(p, &located)
     }
 
-    /// Whether `p` is inside the material: by the even-odd crossings of a
-    /// ray for lines, arcs and circles, by the nearest point otherwise
-    /// ([`Outline::inside`]).
-    pub(crate) fn contains(&self, p: DVec2) -> bool {
-        if self.has_curves() {
-            let located: Vec<(Nearest, DVec2)> = self.pieces.iter().map(|piece| piece.locate(p)).collect();
-            return self.inside(p, &located);
-        }
-        self.pieces.iter().map(|piece| piece.crossings(p)).sum::<usize>() % 2 == 1
-    }
-
-    fn has_curves(&self) -> bool {
-        self.pieces.iter().any(|piece| matches!(piece, Piece::Curve { .. }))
-    }
-
-    /// Whether `p` is inside the material, from the outline's nearest point
-    /// to it (`located`, each piece's): `p` lies against the outward normal
-    /// there. At a corner the normal is the two pieces' together, which
-    /// tells a convex corner (`p` outside) from a concave one (inside). A
-    /// ray's crossings would have to find a curve's every crossing, and two
-    /// close together, as just under the top of a cam, are easily missed.
+    /// Whether `p` is inside the material, given each piece's nearest point
+    /// to it and the normal there (`located`).
     fn inside(&self, p: DVec2, located: &[(Nearest, DVec2)]) -> bool {
-        let mut nearest: Option<(f64, DVec2, DVec2)> = None;
-        let mut consider = |q: DVec2, normal: DVec2| {
-            let d = p.distance(q);
-            if nearest.is_none_or(|(best, _, _)| d < best) {
-                nearest = Some((d, q, normal));
-            }
-        };
-        for (near, normal) in located {
-            if let Nearest::Inside(q) = *near {
-                consider(q, *normal);
-            }
-        }
-        if !self.is_closed_curve() {
-            let n = self.pieces.len();
-            for k in 0..n {
-                let (v, _, _) = self.corner(k);
-                let before = &self.pieces[(k + n - 1) % n];
-                consider(v, before.outward_at(v, false) + self.pieces[k].outward_at(v, true));
-            }
-        }
-        nearest.is_some_and(|(_, q, normal)| (p - q).dot(normal) < 0.0)
+        let within = located.iter().filter_map(|&(near, normal)| match near {
+            Nearest::Inside(q) => Some((q, normal)),
+            _ => None,
+        });
+        let corners = (0..self.corners()).map(|k| {
+            let (v, back, ahead) = self.corner(k);
+            (v, right(ahead - back))
+        });
+        within
+            .chain(corners)
+            .min_by(|a, b| p.distance(a.0).total_cmp(&p.distance(b.0)))
+            .is_some_and(|(q, normal)| (p - q).dot(normal) < 0.0)
     }
 
     /// The corner where piece `k` starts: its point and the directions
-    /// leaving it along the piece before and the piece after.
+    /// leaving it along the piece before and the piece after. Its outward
+    /// normal is the two pieces' together, `right(ahead − back)`.
     fn corner(&self, k: usize) -> (DVec2, DVec2, DVec2) {
         let before = &self.pieces[(k + self.pieces.len() - 1) % self.pieces.len()];
         let after = &self.pieces[k];
@@ -791,28 +716,20 @@ impl Outline {
         let mut out = Vec::with_capacity(self.candidates());
         // (point, own region, outward normal there)
         let mut features: Vec<(DVec2, bool, DVec2)> = Vec::with_capacity(self.candidates());
-        for (piece, (near, outward)) in self.pieces.iter().zip(&located) {
-            let (q, own) = match *near {
+        for (piece, &(near, outward)) in self.pieces.iter().zip(&located) {
+            let (q, own) = match near {
                 Nearest::Inside(q) => (q, true),
                 Nearest::Start => (piece.start(), false),
                 Nearest::End => (piece.end(), false),
             };
-            features.push((q, own, *outward));
+            features.push((q, own, outward));
         }
-        if !self.is_closed_curve() {
-            for k in 0..n {
-                let own = located[k].0 == Nearest::Start && located[(k + n - 1) % n].0 == Nearest::End;
-                let (v, _, _) = self.corner(k);
-                let before = &self.pieces[(k + n - 1) % n];
-                let outward = (before.outward_at(v, false) + self.pieces[k].outward_at(v, true)).normalize_or_zero();
-                features.push((v, own, outward));
-            }
+        for k in 0..self.corners() {
+            let own = located[k].0 == Nearest::Start && located[(k + n - 1) % n].0 == Nearest::End;
+            let (v, back, ahead) = self.corner(k);
+            features.push((v, own, right(ahead - back).normalize_or_zero()));
         }
-        let inside = if self.has_curves() {
-            self.inside(p, &located)
-        } else {
-            self.contains(p)
-        };
+        let inside = self.inside(p, &located);
         // From inside, only the outline's nearest point pushes out.
         let deepest = inside
             .then(|| {
@@ -874,17 +791,15 @@ impl Outline {
                 share: if own { 1.0 } else { 0.0 },
             });
         }
-        if !self.is_closed_curve() {
-            for k in 0..self.pieces.len() {
-                let (v, back, ahead) = self.corner(k);
-                let own = back.dot(n) >= 0.0 && ahead.dot(n) >= 0.0;
-                out.push(Touch {
-                    point: v,
-                    normal: n,
-                    depth: -height(v),
-                    share: if own { 1.0 } else { 0.0 },
-                });
-            }
+        for k in 0..self.corners() {
+            let (v, back, ahead) = self.corner(k);
+            let own = back.dot(n) >= 0.0 && ahead.dot(n) >= 0.0;
+            out.push(Touch {
+                point: v,
+                normal: n,
+                depth: -height(v),
+                share: if own { 1.0 } else { 0.0 },
+            });
         }
         out
     }

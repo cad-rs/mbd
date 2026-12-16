@@ -1797,6 +1797,46 @@ fn eccentric_cam() -> Vec<ProfileSegment> {
     vec![ProfileSegment::circle(glam::DVec2::new(0.0, -0.01), 0.04)]
 }
 
+/// The circle about `center` of radius `r` drawn as a closed rational
+/// quadratic spline: nine control points round its square, the corners
+/// weighted `√2/2`, four pieces. It is the circle exactly, through gcs's
+/// general curve code rather than the circle's closed form.
+pub fn nurbs_circle(center: glam::DVec2, r: f64) -> ProfileSegment {
+    let corners = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0)];
+    let points: Vec<glam::DVec2> =
+        corners.iter().map(|&(x, y)| center + r * glam::DVec2::new(x as f64, y as f64)).collect();
+    let h = 0.5_f64.sqrt();
+    let spline = multibody::gcs::Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0],
+        weights: vec![1.0, h, 1.0, h, 1.0, h, 1.0, h, 1.0],
+    };
+    ProfileSegment::spline(spline, &points)
+}
+
+/// `sys` with each cam profile that is one circle drawn as its NURBS
+/// ([`nurbs_circle`]); `None` if it has no such profile.
+pub fn with_nurbs_cams(sys: &System) -> Option<System> {
+    let mut out = sys.clone();
+    let mut any = false;
+    for force in out.forces.values_mut() {
+        if let ForceElement::Contact { first, second, .. } = force {
+            for g in [first, second] {
+                if let ContactGeometry::Profile { segments, .. } = g {
+                    if let [circle] = segments.as_slice() {
+                        if circle.kind == multibody::gcs::EntityKind::Circle {
+                            let p = &circle.params;
+                            *segments = vec![nurbs_circle(glam::DVec2::new(p[0], p[1]), p[2])];
+                            any = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    any.then_some(out)
+}
+
 /// A tangent cam: a base circle of radius 0.04 about the axis and a nose
 /// circle of radius 0.015 at 0.05, joined by their outer tangents, counter-
 /// clockwise end to end (as the Chrono runner takes it).

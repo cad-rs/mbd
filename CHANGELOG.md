@@ -17,9 +17,12 @@
   result is unchanged. The other curves are evaluated by gcs's own curve
   code. Their nearest point to a roller and their lowest point under a
   face come from 64 samples a piece, refined to rounding.
-- An outline with such curves tells its inside from its nearest point,
-  not from a ray's crossings. The ray would have to find both crossings
-  just under a cam's top, 1e-5 apart, where sampling misses them.
+- An outline tells whether a point is inside it from its nearest point:
+  the point lies against the outward normal there, both pieces' together
+  at a corner. A ray's crossings, as before, would have to find both
+  crossings of a curve just under a cam's top, 1e-5 apart, where sampling
+  misses them. For lines, arcs and circles the answer is the same, and
+  every earlier test and Chrono comparison prints the same numbers.
 - Tier A (`tests/cam_benchmarks.rs`):
   - an ellipse, off the axis and tilted, under a flat face: its support
     `c·w + √(a²(u·w)² + b²(v·w)²)`, to 1.1e-15 m over a quasi-static turn;
@@ -36,6 +39,11 @@
     error, not gcs's panic), a spline's knots on a line, an offset of an
     offset, an open spline alone, a closed curve among others, an ellipse
     with no minor radius.
+- Tier C: the eccentric cams' circle drawn as that NURBS agrees with the
+  circle's Chrono references as the circle does (9.4e-7 roller, 1.7e-7
+  flat face). Ellipses and general splines are not compared with Chrono:
+  its 2D paths are arcs and segments, and arcs fine enough to keep their
+  own effect under the tolerance (512 to a curve) take Chrono hours.
 - **Breaking (Rust only)**: `ProfileSegment` has two new fields (`spline`,
   `of`), so a struct literal needs them. Documents read as before.
 
