@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 (2026-12-21)
+
+gcs 0.6.0.
+- **gcs 0.6.0** (was 0.5.0), re-exported as `multibody::gcs`. A CAD
+  workspace on gcs 0.6.0 builds one copy of gcs. Results are unchanged.
+- **Breaking (Rust only)**: `multibody::gcs` is gcs 0.6.0 (see its
+  "Upgrading from 0.5"). Documents read and write as before.
 
 ### gcs 0.6.0
 
