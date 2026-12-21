@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### gcs 0.6.0
+
+- The gcs dependency moves from 0.5.0 to 0.6.0, so a CAD workspace that
+  takes gcs 0.6.0 builds one copy of it. That release adds workplanes that
+  move, bodies put in at a scale and tangent mates; none of it touches the
+  sketches and curves used here.
+- Nothing here moves: every test passes, and every number the tests print
+  is the same as on 0.5.0.
+- **Breaking (Rust only)**: `multibody::gcs` is gcs 0.6.0. Code that uses
+  it directly follows gcs's "Upgrading from 0.5": `SpaceEntityKind` has the
+  variant `Frame`, and a moving workplane's `origin`, `axes` and
+  `to_space` give where it was when it was set free. System and study
+  documents read as before.
+
 ## 0.15.0 (2026-12-21)
 
 Fixes and conveniences from a CAD workspace's issues.

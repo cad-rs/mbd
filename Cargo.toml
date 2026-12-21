@@ -30,7 +30,7 @@ thiserror = "2.0"
 # family of gcs, the standalone geometric constraint solver
 # (https://github.com/cad-rs/gcs); cam profiles are its sketch curves
 # (serialized, hence its serde feature).
-gcs = { git = "https://github.com/cad-rs/gcs", tag = "v0.5.0", features = ["serde"] }
+gcs = { git = "https://github.com/cad-rs/gcs", tag = "v0.6.0", features = ["serde"] }
 
 [dev-dependencies]
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
