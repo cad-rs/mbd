@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Sample adapter: couplings and mate springs
+
+- `examples/adapter.rs`, the kernel-neutral sample adapter, also maps a
+  CAD side's gear and rack-and-pinion couplings between mates to
+  `Coupler`s, and its mate springs (N·mm/deg and N/mm, relaxed at an angle
+  or offset from the assembly pose) to `JointSpringDamper`s. A second
+  sample model, a spring-held pinion driving a gear and a rack, is run as
+  a modal study. `tests/adapter.rs` checks where it rests and how it rings
+  against the closed forms (cad-rs/mbd#1).
+- The README says that the package in the repository `cad-rs/mbd` is
+  `multibody`, the name the dependency must have.
+
 ## 0.13.0 (2026-12-17)
 
 Linear plants of large models.

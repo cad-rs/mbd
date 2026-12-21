@@ -4,10 +4,11 @@
 or application can use it; **the adapter from your assembly model to the
 crate's data model is yours** and lives in your code. This guide is the
 contract that adapter writes against. A complete, runnable sample adapter —
-a millimetre-unit "parts + world-frame mates + motors" model turned into a
-`System`, run as a study and exported as CSV — is
-[`examples/adapter.rs`](../examples/adapter.rs) (`cargo run --example
-adapter`; `tests/adapter.rs` checks it against the closed form).
+a millimetre-unit "parts + world-frame mates + motors + couplings + mate
+springs" model turned into a `System`, run as a study and exported as CSV —
+is [`examples/adapter.rs`](../examples/adapter.rs) (`cargo run --example
+adapter`; `tests/adapter.rs` checks its crank-slider and its gear train
+against the closed forms).
 
 ## 1. What you hand over, what you get back
 
@@ -666,8 +667,10 @@ exact float round trips through JSON.
    SI about the center of mass, in the part axes.
 2. Two markers per mate at the mate frame, each in its own body's frame;
    pick the `JointKind` per §3.
-3. Motors → `Driver`s; springs, loads, gravity → force elements; bearing
-   friction → `JointFriction` (§5a); contact → `Contact` (§5b).
+3. Motors → `Driver`s; gears, belts, rack-and-pinion and screws →
+   `Coupler`s (§3); springs, loads, gravity → force elements (a spring on
+   a mate's own motion → `JointSpringDamper`); bearing friction →
+   `JointFriction` (§5a); contact → `Contact` (§5b).
 4. `sys.validate()` and surface `MbdError` codes to your users.
 5. Describe the analysis as a `Study`, `run_study`, map `StudyResult` back
    onto your parts and mates (keep your own id lookup, as the sample's

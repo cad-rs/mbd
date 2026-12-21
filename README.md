@@ -41,7 +41,10 @@ line.
 
 ## Quick start
 
-The crate is used as a git dependency, pinned to a release tag:
+The crate is used as a git dependency, pinned to a release tag. The
+repository is `cad-rs/mbd`, but the package in it is `multibody`: Cargo
+finds the dependency by that name, so name it `multibody` (or rename it
+with `package = "multibody"`).
 
 ```toml
 [dependencies]
