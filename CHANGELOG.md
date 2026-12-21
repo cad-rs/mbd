@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### gcs 0.5.0
+
+- The gcs dependency (the geometric constraint solver) moves from 0.3.1 to
+  0.5.0 (cad-rs/mbd#1, cad-rs/mbd#2). That release carries the curve
+  handles a CAD workspace on gcs's later API uses. A workspace that pins
+  gcs 0.5.0 too builds a single copy of gcs, and its sketches are the ones
+  cam profiles take.
+- Nothing here moves: every test passes and prints the same numbers as on
+  0.3.1, cams on gcs sketch curves included.
+- **Breaking (Rust only)**: `multibody::gcs` is gcs 0.5.0. Code that uses
+  it directly follows gcs's "Upgrading from 0.3" and "Upgrading from 0.4":
+  enums have new variants (`EntityKind::HostCurve`,
+  `SolveStatus::ConvergedRedundant` and more) and structs new fields, and
+  `add_constraint` panics on a constraint that does not fit the model
+  (`try_add_constraint` returns the error). System and study documents read
+  as before.
+
 ### Sample adapter: couplings and mate springs
 
 - `examples/adapter.rs`, the kernel-neutral sample adapter, also maps a
