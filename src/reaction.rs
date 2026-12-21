@@ -217,8 +217,10 @@ pub fn reactions(
     // Null space of Jᵀ, spanned by the projections of the dependent rows'
     // unit vectors: n_k = e_k − x_k, x_k the minimum-norm λ with
     // Jᵀx_k = Jᵀe_k. Empty where the rows are independent (the dense
-    // rank-revealing QR only where they may not be).
-    let dense = (!independent_rows(&j)).then(|| j.to_dense());
+    // rank-revealing QR only where they may not be). On `J` without its
+    // rounding, as the QR equilibrates the rows of `Jᵀ`.
+    let clean = j.clone().without_noise();
+    let dense = (!independent_rows(&clean)).then(|| clean.to_dense());
     let dependent = dense.as_ref().map_or_else(Vec::new, |d| RowFactor::new(d, n).dependent().to_vec());
     let null: Vec<Vec<f64>> = if dependent.is_empty() {
         Vec::new()

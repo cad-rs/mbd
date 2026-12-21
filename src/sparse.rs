@@ -49,6 +49,12 @@ const DROPPED: f64 = 1.0e100;
 const REFINE_TOL: f64 = 1.0e-10;
 const REFINE_MAX: usize = 8;
 
+/// An entry this far below its row's largest is rounding: the few ulps a
+/// frame's axes carry, as a slide axis built from `sin(π/4)` and
+/// `cos(π/4)` that differ in their last bit gives a direction the slide
+/// leaves free.
+const ROW_NOISE: f64 = 64.0 * f64::EPSILON;
+
 /// Sparse matrix rows: per row, `(column, value)` pairs (columns
 /// ascending). The constraint Jacobian in this form costs O(rows) to build
 /// and to apply.
@@ -81,6 +87,20 @@ impl SparseRows {
     pub(crate) fn without_zeros(mut self) -> Self {
         for row in &mut self.rows {
             row.retain(|&(_, v)| v != 0.0);
+        }
+        self
+    }
+
+    /// The same rows without the entries at rounding level beside their
+    /// row's largest ([`ROW_NOISE`]), exact zeros included. For a solve
+    /// that equilibrates the columns of `J` (the rows of `Jᵀ`): a
+    /// coordinate no constraint holds is then free exactly, where rounding
+    /// alone would scale it up to an equation that pins the multipliers at
+    /// the load's rounding over the noise.
+    pub(crate) fn without_noise(mut self) -> Self {
+        for row in &mut self.rows {
+            let largest = row.iter().fold(0.0_f64, |m, &(_, v)| m.max(v.abs()));
+            row.retain(|&(_, v)| v.abs() > ROW_NOISE * largest);
         }
         self
     }

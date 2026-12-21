@@ -1210,13 +1210,17 @@ pub(crate) fn min_norm_multipliers(
 /// each coordinate's equation scaled by its row of `Jᵀ` as the dense path
 /// equilibrates them, solved sparse. Otherwise the dense path names the
 /// redundant rows and splits the load among them at minimum norm
-/// ([`min_norm_multipliers`]).
+/// ([`min_norm_multipliers`]). Both take `J` without its rounding
+/// ([`SparseRows::without_noise`]): scaled up, the few ulps a free
+/// coordinate's column carries would pin `λ` at the load's rounding over
+/// them.
 pub(crate) fn static_multipliers(
     problem: &Problem,
     params: &[f64],
     j: &SparseRows,
     loads: Loads,
 ) -> Result<(Vec<f64>, Vec<usize>), MbdError> {
+    let j = &j.clone().without_noise();
     let n = problem.n_cols;
     // `[W Jᵀ; J 0]·[r; λ] = [Q; 0]`: `λ` minimizes `(Q − Jᵀλ)ᵀ·W⁻¹·(Q − Jᵀλ)`.
     let mut weight = vec![0.0; n];
@@ -1308,7 +1312,7 @@ pub fn static_equilibrium(
         lambda = min_norm_multipliers(
             &problem,
             &params,
-            &j.to_dense(),
+            &j.clone().without_noise().to_dense(),
             Loads::static_at(&lambda, &j, &anchor),
         )?;
     }

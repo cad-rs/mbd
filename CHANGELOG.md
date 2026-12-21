@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Rounding in a joint's frame
+
+- Rounding in a joint's frame no longer upsets the reactions. A slide
+  whose frame is built from `sin(π/4)` and `cos(π/4)` that differ in their
+  last bit, as on some platforms, leaves a few ulps in the constraint
+  Jacobian along the direction it frees. The least squares behind static
+  multipliers equilibrate the columns of `J`, which scaled those ulps up
+  into an equation: `static_equilibrium` reported reactions of thousands
+  of newtons where there were none, and `linearize` refused the pose as
+  out of balance (cad-rs/mbd#3, seen on macOS arm64). Those solves, and
+  the indeterminate directions `reactions` reports, now take `J` without
+  the entries at rounding level beside their row's largest. A spring
+  chain on frames an ulp off checks the reactions, with and without a
+  redundant slide, and the modes against their closed forms.
+- Nothing else moves: every other test prints the same numbers.
+
 ## 0.14.0 (2026-12-21)
 
 gcs 0.5.0, and a fuller sample adapter.

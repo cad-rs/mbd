@@ -703,9 +703,14 @@ fn a_carried_spherical_pendulum_in_either_frame() {
 /// a spring of stiffness `k` (and the first to the ground by one, if
 /// `fixed`).
 fn spring_chain(count: usize, m: f64, k: f64, fixed: bool) -> System {
+    spring_chain_along(count, m, k, fixed, DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2))
+}
+
+/// [`spring_chain`] with the slides' frames turned by `along_x` (onto X,
+/// give or take rounding).
+fn spring_chain_along(count: usize, m: f64, k: f64, fixed: bool, along_x: DQuat) -> System {
     let mut sys = System::new("spring chain");
     sys.add_body(ground()).unwrap();
-    let along_x = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
     marker(&mut sys, 1, 1, DVec3::ZERO, along_x);
     for i in 0..count {
         let id = i as u64 + 2;
@@ -794,4 +799,54 @@ fn lowest_modes_are_the_lowest_of_all() {
     let (all, one) = (in_motion(None), in_motion(Some(1)));
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].frequency_hz, all[0].frequency_hz);
+}
+
+/// Rounding in the slides' frames (`sin(π/4)` and `cos(π/4)` an ulp apart,
+/// as another platform's `libm` may give them) leaves the direction each
+/// slide frees free (cad-rs/mbd#3). Scaled up as the least squares
+/// equilibrate the columns of `J`, the few ulps those columns carry would
+/// pin the multipliers at the load's rounding over them: reactions of
+/// thousands of newtons where there are none, and a linearization refused
+/// as out of balance. Here:
+/// - each slide carries its body's weight across it (none without
+///   gravity), also where a redundant slide on the first body (on frames
+///   without the rounding) sends the multipliers to the dense path;
+/// - that pair shares all five directions a slide holds, as statically
+///   indeterminate;
+/// - the chain linearizes to its closed form.
+#[test]
+fn rounding_in_a_slide_frame_leaves_it_free() {
+    let (n, m, k, g): (usize, f64, f64, f64) = (40, 0.5, 2.0e3, 9.81);
+    let w1 = 2.0 * (k / m).sqrt() * (PI / (2.0 * (2 * n + 1) as f64)).sin();
+    let exact = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let ulps = |x: f64, by: i64| f64::from_bits((x.to_bits() as i64 + by) as u64);
+    for (dy, dw) in [(0, 1), (1, 0), (-1, 1)] {
+        let along_x = DQuat::from_xyzw(0.0, ulps(exact.y, dy), 0.0, ulps(exact.w, dw));
+        for (gravity, redundant) in [(false, false), (true, false), (true, true)] {
+            let mut sys = spring_chain_along(n, m, k, true, along_x);
+            sys.gravity = gravity.then_some(DVec3::new(0.0, -g, 0.0));
+            if redundant {
+                marker(&mut sys, 3, 1, DVec3::ZERO, exact);
+                marker(&mut sys, 21, 2, DVec3::ZERO, exact);
+                joint(&mut sys, 1000, JointKind::Prismatic, 3, 21);
+            }
+            let what = format!("{dy}/{dw} ulps, gravity {gravity}, redundant {redundant}");
+            let eq = static_equilibrium(&sys, 0.0, None).unwrap();
+            let weight = if gravity { m * g } else { 0.0 };
+            let largest = eq.multipliers.iter().fold(0.0_f64, |s, (_, l)| s.max(l.abs()));
+            assert!(largest <= weight + 1e-9, "{what}: a multiplier of {largest:e}");
+            let mut held = vec![DVec3::ZERO; n];
+            for r in reactions(&sys, eq.time, &eq.state, &eq.multipliers).unwrap() {
+                let EquationOwner::Joint(JointId(id)) = r.owner else { panic!("{:?}", r.owner) };
+                held[if id == 1000 { 0 } else { id as usize - 2 }] += r.force_on_j;
+                let shared = if redundant && (id == 2 || id == 1000) { 5 } else { 0 };
+                assert_eq!(r.indeterminate.len(), shared, "{what}: joint {id}");
+            }
+            for (i, f) in held.iter().enumerate() {
+                close_v(*f, DVec3::new(0.0, weight, 0.0), 1e-9, &format!("{what}: body {}", i + 2));
+            }
+            let lowest = linearize(&sys, 0.0, &eq.state).unwrap().lowest_modes(1).unwrap();
+            close(omega(&lowest[0]), w1, 1e-10, &what);
+        }
+    }
 }
