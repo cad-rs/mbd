@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 (2026-12-21)
+
+Fixes and conveniences from a CAD workspace's issues.
+- **Reactions with rounding in a joint's frame**: a slide frame an ulp
+  off no longer gives reactions of thousands of newtons where there are
+  none, or a linearization refused as out of balance (cad-rs/mbd#3).
+- **Joint coordinates on every frame** (`ResultFrame::joints`,
+  `ResultFrame::joint_coordinate`), with no measure list to keep in step
+  (cad-rs/mbd#5).
+- **Joint limits in one call** (`System::add_joint_limit`), sized with
+  `Impact::linear_stop` (cad-rs/mbd#7).
+- **Scaled CAD instances**: the rules for baking a scale into a body
+  (cad-rs/mbd#6).
+- **Breaking (Rust only)**: `ResultFrame` has a new field. Study and system
+  documents read as before; result documents gain `joints`.
 
 ### Rounding in a joint's frame
 
