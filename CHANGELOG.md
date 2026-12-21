@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 (2026-12-21)
+
+gcs 0.5.0, and a fuller sample adapter.
+- **gcs 0.5.0** (was 0.3.1), re-exported as `multibody::gcs`. A CAD
+  workspace on gcs 0.5.0 builds one copy of gcs. Results are unchanged.
+- **The sample adapter** maps couplings (gears, rack and pinion) and mate
+  springs too, checked against closed forms.
+- **Breaking (Rust only)**: `multibody::gcs` is gcs 0.5.0 (see its
+  "Upgrading from 0.3" and "Upgrading from 0.4"). Documents read and write
+  as before.
 
 ### gcs 0.5.0
 
