@@ -52,9 +52,45 @@ rather than a non-penetration constraint.
 - **Quaternions** are glam `DQuat` (serialized `[x, y, z, w]`).
 - **Grounded** bodies are fixed in the world (mass may be 0); every free
   body needs a positive mass.
+- **Bodies have no scale.** A `Body` is placed by a rotation and a
+  translation alone, as a rigid body is. Bake an instance's scale into
+  what the body carries before you build it (see below).
 - Author the system **at an assembled pose**; the position solve closes
   small gaps (minimum-norm Newton), but it is not a mate-placement solver
   (placement is `gcs`'s, §1).
+
+### Scaled instances
+
+A CAD assembly may place a component with a scale. Strip it from the
+placement and bake it into the body. With a uniform scale `s` (the length
+of each column of the 3×3 block, the rotation the block over `s`):
+
+| What the body carries | Scaled by `s` |
+|---|---|
+| `translation`, `rotation` | the placement with the scale stripped |
+| `com`, each marker's `translation` (body coordinates) | `× s` |
+| each marker's `rotation` | unchanged |
+| `mass_kg`, if your side computes mass as volume × density | `× s³` |
+| `inertia_com`, if mass is volume × density | `× s⁵` |
+| `mass_kg`, if the part's mass is entered and kept as is | unchanged |
+| `inertia_com`, if the mass is kept | `× s²` |
+
+Which pair of mass rows applies is your side's call: it depends on
+whether your mass follows the geometry or was typed in.
+
+Markers placed from world mate frames, as `to_system` in the sample
+does, need nothing more. With the scale stripped from the body's
+placement, `R_bodyᵀ·(world − t_body)` comes out scaled by itself.
+
+What is set in the assembly's own space keeps its value: spring free
+lengths, limit stops, driver motions. Contact geometry described in the
+component's own coordinates scales by `s`, as the markers do.
+
+A non-uniform scale changes the part's shape, not only its size.
+Recompute that part's mass properties from the scaled geometry, and place
+its markers from the scaled mate points. A mirror (a negative
+determinant) is not a placement either: model the mirrored part as a
+part of its own.
 
 ## 3. Markers and joints
 

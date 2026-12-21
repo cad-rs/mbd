@@ -38,6 +38,19 @@
 - **Breaking (Rust only)**: `ResultFrame` has a new field. Study and system
   documents read as before; result documents gain `joints`.
 
+### Scaled CAD instances
+
+- `docs/INTEGRATING.md` §2 says that a `Body` has no scale, and gives
+  the rules for baking a CAD instance's uniform scale `s` into what it
+  carries (cad-rs/mbd#6):
+  - `com` and marker translations `× s`;
+  - mass `× s³` and inertia `× s⁵` where mass is volume × density;
+  - inertia `× s²` where the mass is entered and kept;
+  - anything set in assembly space unchanged.
+  For a non-uniform scale, recompute that part's mass properties from the
+  scaled geometry. Whether mass follows the geometry is the CAD side's
+  call, so the crate keeps scale out of `Body`.
+
 ### Joint limits in one call
 
 - `System::add_joint_limit(id, joint, slot, lower, upper, impact)` puts a
