@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### A joint axis a hair off its line
+
+- The static multipliers (the reactions `static_equilibrium` reports, and
+  the `λ₀` that `linearize`, modal analysis and linear plants build on) are
+  now the ones the joints carry when the system is released at rest: the
+  balance `Jᵀλ = Q` weighed by the mass matrix, `[M Jᵀ; J 0]`, solved
+  sparse.
+  - Before, each coordinate's equation was scaled to unit weight. A
+    coordinate the joints hold only through a slide axis a hair off its
+    line (1e-12 to 1e-6 rad, as CAD data carries it) then counted as a
+    full equation, and the springs' residual along it was scaled up over
+    the hair.
+  - A chain on slides tilted by 1e-12 reported 0.89 N where there is
+    none, and `linearize` refused it as out of balance. With a redundant
+    twin on the true line it reported 6.2 N for 4.9 N.
+- With redundant rows, the multipliers of the others are split among all
+  at least norm, along the null space of `Jᵀ` from the same factorization.
+  The dense QR now only names the redundant rows. The null space behind
+  `Reaction::indeterminate` is found the same way. A twin a hair off
+  reported four indeterminate directions where its five dependent rows
+  say five.
+- Load-dependent friction in a static solve starts from the same
+  multipliers at the start pose.
+- `a_slide_a_hair_off_its_line` checks tilts of 1e-12, 1e-10 and 1e-8,
+  with and without gravity and a twin. Every other printed number is the
+  same but for the spatial chain's Tier C comparisons, which moved within
+  their tolerances (the Octave plant to 1.1e-14 of 1e-10). Static solve
+  and reaction times are unchanged.
+
 ## 0.16.0 (2026-12-21)
 
 gcs 0.6.0.

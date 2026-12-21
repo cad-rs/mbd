@@ -1204,16 +1204,102 @@ pub(crate) fn min_norm_multipliers(
         .0)
 }
 
+/// The rows of `J` other than its dependent ones, factored with the mass
+/// matrix, `[M Jᵢᵀ; Jᵢ 0]`. Their multipliers for a load `Q` are those the
+/// joints carry when the system is released at rest, `M·a + Jᵢᵀλ = Q`,
+/// `Jᵢ·a = 0`: the least squares of the balance `Jᵢᵀλ = Q` in the
+/// kinetic-energy metric. That metric is the same in every unit, and it
+/// weighs a coordinate the joints hold only weakly by its inertia. A
+/// least squares that scales each coordinate's equation to unit weight
+/// would instead let a slide axis a hair off its line pin the multipliers
+/// at the load's residual over the hair.
+pub(crate) struct IndependentRows {
+    factor: SaddleFactor,
+    /// The rows of `J` kept (ascending).
+    rows: Vec<usize>,
+    /// The rows of `J` in all.
+    m: usize,
+}
+
+impl IndependentRows {
+    /// `None` when the factorization declines or still finds a row of
+    /// `J` without `dependent` redundant (ascending).
+    pub(crate) fn new(mass: &[(usize, usize, f64)], j: &SparseRows, dependent: &[usize]) -> Option<Self> {
+        let rows: Vec<usize> = (0..j.len()).filter(|k| dependent.binary_search(k).is_err()).collect();
+        let kept = SparseRows {
+            n_cols: j.n_cols,
+            rows: rows.iter().map(|&k| j.rows[k].clone()).collect(),
+        };
+        let factor = SaddleFactor::new(j.n_cols, mass, &kept).filter(|f| f.redundant().is_empty())?;
+        Some(Self { factor, rows, m: j.len() })
+    }
+
+    /// The multipliers of every row of `J` (the dependent ones at zero)
+    /// for the load `q` released at rest.
+    pub(crate) fn multipliers(&self, q: &[f64]) -> Option<Vec<f64>> {
+        let (_, mu) = self.factor.solve(q, &vec![0.0; self.rows.len()])?;
+        let mut lambda = vec![0.0; self.m];
+        for (&k, l) in self.rows.iter().zip(mu) {
+            lambda[k] = l;
+        }
+        Some(lambda)
+    }
+
+    /// The null space of `Jᵀ`, one vector per dependent row `k`:
+    /// `e_k − x_k`, `x_k` the multipliers of the kept rows that carry row
+    /// `k`'s own load `J_kᵀ`.
+    pub(crate) fn null_space(&self, j: &SparseRows, dependent: &[usize]) -> Option<Vec<Vec<f64>>> {
+        dependent
+            .iter()
+            .map(|&k| {
+                let mut load = vec![0.0; j.n_cols];
+                for &(c, v) in &j.rows[k] {
+                    load[c] = v;
+                }
+                let mut v: Vec<f64> = self.multipliers(&load)?.iter().map(|x| -x).collect();
+                v[k] += 1.0;
+                Some(v)
+            })
+            .collect()
+    }
+}
+
+/// `lambda` without its part along the span of `null`: of the multipliers
+/// with the same `Jᵀλ` (`null` spanning the null space of `Jᵀ`), the one
+/// of least norm.
+pub(crate) fn least_norm(lambda: &mut [f64], null: &[Vec<f64>]) {
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(null.len());
+    for v in null {
+        let mut w = v.clone();
+        // Twice, for the orthogonality rounding leaves after one pass.
+        for _ in 0..2 {
+            for e in &basis {
+                let along = dot(&w, e);
+                w.iter_mut().zip(e).for_each(|(a, b)| *a -= along * b);
+            }
+        }
+        let norm = dot(&w, &w).sqrt();
+        if norm > 1.0e-12 * dot(v, v).sqrt() {
+            basis.push(w.iter().map(|a| a / norm).collect());
+        }
+    }
+    for e in &basis {
+        let along = dot(lambda, e);
+        lambda.iter_mut().zip(e).for_each(|(a, b)| *a -= along * b);
+    }
+}
+
 /// The multipliers a static equilibrium reports, and the redundant rows of
-/// `j` there. Where the sparse factorization finds the rows independent,
-/// the multipliers are unique: the least squares of the balance `Jᵀλ = Q`,
-/// each coordinate's equation scaled by its row of `Jᵀ` as the dense path
-/// equilibrates them, solved sparse. Otherwise the dense path names the
-/// redundant rows and splits the load among them at minimum norm
-/// ([`min_norm_multipliers`]). Both take `J` without its rounding
-/// ([`SparseRows::without_noise`]): scaled up, the few ulps a free
-/// coordinate's column carries would pin `λ` at the load's rounding over
-/// them.
+/// `j` there: the multipliers the joints carry when the system is released
+/// at rest ([`IndependentRows`]), which at the equilibrium balance the
+/// loads. Where some rows are redundant (the dense rank-revealing QR names
+/// them, as [`StaticEquilibrium::redundant`] reports them), the multipliers
+/// of the others, split among all at least norm along the null space of
+/// `Jᵀ`. All on `J` without its rounding ([`SparseRows::without_noise`]).
+/// Where the mass matrix leaves the factorization singular (a free
+/// direction with no inertia), the dense minimum-norm solve
+/// ([`min_norm_multipliers`]).
 pub(crate) fn static_multipliers(
     problem: &Problem,
     params: &[f64],
@@ -1222,28 +1308,24 @@ pub(crate) fn static_multipliers(
 ) -> Result<(Vec<f64>, Vec<usize>), MbdError> {
     let j = &j.clone().without_noise();
     let n = problem.n_cols;
-    // `[W Jᵀ; J 0]·[r; λ] = [Q; 0]`: `λ` minimizes `(Q − Jᵀλ)ᵀ·W⁻¹·(Q − Jᵀλ)`.
-    let mut weight = vec![0.0; n];
-    for row in &j.rows {
-        for &(c, v) in row {
-            weight[c] += v * v;
-        }
-    }
-    let w: Triplets = weight
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| (i, i, if v > 0.0 { v } else { 1.0 }))
-        .collect();
-    if let Some(factor) = SaddleFactor::new(n, &w, j).filter(|f| f.redundant().is_empty()) {
-        let rest = vec![Twist::default(); problem.n_bodies()];
-        let q = flatten(problem, &applied_forces(problem, params, &rest, loads)?);
-        if let Some((_, lambda)) = factor.solve(&q, &vec![0.0; j.len()]) {
-            return Ok((lambda, Vec::new()));
-        }
+    let rest = vec![Twist::default(); problem.n_bodies()];
+    let q = flatten(problem, &applied_forces(problem, params, &rest, loads)?);
+    let mass = mass_triplets(problem, &inertias(problem.sys, params));
+    if let Some(lambda) = IndependentRows::new(&mass, j, &[]).and_then(|f| f.multipliers(&q)) {
+        return Ok((lambda, Vec::new()));
     }
     let dense = j.to_dense();
-    let lambda = min_norm_multipliers(problem, params, &dense, loads)?;
-    Ok((lambda, RowFactor::new(&dense, n).dependent_sorted()))
+    let dependent = RowFactor::new(&dense, n).dependent_sorted();
+    let split = IndependentRows::new(&mass, j, &dependent).and_then(|f| {
+        let mut lambda = f.multipliers(&q)?;
+        least_norm(&mut lambda, &f.null_space(j, &dependent)?);
+        Some(lambda)
+    });
+    let lambda = match split {
+        Some(lambda) => lambda,
+        None => min_norm_multipliers(problem, params, &dense, loads)?,
+    };
+    Ok((lambda, dependent))
 }
 
 /// Static equilibrium at `time` (drivers held at their values): the pose at
@@ -1306,15 +1388,11 @@ pub fn static_equilibrium(
     if reads_reactions(sys) {
         // Load-dependent friction has to read a reaction before it can
         // apply anything, and a zero one would leave the direction it
-        // resists with no stiffness at all. The minimum-norm multipliers
-        // of the load balance at the start pose are that first estimate.
+        // resists with no stiffness at all. The multipliers the joints
+        // carry released at rest from the start pose are that first
+        // estimate.
         let j = problem.jacobian_sparse(&params);
-        lambda = min_norm_multipliers(
-            &problem,
-            &params,
-            &j.clone().without_noise().to_dense(),
-            Loads::static_at(&lambda, &j, &anchor),
-        )?;
+        lambda = static_multipliers(&problem, &params, &j, Loads::static_at(&lambda, &j, &anchor))?.0;
     }
     let (f0, _) = static_imbalance(&problem, &params, &lambda, &anchor)?;
     let load_scale = inf_norm(&f0).max(1.0);

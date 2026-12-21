@@ -850,3 +850,58 @@ fn rounding_in_a_slide_frame_leaves_it_free() {
         }
     }
 }
+
+/// A slide axis a hair off its line, as CAD data carries it (1e-12 to
+/// 1e-8 rad: more than rounding, too little to hold anything). The
+/// multipliers are what the joints carry released at rest, the balance
+/// weighed by inertia, so the springs' residual along a coordinate the
+/// slides hold only through the hair is not scaled up over it. A least
+/// squares that weighed each coordinate's equation alike reported 0.89 N
+/// where there is none at 1e-12 and refused the linearization. Here:
+/// - each slide carries its body's weight across its line (none without
+///   gravity), also with a redundant twin on the true line;
+/// - that pair shares all five directions a slide holds, as statically
+///   indeterminate, as the five dependent rows say;
+/// - the chain linearizes to its closed form.
+#[test]
+fn a_slide_a_hair_off_its_line() {
+    let (n, m, k, g): (usize, f64, f64, f64) = (40, 0.5, 2.0e3, 9.81);
+    let w1 = 2.0 * (k / m).sqrt() * (PI / (2.0 * (2 * n + 1) as f64)).sin();
+    let exact = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    for tilt in [1.0e-12, 1.0e-10, 1.0e-8] {
+        let along_x = DQuat::from_rotation_z(tilt) * exact;
+        // Past the rank test's 1e-9 a twin is a second slide, which locks
+        // the body.
+        let twins: &[bool] = if tilt < 1.0e-9 { &[false, true] } else { &[false] };
+        for (gravity, redundant) in [(false, false)].into_iter().chain(twins.iter().map(|&r| (true, r))) {
+            let mut sys = spring_chain_along(n, m, k, true, along_x);
+            sys.gravity = gravity.then_some(DVec3::new(0.0, -g, 0.0));
+            if redundant {
+                marker(&mut sys, 3, 1, DVec3::ZERO, exact);
+                marker(&mut sys, 21, 2, DVec3::ZERO, exact);
+                joint(&mut sys, 1000, JointKind::Prismatic, 3, 21);
+            }
+            let what = format!("tilt {tilt:e}, gravity {gravity}, redundant {redundant}");
+            let eq = static_equilibrium(&sys, 0.0, None).unwrap();
+            assert_eq!(eq.redundant.len(), if redundant { 5 } else { 0 }, "{what}");
+            let weight = if gravity { m * g } else { 0.0 };
+            let largest = eq.multipliers.iter().fold(0.0_f64, |s, (_, l)| s.max(l.abs()));
+            assert!(largest <= weight + 1e-9, "{what}: a multiplier of {largest:e}");
+            let mut held = vec![DVec3::ZERO; n];
+            for r in reactions(&sys, eq.time, &eq.state, &eq.multipliers).unwrap() {
+                let EquationOwner::Joint(JointId(id)) = r.owner else { panic!("{:?}", r.owner) };
+                held[if id == 1000 { 0 } else { id as usize - 2 }] += r.force_on_j;
+                let shared = if redundant && (id == 2 || id == 1000) { 5 } else { 0 };
+                assert_eq!(r.indeterminate.len(), shared, "{what}: joint {id}");
+            }
+            // Across the line: (−sin δ, cos δ)·m·g·cos δ.
+            for (i, f) in held.iter().enumerate() {
+                let at = format!("{what}: body {}", i + 2);
+                close(f.y, weight, 1e-9, &at);
+                assert!(f.x.abs() <= 2.0 * weight * tilt + 1e-12 && f.z.abs() <= 1e-12, "{at}: {f:?}");
+            }
+            let lowest = linearize(&sys, 0.0, &eq.state).unwrap().lowest_modes(1).unwrap();
+            close(omega(&lowest[0]), w1, 1e-10, &what);
+        }
+    }
+}

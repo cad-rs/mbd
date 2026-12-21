@@ -24,7 +24,7 @@
 use glam::DVec3;
 
 use crate::body::MarkerId;
-use crate::dynamics::{DynamicFrame, StaticEquilibrium};
+use crate::dynamics::{inertias, mass_triplets, DynamicFrame, IndependentRows, StaticEquilibrium};
 use crate::error::{codes, MbdError};
 use crate::kinematics::{check_state, independent_rows, EquationOwner, EquationRef, KinematicState, Problem};
 use crate::linalg::{transpose, RowFactor};
@@ -214,28 +214,38 @@ pub fn reactions(
     let n = problem.n_cols;
     let m = problem.rows.len();
 
-    // Null space of Jᵀ, spanned by the projections of the dependent rows'
-    // unit vectors: n_k = e_k − x_k, x_k the minimum-norm λ with
-    // Jᵀx_k = Jᵀe_k. Empty where the rows are independent (the dense
-    // rank-revealing QR only where they may not be). On `J` without its
-    // rounding, as the QR equilibrates the rows of `Jᵀ`.
+    // Null space of Jᵀ, one vector per dependent row k: n_k = e_k − x_k,
+    // x_k multipliers of the other rows that carry row k's own load. Empty
+    // where the rows are independent (the dense rank-revealing QR names
+    // the dependent rows only where they may not be). The x_k come from
+    // the independent rows factored with the mass matrix
+    // ([`IndependentRows`]), as the static multipliers do: a least
+    // squares that scales each coordinate's equation to unit weight would
+    // let a redundant slide a hair off its twin's line take a direction
+    // out of the null space. The minimum-norm dense solve where that
+    // factorization declines. On `J` without its rounding.
     let clean = j.clone().without_noise();
     let dense = (!independent_rows(&clean)).then(|| clean.to_dense());
-    let dependent = dense.as_ref().map_or_else(Vec::new, |d| RowFactor::new(d, n).dependent().to_vec());
+    let dependent = dense.as_ref().map_or_else(Vec::new, |d| RowFactor::new(d, n).dependent_sorted());
     let null: Vec<Vec<f64>> = if dependent.is_empty() {
         Vec::new()
     } else {
-        let jt = transpose(dense.as_ref().expect("dense rows"), n);
-        let factor = RowFactor::new(&jt, m);
-        dependent
-            .iter()
-            .map(|&k| {
-                let (x, _) = factor.solve(&jt.iter().map(|r| r[k]).collect::<Vec<_>>());
-                let mut v: Vec<f64> = x.iter().map(|a| -a).collect();
-                v[k] += 1.0;
-                v
+        let mass = mass_triplets(&problem, &inertias(sys, &state.params));
+        IndependentRows::new(&mass, &clean, &dependent)
+            .and_then(|f| f.null_space(&clean, &dependent))
+            .unwrap_or_else(|| {
+                let jt = transpose(dense.as_ref().expect("dense rows"), n);
+                let factor = RowFactor::new(&jt, m);
+                dependent
+                    .iter()
+                    .map(|&k| {
+                        let (x, _) = factor.solve(&jt.iter().map(|r| r[k]).collect::<Vec<_>>());
+                        let mut v: Vec<f64> = x.iter().map(|a| -a).collect();
+                        v[k] += 1.0;
+                        v
+                    })
+                    .collect()
             })
-            .collect()
     };
 
     // Joints and drivers with their rows (couplers act between joint

@@ -680,6 +680,13 @@ solving, lists them (`StudyResult::redundant`, `KinematicFrame::redundant`,
 `Reaction::indeterminate` the wrench directions whose split between joints
 the model cannot determine. Present those loads accordingly.
 
+A static equilibrium's multipliers are what the joints carry when the
+system is released at rest from it. That is the balance of the loads
+weighed by the parts' inertia, so it does not depend on units. Where
+equations are redundant, the load is split among them at least norm. A
+joint axis a hair off its line, as CAD data often carries one (1e-12 to
+1e-8 rad), changes neither the reactions nor the redundancy reported.
+
 ## 7. Failures
 
 Every failure is an `MbdError { code, detail, hint }`, never a panic. The
