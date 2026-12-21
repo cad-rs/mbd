@@ -19,6 +19,8 @@
 //!   modes kept; a free chain's rigid slide; a repeated mode's copies, and
 //!   twelve identical sliders (every Krylov space closing at once); every
 //!   mode of a spinning top kept; and the study's `lowest`.
+//! - reciprocity (Maxwell–Betti): a hanging chain's transfer matrix from
+//!   joint efforts to the same joints' angles is symmetric.
 
 mod common;
 
@@ -1053,5 +1055,63 @@ fn a_truncation_restarts_where_every_mode_is_the_same() {
     assert_eq!(five.len(), 5);
     for mode in &five {
         close(mode.frequency_hz * 2.0 * PI, (k / m).sqrt(), 1e-10, "a copy");
+    }
+}
+
+/// `count` links of length `len` hanging along −Y from hinges about world
+/// Z (link `i`, body and joint `i + 1`, from the ground's marker or its
+/// parent's tip), gravity −Y.
+fn hanging_chain(count: u64, len: f64) -> System {
+    let mut sys = System::new("hanging chain");
+    sys.gravity = down();
+    sys.add_body(ground()).unwrap();
+    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+    for i in 1..=count {
+        let id = i + 1;
+        let at = DVec3::new(0.0, -len * (i - 1) as f64, 0.0);
+        sys.add_body(part(id, 0.5, DVec3::new(0.0, -len / 2.0, 0.0), DVec3::new(2e-3, 1e-4, 2e-3), at, DQuat::IDENTITY))
+            .unwrap();
+        marker(&mut sys, 10 * id, id, DVec3::ZERO, DQuat::IDENTITY);
+        marker(&mut sys, 10 * id + 1, id, DVec3::new(0.0, -len, 0.0), DQuat::IDENTITY);
+        let parent = if i == 1 { 1 } else { 10 * i + 1 };
+        joint(&mut sys, id, JointKind::Revolute, parent, 10 * id);
+    }
+    sys
+}
+
+/// Maxwell–Betti: from joint efforts to the same joints' angles, the
+/// transfer matrix of an undamped chain is symmetric at every frequency,
+/// `G(iω) = (K − ω²M)⁻¹` in those coordinates. A hanging chain of 20
+/// links, efforts at its root, middle and tip joints: symmetric to
+/// rounding (6e-16 of the largest entry). A joint coordinate's row of `C`
+/// is its exact gradient (the jets that give a joint effort its direction
+/// in `B`). Differenced, it carried 2e-10 of the row: the matrix was
+/// symmetric only to 4.5e-11, and the root's angle read −7.4e-12 rad/N·m
+/// of a torque on the tip hinge, which leaves the links above it hanging
+/// straight.
+#[test]
+fn a_hanging_chain_plant_is_reciprocal() {
+    let sys = hanging_chain(20, 0.2);
+    let eq = at_rest(&sys);
+    let joints = [2, 11, 21];
+    let inputs: Vec<PlantInput> = joints
+        .iter()
+        .map(|&j| PlantInput::JointEffort { joint: JointId(j), slot: DriverSlot::Rotation })
+        .collect();
+    let outputs: Vec<Argument> = joints
+        .iter()
+        .map(|&j| Argument::JointCoordinate { joint: JointId(j), slot: DriverSlot::Rotation })
+        .collect();
+    let plant = linear_plant(&sys, eq.time, &eq.state, &inputs, &outputs).unwrap();
+    for omega in [0.0, 1.0, 5.0, 30.0] {
+        let g = plant.frequency_response(omega);
+        let largest = g.iter().flatten().fold(0.0_f64, |m, e| m.max(e[0].hypot(e[1])));
+        for (i, row) in g.iter().enumerate() {
+            for (j, &a) in row.iter().enumerate().take(i) {
+                let b = g[j][i];
+                let gap = (a[0] - b[0]).hypot(a[1] - b[1]);
+                assert!(gap <= 1e-12 * largest, "ω = {omega}: G[{i}][{j}] {a:?} vs G[{j}][{i}] {b:?}");
+            }
+        }
     }
 }

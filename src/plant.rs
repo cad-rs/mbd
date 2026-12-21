@@ -34,6 +34,8 @@
 //! design, and its frequency and random response, then cost what the modes
 //! kept cost.
 
+use std::collections::BTreeSet;
+
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +46,7 @@ use crate::eigen::{cholesky, ComplexLu, C64};
 use crate::error::{codes, MbdError};
 use crate::force::Argument;
 use crate::joint::JointId;
-use crate::kinematics::{KinematicState, Problem, Twist};
+use crate::kinematics::{KinematicState, Problem, Twist, BODY_TWIST};
 use crate::linalg::dot;
 use crate::modal::{linearize, motion_linearization, ridders, Linearization, ReferenceFrame, FIRST_STEP};
 use crate::system::System;
@@ -181,46 +183,102 @@ fn assemble(
         }
     }
 
-    // C: each output's gradient along the basis, by position then rate.
+    // C: each output's gradient, by position then rate, over the tangent
+    // columns the outputs read (their markers' bodies), then along the
+    // basis. Differencing along each basis vector instead would retract
+    // every body d times over for the handful of columns that count.
     let at = |p: &[f64], v: &[Twist]| -> Vec<f64> {
         outputs.iter().map(|o| argument_value(&problem, p, v, o)).collect()
     };
-    // v₀ + h·x for a tangent vector x.
-    let moving = |x: &[f64], h: f64| -> Vec<Twist> {
+    let read = read_columns(sys, &problem, outputs);
+    let unit = |c: usize, h: f64| -> Vec<f64> {
+        let mut x = vec![0.0; problem.n_cols];
+        x[c] = h;
+        x
+    };
+    // v₀ + x for a tangent vector x.
+    let moving = |x: &[f64]| -> Vec<Twist> {
         v0.iter()
             .zip(problem.twists(x))
             .map(|(a, b)| Twist {
-                linear: a.linear + b.linear * h,
-                angular: a.angular + b.angular * h,
+                linear: a.linear + b.linear,
+                angular: a.angular + b.angular,
             })
             .collect()
     };
-    // `∂y/∂v·x`: rates are linear in the velocities, so a unit step either
-    // way is exact, and a position output does not move with them.
-    let rate_along = |x: &[f64]| -> Vec<f64> {
-        let (forward, backward) = (at(params, &moving(x, 1.0)), at(params, &moving(x, -1.0)));
-        forward.iter().zip(&backward).map(|(f, b)| 0.5 * (f - b)).collect()
+    // `∂y/∂v` along a column: rates are linear in the velocities, so a unit
+    // step either way is exact, and a position output does not move with
+    // them.
+    let by_rate: Vec<Vec<f64>> = read
+        .iter()
+        .map(|&c| {
+            let (forward, backward) = (at(params, &moving(&unit(c, 1.0))), at(params, &moving(&unit(c, -1.0))));
+            forward.iter().zip(&backward).map(|(f, b)| 0.5 * (f - b)).collect()
+        })
+        .collect();
+    // A joint coordinate's gradient is exact (the jets that give a joint
+    // effort its direction, as in B); the other outputs' by Ridders, whose
+    // few 1e-10 would grow by the cancellation in a long chain's response
+    // at its far end.
+    let exact: Vec<Option<Vec<f64>>> = outputs
+        .iter()
+        .map(|output| {
+            let Argument::JointCoordinate { joint, slot } = *output else {
+                return None;
+            };
+            let mut g = vec![0.0; problem.n_cols];
+            for (s, t) in coordinate_gradient(&problem, params, joint, slot) {
+                if let Some(b) = problem.col_of[s] {
+                    g[b..b + BODY_TWIST].copy_from_slice(&t.to_array());
+                }
+            }
+            Some(g)
+        })
+        .collect();
+    let differenced = exact.iter().any(Option::is_none);
+    let by_pose: Vec<Vec<f64>> = read
+        .iter()
+        .map(|&c| {
+            let mut column = if differenced {
+                ridders(FIRST_STEP, |h| {
+                    let plus = at(&problem.retract(params, &unit(c, h)), v0);
+                    let minus = at(&problem.retract(params, &unit(c, -h)), v0);
+                    Ok(plus.iter().zip(&minus).map(|(p, m)| (p - m) / (2.0 * h)).collect())
+                })?
+            } else {
+                vec![0.0; outputs.len()]
+            };
+            for (value, g) in column.iter_mut().zip(&exact) {
+                if let Some(g) = g {
+                    *value = g[c];
+                }
+            }
+            Ok(column)
+        })
+        .collect::<Result<_, MbdError>>()?;
+    // A gradient (per read column, per output) along a tangent vector.
+    let along = |gradient: &[Vec<f64>], x: &[f64]| -> Vec<f64> {
+        let mut y = vec![0.0; outputs.len()];
+        for (g, &c) in gradient.iter().zip(&read) {
+            y.iter_mut().zip(g).for_each(|(y, g)| *y += g * x[c]);
+        }
+        y
     };
-    let by_rate: Vec<Vec<f64>> = basis.iter().map(|u| rate_along(u)).collect();
+    let rates: Vec<Vec<f64>> = basis.iter().map(|u| along(&by_rate, u)).collect();
     let mut c = vec![vec![0.0; 2 * d]; outputs.len()];
     for (k, u) in basis.iter().enumerate() {
-        let scaled = |h: f64| -> Vec<f64> { u.iter().map(|v| v * h).collect() };
-        let mut by_pose = ridders(FIRST_STEP, |h| {
-            let plus = at(&problem.retract(params, &scaled(h)), &moving(u, 0.0));
-            let minus = at(&problem.retract(params, &scaled(-h)), &moving(u, 0.0));
-            Ok(plus.iter().zip(&minus).map(|(p, m)| (p - m) / (2.0 * h)).collect())
-        })?;
+        let mut pose = along(&by_pose, u);
         // In motion the velocity perturbation is N·w + P·z with
         // w = ż − Ω_z·z: a displacement also reads ∂y/∂v·(P − N·Ω_z).
         if let Some((carried, drift)) = motion {
-            let carry = rate_along(&carried[k]);
-            for (o, value) in by_pose.iter_mut().enumerate() {
-                *value += carry[o] - (0..d).map(|a| by_rate[a][o] * drift[a][k]).sum::<f64>();
+            let carry = along(&by_rate, &carried[k]);
+            for (o, value) in pose.iter_mut().enumerate() {
+                *value += carry[o] - (0..d).map(|a| rates[a][o] * drift[a][k]).sum::<f64>();
             }
         }
         for (o, row) in c.iter_mut().enumerate() {
-            row[k] = by_pose[o];
-            row[d + k] = by_rate[k][o];
+            row[k] = pose[o];
+            row[d + k] = rates[k][o];
         }
     }
     let feedthrough = vec![vec![0.0; inputs.len()]; outputs.len()];
@@ -235,6 +293,27 @@ fn assemble(
     })
 }
 
+/// The tangent columns `outputs` read, ascending: those of the free bodies
+/// carrying their markers (a joint's two, or the two a distance is
+/// measured between).
+fn read_columns(sys: &System, problem: &Problem, outputs: &[Argument]) -> Vec<usize> {
+    let mut columns = BTreeSet::new();
+    for output in outputs {
+        let mut markers = output.markers();
+        if let Some((joint, _)) = output.joint() {
+            let j = &sys.joints[&joint];
+            markers.extend([j.marker1, j.marker2]);
+        }
+        for marker in markers {
+            let slot = problem.slot_of[&sys.markers[&marker].body];
+            if let Some(b) = problem.col_of[slot] {
+                columns.extend(b..b + BODY_TWIST);
+            }
+        }
+    }
+    columns.into_iter().collect()
+}
+
 /// The lower Cholesky factor of a linearization's reduced mass.
 fn mass_factor(linearization: &Linearization) -> Result<Vec<Vec<f64>>, MbdError> {
     cholesky(&linearization.mass).ok_or_else(|| {
@@ -247,22 +326,26 @@ fn mass_factor(linearization: &Linearization) -> Result<Vec<Vec<f64>>, MbdError>
 }
 
 /// `A = [[0, I], [−M⁻¹K, −M⁻¹C]]` of a linearization, `l` its mass's
-/// Cholesky factor.
+/// Cholesky factor. The lower rows are `−M⁻¹·[K C]`, solved for all
+/// `2d` columns at once by row operations, which run along memory (a
+/// column at a time, the back substitution would stride down `l`).
 fn state_matrix(l: &[Vec<f64>], linearization: &Linearization) -> Vec<Vec<f64>> {
     let d = l.len();
-    let mut a = vec![vec![0.0; 2 * d]; 2 * d];
-    for (i, row) in a.iter_mut().enumerate().take(d) {
-        row[d + i] = 1.0;
-    }
-    for j in 0..d {
-        let k_col: Vec<f64> = linearization.stiffness.iter().map(|r| r[j]).collect();
-        let c_col: Vec<f64> = linearization.damping.iter().map(|r| r[j]).collect();
-        let (mk, mc) = (spd_solve(l, &k_col), spd_solve(l, &c_col));
-        for i in 0..d {
-            a[d + i][j] = -mk[i];
-            a[d + i][d + j] = -mc[i];
-        }
-    }
+    let mut lower: Vec<Vec<f64>> = linearization
+        .stiffness
+        .iter()
+        .zip(&linearization.damping)
+        .map(|(k, c)| k.iter().chain(c).map(|v| -v).collect())
+        .collect();
+    spd_solve_rows(l, &mut lower);
+    let mut a: Vec<Vec<f64>> = (0..d)
+        .map(|i| {
+            let mut row = vec![0.0; 2 * d];
+            row[d + i] = 1.0;
+            row
+        })
+        .collect();
+    a.extend(lower);
     a
 }
 
@@ -595,6 +678,34 @@ fn check(sys: &System, inputs: &[PlantInput], outputs: &[Argument]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// `M⁻¹·B` in place for the rows of `B` (every column at once), `l` the
+/// lower Cholesky factor of `M`: `L·Y = B`, then `Lᵀ·X = Y`, each a row
+/// minus multiples of the rows solved before it.
+fn spd_solve_rows(l: &[Vec<f64>], b: &mut [Vec<f64>]) {
+    let n = l.len();
+    let less = |row: &mut [f64], f: f64, by: &[f64]| {
+        if f != 0.0 {
+            row.iter_mut().zip(by).for_each(|(r, v)| *r -= f * v);
+        }
+    };
+    for (i, li) in l.iter().enumerate() {
+        let (solved, rest) = b.split_at_mut(i);
+        let row = &mut rest[0];
+        for (y, &f) in solved.iter().zip(li) {
+            less(row, f, y);
+        }
+        row.iter_mut().for_each(|v| *v /= li[i]);
+    }
+    for i in (0..n).rev() {
+        let (head, solved) = b.split_at_mut(i + 1);
+        let row = &mut head[i];
+        for (k, x) in solved.iter().enumerate() {
+            less(row, l[i + 1 + k][i], x);
+        }
+        row.iter_mut().for_each(|v| *v /= l[i][i]);
+    }
 }
 
 /// `M⁻¹·b` with `l` the lower Cholesky factor of `M`.

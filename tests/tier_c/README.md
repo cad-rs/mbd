@@ -594,16 +594,22 @@ relative to the largest entry there:
 
 | case | frequencies (rad/s) | worst \|ΔG\| / largest, MuJoCo 4.0.1 | tolerance |
 |---|---|---|---|
-| `plant_double_pendulum` | 0, 2, 6, 15, 40 | 1.7e-10 | 1e-9 |
-| `plant_cart_pendulum` | 0, 3, 6, 12, 25 | 2.2e-10 | 1e-9 |
-| `plant_spatial_chain` | 1.5, 3, 8, 20 | 2.9e-11 | 1e-9 |
+| `plant_double_pendulum` | 0, 2, 6, 15, 40 | 2.8e-13 | 1e-9 |
+| `plant_cart_pendulum` | 0, 3, 6, 12, 25 | 2.9e-10 | 1e-9 |
+| `plant_spatial_chain` | 1.5, 3, 8, 20 | 5.4e-12 | 1e-9 |
 | `plant_gyroscope` (spinning) | 1, 6, 15, 60 | 8.2e-10 | 4e-9 |
+
+A joint coordinate's row of `C` is its exact gradient. That took the
+double pendulum from 1.7e-10 to 2.8e-13 and the spatial chain from 2.9e-11
+to 5.4e-12: those differences had been the differencing of `C`. What is
+left on the cart pendulum and the spinning gyroscope is MuJoCo's own
+central differences (1e-6).
 
 Each case also runs as a study (`Analysis::LinearPlant` at t = 0). The
 static cases go through the static sweep, and the gyroscope through the
 dynamic run from its authored spin (`PlantMotion`). Each study frame's
 `PlantFrame` response is matched the same way, to the same tolerance:
-2.0e-11, 2.9e-10, 3.4e-11 and 8.2e-10. Where they differ from the direct
+2.8e-13, 2.9e-10, 6.3e-12 and 8.2e-10. Where they differ from the direct
 call, it is because the study solves its own equilibrium, to the static
 solve's tolerance.
 
@@ -655,17 +661,18 @@ covariance, this crate must refuse with `unbounded_response`.
 
 | case | solved directly | `freqresp` | white-noise covariance | tolerance |
 |---|---|---|---|---|
-| `plant_double_pendulum` | 4.6e-15 | 3.6e-15 | unbounded both sides (undamped) | 1e-10 |
-| `plant_cart_pendulum` | 9.7e-16 | 1.2e-15 | 5.5e-15 | 1e-10 |
-| `plant_spatial_chain` | 1.6e-15 | 2.0e-15 | unbounded both sides (free spin) | 1e-10 |
-| `plant_gyroscope` | 2.0e-15 | 3.4e-15 | unbounded both sides (free spin) | 1e-10 |
+| `plant_double_pendulum` | 7.0e-15 | 3.6e-15 | unbounded both sides (undamped) | 1e-10 |
+| `plant_cart_pendulum` | 1.4e-16 | 1.8e-15 | 2.4e-14 | 1e-10 |
+| `plant_spatial_chain` | 6.6e-15 | 4.1e-15 | unbounded both sides (free spin) | 1e-10 |
+| `plant_gyroscope` | 2.0e-15 | 3.5e-15 | unbounded both sides (free spin) | 1e-10 |
 
 Each case also runs as a study with that white noise
 (`RandomInput::WhiteNoise`, the study's plant as in [Linear
 plants](#linear-plants)). The cart pendulum's frame agrees with `covar` to
-4.1e-10. That is within the plant case's own tolerance, 1e-9, because the
-study's plant is about the equilibrium it solves for, not the exported
-pose. The other three stop with `unbounded_response`.
+1.2e-12. The study's plant is about the equilibrium it solves for, not
+the exported pose, so the plant case's own tolerance, 1e-9, applies.
+Before `C`'s joint-coordinate rows were exact, the differencing put the
+two 4.1e-10 apart. The other three stop with `unbounded_response`.
 
 The figures are for Octave 11.3.0 with control 4.2.1.
 - Octave reads the same matrices, so only rounding separates the
@@ -686,5 +693,10 @@ The figures are for Octave 11.3.0 with control 4.2.1.
   `isstable`, which had flipped to "stable" on the undamped double
   pendulum's new rounding. The linearization in motion then went to
   implicit differentiation, which moved the spinning gyroscope's plant by
-  7e-11, so its reference was regenerated once more.
+  7e-11, so its reference was regenerated once more. After 0.16.1 a
+  joint coordinate's row of `C` became its exact gradient, which moved
+  all four plants by the differencing's own error (up to 2e-10). All four
+  references were regenerated. The double pendulum's off-diagonal
+  responses are now equal to the last digits, as reciprocity has them;
+  before, they were 8e-11 apart.
 - A rerun writes the same files to the byte.

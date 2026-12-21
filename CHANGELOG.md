@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Linear plant assembly
+
+- Assembling a linear plant from its linearization takes ≈ 0.05 s at 400
+  links and ≈ 0.56 s at 800 (was ≈ 0.3 s and ≈ 2.5 s), beside
+  linearizations of ≈ 1.2 s and ≈ 15 s. Two changes did it:
+  - `A`'s lower rows, `−M⁻¹·[K C]`, are solved for all `2d` columns at
+    once by row operations. A column at a time, the back substitution
+    strided down the Cholesky factor.
+  - `C` is differenced only along the tangent columns of the bodies the
+    outputs read, and then taken along each basis vector, rather than
+    differenced along every basis vector with every body retracted.
+- **A joint coordinate's row of `C` is its exact gradient**: the jets that
+  give a joint effort its direction in `B`. Differenced, it carried 2e-10
+  of the row.
+  - A hanging chain's transfer matrix from joint efforts to the same
+    joints' angles was symmetric only to 4.5e-11. It is now symmetric to
+    6e-16, as Maxwell–Betti reciprocity has it: the new test
+    `a_hanging_chain_plant_is_reciprocal`.
+  - Against MuJoCo, the double pendulum's plant moved from 1.7e-10 to
+    2.8e-13 and the spatial chain's from 2.9e-11 to 5.4e-12.
+  - The Octave references were regenerated (`tests/tier_c/README.md`).
+- Other outputs (distances, rates) are still differenced, with Ridders,
+  along the columns they read.
+
 ## 0.16.1 (2026-12-21)
 
 Reactions on a joint axis a hair off its line.

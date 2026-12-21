@@ -161,9 +161,17 @@ from just below zero, then a Galerkin projection with a residual mode
 per input for the static response. A 200-link chain's plant takes
 ≈ 0.28 s and its truncation to 10 modes ≈ 10 ms, after which 100
 frequencies of its response take ≈ 1 ms (the whole plant's ≈ 3 s; at
-400 links ≈ 23 s against ≈ 1 ms). The plant itself is then the cost: at
-200 links nearly all of it is the linearization, while at 400 links the
-plant takes ≈ 2.2 s, of which the linearization is ≈ 0.9 s.
+400 links ≈ 23 s against ≈ 1 ms). The plant itself is then the cost, and
+nearly all of it is the linearization. Assembling `A`, `B` and `C` from
+it takes ≈ 0.05 s at 400 links and ≈ 0.56 s at 800, beside a
+linearization of ≈ 1.2 s and ≈ 15 s:
+- `−M⁻¹·[K C]` is solved for all its columns at once by row operations;
+- `C` is differenced only along the few bodies the outputs read, then
+  taken along the basis;
+- a joint coordinate's row of `C` is its exact gradient.
+
+Before, a column-at-a-time back substitution and a Ridders run along
+every basis vector took ≈ 2.5 s at 800 links.
 
 State representation: position = translation + unit quaternion (same manifold
 as gcs); velocity/acceleration = translational + angular, **fixed at M1 to the
