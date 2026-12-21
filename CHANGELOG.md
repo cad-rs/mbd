@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.16.1 (2026-12-21)
+
+Reactions on a joint axis a hair off its line.
+- **Static multipliers weighed by inertia**: the reactions a static
+  equilibrium reports and the `λ₀` that linearizations build on are what
+  the joints carry released at rest. A slide axis 1e-12 to 1e-6 rad off
+  its line no longer gives reactions where there are none, a refused
+  linearization, or a statically indeterminate direction too few.
+- No API changes.
 
 ### A joint axis a hair off its line
 
