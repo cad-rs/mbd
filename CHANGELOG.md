@@ -18,6 +18,26 @@
   redundant slide, and the modes against their closed forms.
 - Nothing else moves: every other test prints the same numbers.
 
+### Joint coordinates on every frame
+
+- Every study frame reports every active joint's coordinates with their
+  rates, as Inventor's output grapher lists them without asking
+  (cad-rs/mbd#5): `ResultFrame::joints` (a `JointCoordinates` per joint:
+  a revolute or planar joint's rotation, unwrapped across turns, a slide's
+  translation, a cylindrical joint's both), read one with
+  `ResultFrame::joint_coordinate(joint, slot)`. A playback or plot no
+  longer keeps a `JointCoordinate` measure per joint in step with the
+  joint table. `KinematicFrame::joint_coordinates(sys)` gives the same
+  for a frame of its own.
+- The JSON frames carry them as `joints` (left out where no joint has a
+  coordinate), the CSV as `j{id}.rotation.{q,qd,qdd}` and
+  `j{id}.translation.{q,qd,qdd}` after the bodies. They cost nothing to
+  speak of: a 200-link chain's 501 frames run as fast as before.
+- A kinematic study of a crank three turns on, a slide and a cylindrical
+  joint checks them against the drivers, the measure and the tables.
+- **Breaking (Rust only)**: `ResultFrame` has a new field. Study and system
+  documents read as before; result documents gain `joints`.
+
 ## 0.14.0 (2026-12-21)
 
 gcs 0.5.0, and a fuller sample adapter.

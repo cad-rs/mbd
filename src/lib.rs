@@ -84,7 +84,7 @@ pub use kinematics::{
     EquationOwner, EquationRef, KinematicDiagnosis, KinematicFrame, KinematicState, Twist,
     BODY_PARAMS, BODY_TWIST,
 };
-pub use measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
+pub use measure::{JointCoordinates, JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 pub use merge::{merge_fixed_groups, MergedSystem, Placement};
 pub use mjcf::write_mjcf;
 pub use runge_kutta::{simulate_runge_kutta, RungeKuttaSettings};

@@ -14,9 +14,9 @@ against the closed forms).
 
 | You provide | You get |
 |---|---|
-| Rigid bodies with mass properties and an assembled pose | Per output time: every body's pose, velocity, acceleration |
+| Rigid bodies with mass properties and an assembled pose | Per output time: every body's pose, velocity, acceleration, and every joint's coordinates with their rates |
 | Markers (frames on bodies) and joints between them | Joint and driver reactions (force, torque, actuator effort); joint friction and contact loads |
-| Drivers (prescribed joint motion), couplers, force elements, gravity | Measures you ask for (points, markers, relative motion, joint coordinates) |
+| Drivers (prescribed joint motion), couplers, force elements, gravity | Measures you ask for (points, markers, relative motion) |
 | A `Study`: analysis, output times, measures | Energy / momentum audit, redundancy report, integrator statistics |
 
 Nothing in the crate reads geometry, B-rep or a document model: mass
@@ -198,8 +198,15 @@ itself ignores sensors; a kinematic study honours them.
 
 `StudyResult` serializes with serde (stable field names; the study
 document format is pinned by a golden test) and flattens to one wide CSV
-table with `to_csv()` (`b{id}.x…`, `j{id}.fx…`, `d{index}.effort`,
-measures by name, `energy.*`, `momentum.*`).
+table with `to_csv()` (`b{id}.x…`, `j{id}.rotation.q…`, `j{id}.fx…`,
+`d{index}.effort`, measures by name, `energy.*`, `momentum.*`).
+
+Every frame carries every active joint's coordinates with their rates
+(`ResultFrame::joints`, read one with `ResultFrame::joint_coordinate(joint,
+slot)`): a revolute or planar joint's rotation, unwrapped across turns, a
+slide's translation, a cylindrical joint's both. Playback and plots need no
+measure list kept in step with the joints; a spherical, universal or fixed
+joint has no such coordinate and no entry.
 
 Joint friction and contact loads are reported on every frame whenever the
 system has such elements (`ResultFrame::friction` / `contacts`, the

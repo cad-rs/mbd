@@ -5,7 +5,8 @@
 //! own assembly model (its adapter), describes what it wants as a [`Study`]
 //! (which analysis, at which output times, which measures) and calls
 //! [`run_study`]. The [`StudyResult`] carries, per output time, every body's
-//! pose / velocity / acceleration, the joint and driver reactions, the
+//! pose / velocity / acceleration, every joint's coordinates and their
+//! rates, the joint and driver reactions, the
 //! joint friction, joint limit and contact loads, the requested measures and the
 //! energy / momentum audit; it serializes
 //! (serde, stable field names) and flattens to a wide CSV table
@@ -48,7 +49,7 @@ use crate::integrate::{simulate, HhtSettings, IntegrationStats};
 use crate::runge_kutta::{simulate_runge_kutta, RungeKuttaSettings};
 use crate::joint::JointId;
 use crate::kinematics::{predict, solve_frame, EquationOwner, EquationRef, KinematicFrame, Twist};
-use crate::measure::{JointMotion, MarkerMotion, PointMotion, RelativeMotion};
+use crate::measure::{JointCoordinates, JointMotion, MarkerMotion, PointMotion, RelativeMotion};
 use crate::force::{Argument, ForceId};
 use crate::modal::{
     linearize, linearize_in_motion, modal_analysis, modal_analysis_in_motion, ModalAnalysis, Mode, ReferenceFrame,
@@ -547,6 +548,13 @@ impl From<&Reaction> for ReactionResult {
 pub struct ResultFrame {
     pub time: f64,
     pub bodies: BTreeMap<BodyId, BodyResult>,
+    /// Every active joint's coordinates with their rates (rotations
+    /// unwrapped across turns), by id: what the commercial tools plot for
+    /// a joint without a measure asked for it. A joint with neither a
+    /// rotation nor a translation of its own (spherical, universal, fixed)
+    /// is left out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub joints: BTreeMap<JointId, JointCoordinates>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<ReactionResult>,
     /// Every joint friction element's load, in force-element id order
@@ -578,6 +586,15 @@ pub struct ResultFrame {
     pub measures: Vec<MeasureValue>,
     pub energy: Energy,
     pub momentum: Momentum,
+}
+
+impl ResultFrame {
+    /// A joint's coordinate in `slot` at this frame
+    /// ([`ResultFrame::joints`]): `None` for a joint that is suppressed,
+    /// missing, or has no coordinate there.
+    pub fn joint_coordinate(&self, joint: JointId, slot: DriverSlot) -> Option<JointMotion> {
+        self.joints.get(&joint)?.get(slot)
+    }
 }
 
 /// A study's results.
@@ -860,6 +877,7 @@ fn result_frame(
     Ok(ResultFrame {
         time: frame.time,
         bodies,
+        joints: frame.joint_coordinates(sys),
         reactions: loads.reactions.iter().map(ReactionResult::from).collect(),
         friction: loads.friction,
         contacts: loads.contacts,
@@ -902,7 +920,8 @@ fn pose_rates(position: DVec3, rotation: DQuat, velocity: Twist) -> Vec<f64> {
 impl StudyResult {
     /// The results as one wide CSV table: a row per output time; columns
     /// `time`, per body `b{id}.{x,y,z,qx,qy,qz,qw,vx,vy,vz,wx,wy,wz,ax,ay,az,alx,aly,alz}`,
-    /// per reaction `j{id}` / `d{index}` `.{fx,fy,fz,tx,ty,tz}` (+ `.effort`
+    /// per joint coordinate `j{id}.rotation.{q,qd,qdd}` and
+    /// `j{id}.translation.{q,qd,qdd}` (those the joint has), per reaction `j{id}` / `d{index}` `.{fx,fy,fz,tx,ty,tz}` (+ `.effort`
     /// for drivers), per joint friction element `e{id}.{load,slip,mu,torque,force}`
     /// ([`FrictionLoad`]), per contact element
     /// `e{id}.{fx,fy,fz,tx,ty,tz,normal,depth}` (the total force on its
@@ -955,6 +974,13 @@ impl StudyResult {
                     .chain(["ax", "ay", "az", "alx", "aly", "alz"])
                     .collect();
                 push(&format!("b{}", id.0), &v, &names);
+            }
+            for (id, c) in &frame.joints {
+                for (slot, motion) in [("rotation", c.rotation), ("translation", c.translation)] {
+                    if let Some(m) = motion {
+                        push(&format!("j{}.{slot}", id.0), &[m.value, m.velocity, m.acceleration], &["q", "qd", "qdd"]);
+                    }
+                }
             }
             for r in &frame.reactions {
                 let mut v = [r.force_on_i.to_array(), r.torque_on_i.to_array()].concat();

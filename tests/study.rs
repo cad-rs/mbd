@@ -473,3 +473,80 @@ fn a_dynamic_study_runs_dormand_prince() {
     };
     assert_eq!(integrator.method, IntegrationMethod::Hht);
 }
+
+/// Every frame reports every joint's coordinates without a measure asked
+/// for them (cad-rs/mbd#5), as the commercial tools plot them: a crank
+/// motor three turns on (the angle unwrapped), a slide, a cylindrical
+/// joint's turn and slide, and no entry for a fixed joint, which has
+/// neither. They follow the drivers, equal the measure of the same
+/// coordinate, and reach the JSON and the CSV.
+#[test]
+fn every_frame_reports_the_joint_coordinates() {
+    let mut sys = System::new("joints");
+    sys.add_body(ground()).unwrap();
+    for k in 0..4_u64 {
+        let at = DVec3::new(k as f64, 0.0, 0.0);
+        sys.add_body(part(k + 2, 1.0, DVec3::ZERO, DVec3::splat(0.1), at, DQuat::IDENTITY))
+            .unwrap();
+        marker(&mut sys, 10 + k, 1, at, DQuat::IDENTITY);
+        marker(&mut sys, 20 + k, k + 2, DVec3::ZERO, DQuat::IDENTITY);
+    }
+    let kinds = [JointKind::Revolute, JointKind::Prismatic, JointKind::Cylindrical, JointKind::Fixed];
+    for (k, kind) in (0..4_u64).zip(kinds) {
+        joint(&mut sys, k + 1, kind, 10 + k, 20 + k);
+    }
+    for (joint, slot, profile) in [
+        (1, DriverSlot::Rotation, DriverProfile::Constant { start: 0.3, rate: 20.0 }),
+        (
+            2,
+            DriverSlot::Translation,
+            DriverProfile::Harmonic { offset: 0.1, amplitude: 0.05, frequency_hz: 2.0, phase: 0.0 },
+        ),
+        (3, DriverSlot::Rotation, DriverProfile::Constant { start: 0.0, rate: -7.0 }),
+        (3, DriverSlot::Translation, DriverProfile::Constant { start: 0.2, rate: 0.1 }),
+    ] {
+        sys.add_driver(Driver { joint: JointId(joint), slot, profile });
+    }
+    let study = Study {
+        name: "joints".into(),
+        analysis: Analysis::Kinematic,
+        output: TimeGrid::Uniform { start: 0.0, end: 1.0, step: 0.1 },
+        measures: vec![MeasureRequest::JointCoordinate {
+            name: "crank".into(),
+            joint: JointId(1),
+            slot: DriverSlot::Rotation,
+        }],
+        reactions: false,
+    };
+    let result = run_study(&sys, &study).unwrap();
+    for frame in &result.frames {
+        let ids: Vec<u64> = frame.joints.keys().map(|j| j.0).collect();
+        assert_eq!(ids, [1, 2, 3], "t = {}", frame.time);
+        assert!(frame.joints[&JointId(1)].translation.is_none());
+        assert!(frame.joints[&JointId(2)].rotation.is_none());
+        for (i, d) in sys.drivers.iter().enumerate() {
+            let (s, got) = (d.sample(frame.time), frame.joint_coordinate(d.joint, d.slot).unwrap());
+            let what = format!("driver {i} at t = {}", frame.time);
+            close(got.value, s.value, 1e-10, &what);
+            close(got.velocity, s.velocity, 1e-9, &what);
+            close(got.acceleration, s.acceleration, 1e-8, &what);
+        }
+        let MeasureValue::JointCoordinate { motion, .. } = &frame.measures[0] else { panic!() };
+        assert_eq!(Some(*motion), frame.joint_coordinate(JointId(1), DriverSlot::Rotation));
+        assert_eq!(frame.joint_coordinate(JointId(4), DriverSlot::Rotation), None);
+    }
+    let last = result.frames.last().unwrap();
+    close(last.joint_coordinate(JointId(1), DriverSlot::Rotation).unwrap().value, 20.3, 1e-10, "three turns on");
+    let json = serde_json::to_string(&result).unwrap();
+    assert!(json.contains(r#""joints":{"1":{"rotation":{"value":0.3,"#), "{}", &json[..400]);
+    assert_eq!(serde_json::from_str::<StudyResult>(&json).unwrap(), result);
+    let csv = result.to_csv();
+    let header: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
+    for column in ["j1.rotation.q", "j1.rotation.qdd", "j2.translation.qd", "j3.rotation.q", "j3.translation.q"] {
+        assert!(header.contains(&column), "missing column {column}");
+    }
+    assert!(!header.iter().any(|c| c.starts_with("j1.translation") || c.starts_with("j4.")));
+    let at = header.iter().position(|c| *c == "j1.rotation.q").unwrap();
+    let row: Vec<f64> = csv.lines().last().unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+    close(row[at], 20.3, 1e-10, "the CSV's last row");
+}

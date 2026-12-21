@@ -9,6 +9,8 @@
 //! **expressed** in marker I's axes (not differentiated in I's rotating
 //! frame).
 
+use std::collections::BTreeMap;
+
 use glam::{DQuat, DVec3};
 
 use crate::body::{BodyId, MarkerId};
@@ -56,6 +58,27 @@ pub struct JointMotion {
     pub value: f64,
     pub velocity: f64,
     pub acceleration: f64,
+}
+
+/// A joint's coordinates at one instant, those its kind has
+/// ([`crate::JointKind::drives`]): a revolute or planar joint's rotation, a
+/// slide's translation, a cylindrical joint's both.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct JointCoordinates {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<JointMotion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<JointMotion>,
+}
+
+impl JointCoordinates {
+    /// The coordinate in `slot`, if the joint has one there.
+    pub fn get(&self, slot: DriverSlot) -> Option<JointMotion> {
+        match slot {
+            DriverSlot::Rotation => self.rotation,
+            DriverSlot::Translation => self.translation,
+        }
+    }
 }
 
 impl KinematicFrame {
@@ -123,22 +146,60 @@ impl KinematicFrame {
             return None;
         }
         check_state(sys, &self.state).ok()?;
+        let (vel, acc) = self.rates();
+        Some(self.coordinate(sys, &vel, &acc, joint, slot))
+    }
+
+    /// Every active joint's coordinates with their rates, by id: what
+    /// [`KinematicFrame::joint_coordinate`] gives for each coordinate the
+    /// joint's kind has. A joint with neither a rotation nor a translation
+    /// of its own (spherical, universal, fixed) is left out, and every joint
+    /// when the frame is not one of `sys`.
+    pub fn joint_coordinates(&self, sys: &System) -> BTreeMap<JointId, JointCoordinates> {
+        if check_state(sys, &self.state).is_err() {
+            return BTreeMap::new();
+        }
+        let (vel, acc) = self.rates();
+        sys.joints
+            .iter()
+            .filter(|(_, j)| !j.suppressed)
+            .filter_map(|(&id, j)| {
+                let at = |slot| j.kind.drives(slot).then(|| self.coordinate(sys, &vel, &acc, id, slot));
+                let c = JointCoordinates {
+                    rotation: at(DriverSlot::Rotation),
+                    translation: at(DriverSlot::Translation),
+                };
+                (c.rotation.is_some() || c.translation.is_some()).then_some((id, c))
+            })
+            .collect()
+    }
+
+    /// The bodies' velocities and accelerations in slot order.
+    fn rates(&self) -> (Vec<Twist>, Vec<Twist>) {
+        let order = &self.state.order;
+        (
+            order.iter().map(|id| self.velocity[id]).collect(),
+            order.iter().map(|id| self.acceleration[id]).collect(),
+        )
+    }
+
+    /// An active joint's coordinate in a slot its kind has, on a frame of
+    /// `sys`, with the rates [`KinematicFrame::rates`] gives.
+    fn coordinate(&self, sys: &System, vel: &[Twist], acc: &[Twist], joint: JointId, slot: DriverSlot) -> JointMotion {
         let state = &self.state;
         // The jet along the velocities gives the rate and the
         // velocity-quadratic part, the jet along the accelerations the
         // linear part `J·q̈`.
-        let vel: Vec<Twist> = state.order.iter().map(|id| self.velocity[id]).collect();
-        let acc: Vec<Twist> = state.order.iter().map(|id| self.acceleration[id]).collect();
-        let jv = coordinate_jet(sys, &state.slot_of, &state.params, &vel, joint, slot);
-        let ja = coordinate_jet(sys, &state.slot_of, &state.params, &acc, joint, slot);
+        let jv = coordinate_jet(sys, &state.slot_of, &state.params, vel, joint, slot);
+        let ja = coordinate_jet(sys, &state.slot_of, &state.params, acc, joint, slot);
         let value = match slot {
             DriverSlot::Rotation => state.joint_angle(joint).unwrap_or(jv.v),
             DriverSlot::Translation => jv.v,
         };
-        Some(JointMotion {
+        JointMotion {
             value,
             velocity: jv.d,
             acceleration: jv.dd + ja.d,
-        })
+        }
     }
 }
