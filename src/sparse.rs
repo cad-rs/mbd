@@ -574,9 +574,15 @@ impl SaddleFactor {
         mul: impl Fn(&[f64]) -> Vec<f64>,
     ) -> Option<(Vec<f64>, Vec<f64>)> {
         let b: Vec<f64> = top.iter().chain(bottom).copied().collect();
+        let matrix_scale = self
+            .k
+            .vals
+            .iter()
+            .fold(0.0_f64, |s, v| s.max(v.abs()));
         let scale = b
             .iter()
             .fold(0.0_f64, |s, v| s.max(v.abs()))
+            .max(matrix_scale)
             .max(f64::MIN_POSITIVE);
         let mut x = self.ldl.solve(&b);
         let residual = |x: &[f64]| -> (Vec<f64>, f64) {
