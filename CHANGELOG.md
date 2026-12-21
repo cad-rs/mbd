@@ -38,6 +38,23 @@
 - **Breaking (Rust only)**: `ResultFrame` has a new field. Study and system
   documents read as before; result documents gain `joints`.
 
+### Joint limits in one call
+
+- `System::add_joint_limit(id, joint, slot, lower, upper, impact)` puts a
+  CAD pair's limits on its joint in one call (cad-rs/mbd#7). The
+  `JointLimit` element is named after the joint, and it is checked as it
+  goes in, with the codes `validate` gives: the joint is there and has
+  the coordinate, the stops are finite and in order, the law is usable.
+  A refused stop adds nothing.
+- `Impact::linear_stop(inertia, frequency_hz, damping_ratio)` sizes a
+  linear stop from what it holds (the part's mass on a slide, its moment
+  of inertia about a hinge's axis): `k = I·ω²`, `c = 2ζ·I·ω`. There is
+  no single default stiffness, since what suits a small part is far too
+  soft for a heavy one.
+- A slider and a wheel spend half the stop's period on it, and the damped
+  slider keeps the restitution of a stop that lets go at zero force.
+  The tests also check that each refused stop gives its error code.
+
 ## 0.14.0 (2026-12-21)
 
 gcs 0.5.0, and a fuller sample adapter.

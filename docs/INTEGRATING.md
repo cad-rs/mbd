@@ -392,6 +392,20 @@ which is how the commercial tools' joint limits behave in a dynamic run.
   - Either end may be `None` (open).
   - Rotation is unwrapped across turns, so a stop at 3π is one and a half
     turns on.
+- **A CAD pair's limits in one call**: `System::add_joint_limit(id, joint,
+  slot, lower, upper, impact)` adds the element named after its joint
+  ("<joint> limit") and checks it as it goes in, with the codes
+  `validate` would give: the joint is there and has the coordinate, the
+  stops are finite and in order, the law is usable. Add the joint first.
+- **Sizing a stop**: `Impact::linear_stop(inertia, frequency_hz,
+  damping_ratio)` gives a linear law from what the stop holds: the
+  moving part's mass on a slide (kg) or its moment of inertia about a
+  hinge's axis (kg·m²). Undamped it rings at `frequency_hz`,
+  `k = I·ω²`, and damped at `c = 2ζ·I·ω`. A stop some ten times
+  faster than the motion it ends reads as rigid without making the
+  integrator crawl. A `ζ` of 0.1–0.5 takes up most of the impact. There
+  is no one default: the stiffness that suits a watch hand would hold
+  an excavator arm like a rubber band.
 - **A force, not a constraint.** A stop is as stiff as you make it, and it
   is not a kinematic range. Holding a coordinate inside its range while
   you place or drag parts is a placement constraint, and that is
@@ -677,7 +691,8 @@ exact float round trips through JSON.
 3. Motors → `Driver`s; gears, belts, rack-and-pinion and screws →
    `Coupler`s (§3); springs, loads, gravity → force elements (a spring on
    a mate's own motion → `JointSpringDamper`); bearing friction →
-   `JointFriction` (§5a); contact → `Contact` (§5b).
+   `JointFriction` (§5a); contact → `Contact` (§5b); a pair's limits →
+   `add_joint_limit` (§5c).
 4. `sys.validate()` and surface `MbdError` codes to your users.
 5. Describe the analysis as a `Study`, `run_study`, map `StudyResult` back
    onto your parts and mates (keep your own id lookup, as the sample's

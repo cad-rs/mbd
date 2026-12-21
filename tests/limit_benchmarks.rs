@@ -326,3 +326,75 @@ fn joint_limits_name_their_codes() {
     // MuJoCo's joint range is a solver constraint: not exported.
     assert_eq!(write_mjcf(&sys).unwrap_err().code, codes::MJCF_UNSUPPORTED);
 }
+
+/// A CAD pair's limits in one call (cad-rs/mbd#7): `add_joint_limit` names
+/// the stops after their joint and checks them as they go in, and
+/// `Impact::linear_stop` sizes them from what they hold, `k = I·ω²` and
+/// `c = 2ζ·I·ω`. Undamped, a slider and a wheel spend half the stop's
+/// period on it, `1/(2f)`, and leave at the speed they came; damped, the
+/// slider keeps the restitution of a stop that lets go at zero force.
+/// Refused before anything goes in: a missing joint, a coordinate the joint
+/// lacks, stops out of order, a stop that holds no inertia, a taken id.
+#[test]
+fn a_cad_pair_limit_is_one_call() {
+    let (v0, f) = (1.0, 8.0);
+    let w = 2.0 * PI * f;
+    for zeta in [0.0, 0.2] {
+        let impact = Impact::linear_stop(M, f, zeta);
+        close(impact.stiffness, M * w * w, 1e-14, "k = m·ω²");
+        close(impact.damping, 2.0 * zeta * M * w, 1e-14, "c = 2ζ·m·ω");
+        let mut sys = slider(v0);
+        let added = sys.add_joint_limit(STOP, JointId(1), DriverSlot::Translation, Some(-1.0), Some(0.02), impact);
+        assert_eq!(added, Ok(STOP));
+        assert_eq!(sys.forces[&STOP].name(), format!("{} limit", sys.joints[&JointId(1)].name));
+        let times = grid(0.2, 1.0e-4);
+        let sim = simulate(&sys, &times, &tight()).unwrap();
+        let x: Vec<f64> = sim.frames.iter().map(|f| f.state.body_pose(BodyId(2)).unwrap().0.x - 0.02).collect();
+        let speed = -sim.frames.last().unwrap().velocity[&BodyId(2)].linear.x / v0;
+        if zeta == 0.0 {
+            let touch = (1..x.len()).find(|&i| x[i] > 0.0).unwrap();
+            let leave = (touch..x.len()).find(|&i| x[i] <= 0.0).unwrap();
+            let on = crossing(&times, &x, leave) - crossing(&times, &x, touch);
+            close(on, 0.5 / f, 1.0e-6, "half the stop's period on it");
+            // HHT's α = −0.3 damps the 8 Hz stop a little (2.7e-7).
+            close(speed, 1.0, 1.0e-6, "undamped: back at its speed");
+        } else {
+            let (beta, wd) = (zeta * w, w * (1.0 - zeta * zeta).sqrt());
+            let held = (-(beta / wd) * (PI - (2.0 * beta * wd / (wd * wd - beta * beta)).atan())).exp();
+            close(speed, held, 1.0e-5, "damped: the restitution");
+        }
+    }
+    // A wheel on a hinge: the inertia about the axis.
+    let mut wheel = part(2, M, DVec3::ZERO, DVec3::new(0.04, 0.01, IZZ), DVec3::ZERO, DQuat::IDENTITY);
+    wheel.angular_velocity = DVec3::new(0.0, 0.0, 10.0);
+    let mut sys = jointed("wheel", JointKind::Revolute, None, wheel, (DQuat::IDENTITY, DQuat::IDENTITY));
+    sys.add_joint_limit(STOP, JointId(1), DriverSlot::Rotation, None, Some(1.0), Impact::linear_stop(IZZ, f, 0.0))
+        .unwrap();
+    let times = grid(0.2, 1.0e-4);
+    let sim = simulate(&sys, &times, &tight()).unwrap();
+    let over: Vec<f64> = sim.frames.iter().map(|fr| fr.limits(&sys).unwrap()[0].coordinate - 1.0).collect();
+    let touch = (1..over.len()).find(|&i| over[i] > 0.0).unwrap();
+    let leave = (touch..over.len()).find(|&i| over[i] <= 0.0).unwrap();
+    close(crossing(&times, &over, leave) - crossing(&times, &over, touch), 0.5 / f, 1.0e-6, "the wheel on its stop");
+    close(sim.frames.last().unwrap().velocity[&BodyId(2)].angular.z, -10.0, 1.0e-6, "rebound spin");
+
+    let ok = Impact::linear_stop(M, f, 0.1);
+    let refused = |joint: u64, slot: DriverSlot, lower: f64, upper: f64, impact: Impact| {
+        let mut sys = slider(0.0);
+        let code = sys
+            .add_joint_limit(STOP, JointId(joint), slot, Some(lower), Some(upper), impact)
+            .unwrap_err()
+            .code;
+        assert!(sys.forces.is_empty(), "{code}: nothing goes in");
+        code
+    };
+    let along = DriverSlot::Translation;
+    assert_eq!(refused(9, along, 0.0, 0.1, ok), codes::DANGLING_JOINT);
+    assert_eq!(refused(1, DriverSlot::Rotation, 0.0, 0.1, ok), codes::SLOT_UNSUPPORTED);
+    assert_eq!(refused(1, along, 0.1, 0.0, ok), codes::BAD_FORCE_ELEMENT);
+    assert_eq!(refused(1, along, 0.0, 0.1, Impact::linear_stop(0.0, f, 0.1)), codes::BAD_FORCE_ELEMENT);
+    let mut sys = slider(0.0);
+    sys.add_joint_limit(STOP, JointId(1), along, None, Some(0.1), ok).unwrap();
+    let again = sys.add_joint_limit(STOP, JointId(1), along, Some(-0.1), None, ok);
+    assert_eq!(again.unwrap_err().code, codes::DUPLICATE_ID);
+}

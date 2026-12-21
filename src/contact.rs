@@ -225,6 +225,27 @@ impl Default for Impact {
 }
 
 impl Impact {
+    /// A linear end stop (`e = 1`) sized from what it holds: against
+    /// `inertia` (the mass a slide moves, kg, or the moment of inertia
+    /// about a hinge's axis, kg·m²) it rings at `frequency_hz` undamped,
+    /// `k = I·ω²`, and at the damping ratio `damping_ratio`,
+    /// `c = 2ζ·I·ω`; the damping ramps in over a micrometre (or
+    /// microradian). A stop some ten times faster than the motion it ends
+    /// reads as rigid without making the integrator crawl; `ζ` between 0.1
+    /// and 0.5 takes up most of the impact (the restitution is about
+    /// `exp(−ζπ/√(1 − ζ²))`, a little above it as the force lets go at
+    /// zero). A non-positive inertia or frequency gives a law that
+    /// [`crate::System::validate`] refuses.
+    pub fn linear_stop(inertia: f64, frequency_hz: f64, damping_ratio: f64) -> Self {
+        let omega = std::f64::consts::TAU * frequency_hz;
+        Self {
+            stiffness: inertia * omega * omega,
+            exponent: 1.0,
+            damping: 2.0 * damping_ratio * inertia * omega,
+            damping_depth: 1.0e-6,
+        }
+    }
+
     pub(crate) fn check(&self) -> Result<(), &'static str> {
         if ![
             self.stiffness,

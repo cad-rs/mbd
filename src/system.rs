@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::body::{Body, BodyId, Marker, MarkerId};
 use crate::coupler::{Coupler, CouplerId};
 use crate::error::{codes, MbdError};
+use crate::contact::Impact;
 use crate::force::{ForceElement, ForceId};
-use crate::driver::Driver;
+use crate::driver::{Driver, DriverSlot};
 use crate::joint::{Joint, JointId};
 use crate::sensor::{Sensor, SensorId};
 
@@ -92,6 +93,95 @@ impl System {
         insert_new(&mut self.sensors, sensor.id, sensor.id.0, "sensor", sensor)
     }
 
+    /// End stops on a joint coordinate, as a CAD pair's lower and upper
+    /// limits give them: a [`ForceElement::JointLimit`] named after the
+    /// joint (`"<joint> limit"`), checked now as [`System::validate`] would
+    /// check it: the joint is there and has the coordinate, the stops are
+    /// finite and in order (either may be open), `impact` is usable
+    /// ([`Impact::linear_stop`] sizes one from the inertia the stop holds).
+    /// Add the joint first.
+    pub fn add_joint_limit(
+        &mut self,
+        id: ForceId,
+        joint: JointId,
+        slot: DriverSlot,
+        lower: Option<f64>,
+        upper: Option<f64>,
+        impact: Impact,
+    ) -> Result<ForceId, MbdError> {
+        let name = self
+            .joints
+            .get(&joint)
+            .map_or_else(|| format!("joint {} limit", joint.0), |j| format!("{} limit", j.name));
+        let limit = ForceElement::JointLimit {
+            id,
+            name,
+            joint,
+            slot,
+            lower,
+            upper,
+            impact,
+        };
+        self.check_force(&limit)?;
+        self.add_force(limit)
+    }
+
+    /// One force element's own checks (what [`System::validate`] asks of
+    /// each, but for joint friction's one-per-joint rule): its markers and
+    /// the joint coordinate it measures are there, its data is usable, and
+    /// a contact pair has a model.
+    fn check_force(&self, force: &ForceElement) -> Result<(), MbdError> {
+        for marker in force.markers() {
+            if !self.markers.contains_key(&marker) {
+                return Err(MbdError::new(
+                    codes::DANGLING_MARKER,
+                    format!("force element {} references missing marker {}", force.id().0, marker.0),
+                    "add the markers before the force element",
+                ));
+            }
+        }
+        if let Err(why) = force.check() {
+            return Err(MbdError::new(
+                codes::BAD_FORCE_ELEMENT,
+                format!("force element {} ({}): {why}", force.id().0, force.name()),
+                "give finite parameters, a non-zero direction and a valid curve",
+            ));
+        }
+        if let Some((joint, slot)) = force.measured_joint() {
+            let Some(j) = self.joints.get(&joint) else {
+                return Err(MbdError::new(
+                    codes::DANGLING_JOINT,
+                    format!("force element {} measures missing joint {}", force.id().0, joint.0),
+                    "add the joint before measuring it",
+                ));
+            };
+            if !j.kind.drives(slot) {
+                return Err(MbdError::new(
+                    codes::SLOT_UNSUPPORTED,
+                    format!(
+                        "force element {} measures {slot:?}, not a coordinate of {:?} joint {}",
+                        force.id().0, j.kind, joint.0
+                    ),
+                    "measure a rotation (revolute, cylindrical, planar) or translation (prismatic, cylindrical) coordinate",
+                ));
+            }
+        }
+        if let Some((first, second)) = force.contact_pair() {
+            if let Err(why) = crate::contact::supported(first, second) {
+                return Err(MbdError::new(
+                    codes::CONTACT_UNSUPPORTED,
+                    format!(
+                        "contact {} ({}) pairs geometries with no contact model: {why}",
+                        force.id().0,
+                        force.name()
+                    ),
+                    "model a flat part as a Box: a plate on a plane is box-plane, two plates face to face box-box",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Referential and physical integrity: every reference resolves; every
     /// free mass is positive and finite; force elements, driver profiles and
     /// couplers carry usable data; every driver, coupler term and measured
@@ -132,54 +222,7 @@ impl System {
         }
         let mut rubbing = BTreeSet::new();
         for force in self.forces.values() {
-            for marker in force.markers() {
-                if !self.markers.contains_key(&marker) {
-                    return Err(MbdError::new(
-                        codes::DANGLING_MARKER,
-                        format!("force element {} references missing marker {}", force.id().0, marker.0),
-                        "add the markers before the force element",
-                    ));
-                }
-            }
-            if let Err(why) = force.check() {
-                return Err(MbdError::new(
-                    codes::BAD_FORCE_ELEMENT,
-                    format!("force element {} ({}): {why}", force.id().0, force.name()),
-                    "give finite parameters, a non-zero direction and a valid curve",
-                ));
-            }
-            if let Some((joint, slot)) = force.measured_joint() {
-                let Some(j) = self.joints.get(&joint) else {
-                    return Err(MbdError::new(
-                        codes::DANGLING_JOINT,
-                        format!("force element {} measures missing joint {}", force.id().0, joint.0),
-                        "add the joint before measuring it",
-                    ));
-                };
-                if !j.kind.drives(slot) {
-                    return Err(MbdError::new(
-                        codes::SLOT_UNSUPPORTED,
-                        format!(
-                            "force element {} measures {slot:?}, not a coordinate of {:?} joint {}",
-                            force.id().0, j.kind, joint.0
-                        ),
-                        "measure a rotation (revolute, cylindrical, planar) or translation (prismatic, cylindrical) coordinate",
-                    ));
-                }
-            }
-            if let Some((first, second)) = force.contact_pair() {
-                if let Err(why) = crate::contact::supported(first, second) {
-                    return Err(MbdError::new(
-                        codes::CONTACT_UNSUPPORTED,
-                        format!(
-                            "contact {} ({}) pairs geometries with no contact model: {why}",
-                            force.id().0,
-                            force.name()
-                        ),
-                        "model a flat part as a Box: a plate on a plane is box-plane, two plates face to face box-box",
-                    ));
-                }
-            }
+            self.check_force(force)?;
             if let Some(joint) = force.friction_joint() {
                 let Some(j) = self.joints.get(&joint) else {
                     return Err(MbdError::new(
