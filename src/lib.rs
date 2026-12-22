@@ -28,6 +28,7 @@
 pub mod asmt;
 pub mod body;
 pub mod cam;
+mod coloring;
 pub mod contact;
 pub mod coupler;
 pub mod driver;
@@ -54,6 +55,7 @@ pub mod study;
 pub mod truncation;
 mod linalg;
 mod sparse;
+mod stepping;
 pub mod system;
 pub mod vibration;
 

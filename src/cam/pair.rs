@@ -10,7 +10,7 @@ use gcs::curves::Curve;
 use glam::DVec2;
 
 use super::{
-    nearest_on, right, rise, travel, unit, Nearest, Outline, Piece, Place, Touch, CLOSING_STEPS,
+    interior, nearest_on, right, rise, travel, unit, Nearest, Outline, Piece, Place, Touch, CLOSING_STEPS,
 };
 
 /// A map of the plane, `x ↦ o + x.x·ex + x.y·ey`: for two profiles in
@@ -66,6 +66,9 @@ impl Map2 {
 /// How far outside a corner's normals a push may come from and the corner
 /// still face it: rounding (the sine of the angle).
 const FACING: f64 = 1.0e-9;
+
+/// About how many of a curve's places [`curves`] looks at for its deepest.
+const SAMPLES: usize = 64;
 
 /// Whether a piece is an arc or a circle.
 fn round(p: &Piece) -> bool {
@@ -273,13 +276,8 @@ fn farthest_on(curve: &Curve, places: &[Place], p: DVec2) -> f64 {
 
 /// A curve (the first piece) against a line, an arc or a circle in its
 /// own frame.
-fn curve_and(
-    curve: &Curve,
-    places: &[Place],
-    (from, to, closed): (f64, f64, bool),
-    other: &Piece,
-) -> Meet {
-    let interior = |t: f64| closed || (t != from && t != to);
+fn curve_and((curve, places, ends): CurvePiece, other: &Piece) -> Meet {
+    let (from, to, closed) = ends;
     let outward = |t: f64| right(travel(curve, from, to, t));
     match *other {
         Piece::Line { a, b } => {
@@ -315,7 +313,7 @@ fn curve_and(
                 normal,
                 depth,
                 within: l > 0.0
-                    && interior(t)
+                    && interior(t, ends)
                     && outward(t).dot(normal) < 0.0
                     && other.spans(angle(u)),
             }
@@ -324,10 +322,10 @@ fn curve_and(
 }
 
 /// The low of a slope that turns from falling to rising between `lo` and
-/// `hi` (`slope(lo) < 0 ≤ slope(hi)`): the false position, Illinois's way
-/// (the end kept twice running has its value halved), to rounding.
-fn low_between(mut lo: f64, mut hi: f64, slope: impl Fn(f64) -> f64) -> f64 {
-    let (mut f_lo, mut f_hi) = (slope(lo), slope(hi));
+/// `hi`, given with the slope there (`f_lo < 0 ≤ f_hi`): the false
+/// position, Illinois's way (the end kept twice running has its value
+/// halved), to rounding.
+fn low_between((mut lo, mut f_lo): (f64, f64), (mut hi, mut f_hi): (f64, f64), slope: impl Fn(f64) -> f64) -> f64 {
     let mut kept = 0;
     for _ in 0..CLOSING_STEPS {
         if hi - lo <= 4.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0) {
@@ -371,10 +369,10 @@ type Probe<'a> = dyn Fn(f64) -> (f64, f64, f64) + 'a;
 /// (found every few places, about 64 a curve), the places within a stride
 /// of it are probed and the low among them closed in on; where none lies
 /// among them, the whole curve is searched.
-fn curves(a: CurvePiece, b: CurvePiece, map: &Map2) -> Meet {
-    let (curve_a, places_a, (from_a, to_a, closed_a)) = a;
-    let (curve_b, places_b, (from_b, to_b, closed_b)) = b;
-    let inverse = map.inverse();
+fn curves(a: CurvePiece, b: CurvePiece, map: &Map2, inverse: &Map2) -> Meet {
+    let (curve_a, places_a, ends_a) = a;
+    let (curve_b, places_b, ends_b) = b;
+    let ((from_a, to_a, closed_a), (from_b, to_b, _)) = (ends_a, ends_b);
     let (lo_a, hi_a) = (places_a[0].t, places_a[places_a.len() - 1].t);
     // A closed curve's parameter, taken round into its range.
     let wrap = |s: f64| {
@@ -395,19 +393,19 @@ fn curves(a: CurvePiece, b: CurvePiece, map: &Map2) -> Meet {
             t,
         )
     };
-    let (s, (distance, _, t)) =
-        windowed(a, b, &inverse, &probe).unwrap_or_else(|| searched(places_a, &probe));
+    let (s, (distance, _, t)) = windowed(a, b, inverse, &probe).unwrap_or_else(|| {
+        let at: Vec<f64> = places_a.iter().map(|p| p.t).collect();
+        low_among(&at, [at[0], at[at.len() - 1]], &probe).expect("a curve has ends")
+    });
     let s = wrap(s);
     let normal = map.vector(right(travel(curve_b, from_b, to_b, t)));
-    let interior_a = closed_a || (s != from_a && s != to_a);
-    let interior_b = closed_b || (t != from_b && t != to_b);
     let facing = right(travel(curve_a, from_a, to_a, s)).dot(normal) < 0.0;
     Meet {
         on_a: curve_a.at(s).point,
         on_b: map.point(curve_b.at(t).point),
         normal,
         depth: -distance,
-        within: interior_a && interior_b && facing,
+        within: interior(s, ends_a) && interior(t, ends_b) && facing,
     }
 }
 
@@ -422,7 +420,7 @@ fn windowed(
     let (_, places_a, (_, _, closed_a)) = a;
     let (_, places_b, (from_b, to_b, _)) = b;
     let n = places_a.len();
-    let stride = |count: usize| (count / 64).max(1);
+    let stride = |count: usize| (count / SAMPLES).max(1);
     let (sa, sb) = (stride(n), stride(places_b.len()));
     let sign_b = if to_b >= from_b { 1.0 } else { -1.0 };
     let depth_at = |i: usize| {
@@ -460,34 +458,29 @@ fn windowed(
             }
         })
         .collect();
-    let slopes: Vec<f64> = window.iter().map(|s| probe(*s).1).collect();
-    let lows = window
-        .windows(2)
-        .zip(slopes.windows(2))
-        .filter(|(_, g)| g[0] < 0.0 && g[1] >= 0.0)
-        .map(|(w, _)| low_between(w[0], w[1], |s| probe(s).1));
     let ends = [places_a[0].t, places_a[n - 1].t]
         .into_iter()
         .filter(|e| !closed_a && window.contains(e));
-    lows.chain(ends)
-        .map(|s| (s, probe(s)))
-        .min_by(|x, y| x.1 .0.total_cmp(&y.1 .0))
+    low_among(&window, ends, probe)
 }
 
-/// The first curve searched over all its places for the low of `probe`'s
-/// distance: its ends, and each bracket where the slope turns from
-/// falling to rising, closed in on.
-fn searched(places_a: &[Place], probe: &Probe) -> (f64, (f64, f64, f64)) {
-    let slopes: Vec<f64> = places_a.iter().map(|p| probe(p.t).1).collect();
-    places_a
-        .windows(2)
+/// The low of `probe`'s distance over the first curve's parameters `at`
+/// (ascending) and `ends`: each bracket where the slope turns from falling
+/// to rising, closed in on, and each end. Without the whole curve's
+/// places, [`curves`]'s search of all of it.
+fn low_among(
+    at: &[f64],
+    ends: impl IntoIterator<Item = f64>,
+    probe: &Probe,
+) -> Option<(f64, (f64, f64, f64))> {
+    let slopes: Vec<f64> = at.iter().map(|s| probe(*s).1).collect();
+    at.windows(2)
         .zip(slopes.windows(2))
         .filter(|(_, g)| g[0] < 0.0 && g[1] >= 0.0)
-        .map(|(w, _)| low_between(w[0].t, w[1].t, |s| probe(s).1))
-        .chain([places_a[0].t, places_a[places_a.len() - 1].t])
+        .map(|(w, g)| low_between((w[0], g[0]), (w[1], g[1]), |s| probe(s).1))
+        .chain(ends)
         .map(|s| (s, probe(s)))
         .min_by(|x, y| x.1 .0.total_cmp(&y.1 .0))
-        .expect("a curve has ends")
 }
 
 /// A curve piece's curve, its places, and `(from, to, closed)`.
@@ -511,7 +504,7 @@ fn curve_of(p: &Piece) -> Option<CurvePiece<'_>> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Feature {
     Piece(usize),
-    Corner(usize),
+    Corner,
 }
 
 /// A point against an outline.
@@ -556,9 +549,6 @@ impl Outline {
     /// only while a circle round one comes nearer than the nearest feature
     /// found.
     fn closest_within(&self, p: DVec2, reach: f64) -> Option<Closest> {
-        if self.lower_bound(p).0 > reach {
-            return None;
-        }
         let mut order: Vec<(f64, usize)> = self
             .bounds
             .iter()
@@ -566,6 +556,9 @@ impl Outline {
             .map(|(k, (c, r))| ((p.distance(*c) - r).max(0.0), k))
             .collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if order[0].0 > reach {
+            return None;
+        }
         type Found = Option<(f64, DVec2, DVec2, Feature)>;
         let consider = |best: &mut Found, q: DVec2, outward: DVec2, feature: Feature| {
             let d = p.distance(q);
@@ -580,7 +573,7 @@ impl Outline {
                 &mut best,
                 v,
                 right(ahead - back).normalize_or_zero(),
-                Feature::Corner(k),
+                Feature::Corner,
             );
         }
         for (lower, k) in order {
@@ -630,22 +623,18 @@ impl Outline {
     pub(crate) fn against_profile(&self, other: &Outline, map: Map2) -> Vec<Touch> {
         let inverse = map.inverse();
         let mut out = Vec::new();
-        let touch = |point: DVec2, normal: DVec2, depth: f64, carries: bool| Touch {
-            point,
-            normal,
-            depth,
-            share: if carries { 1.0 } else { 0.0 },
-        };
+        let touch = Touch::new;
         // A corner farther than a piece's size from the other outline
         // reports how far it is at least, and carries nothing.
         let far = |p: DVec2, outline: &Outline| {
             let (lower, centre) = outline.lower_bound(p);
             ((p - centre).normalize_or(DVec2::X), lower)
         };
+        let reach = other.reach();
         for k in 0..self.corners() {
             let v = self.corner(k).0;
             let at = inverse.point(v);
-            match other.closest_within(at, other.reach()) {
+            match other.closest_within(at, reach) {
                 Some(c) => {
                     let push = map.vector(c.push);
                     out.push(touch(
@@ -661,12 +650,13 @@ impl Outline {
                 }
             }
         }
+        let reach = self.reach();
         for k in 0..other.corners() {
             let w = map.point(other.corner(k).0);
-            match self.closest_within(w, self.reach()) {
+            match self.closest_within(w, reach) {
                 Some(c) => {
                     let carries = other.faces(k, -inverse.vector(c.push), self.on_line(c.feature))
-                        && !matches!(c.feature, Feature::Corner(_));
+                        && c.feature != Feature::Corner;
                     out.push(touch(c.point, -c.push, -c.distance, carries));
                 }
                 None => {
@@ -683,24 +673,20 @@ impl Outline {
                 }
                 // A curve's pair farther apart than a piece's size carries
                 // nothing: its search is skipped.
-                let ((ca, ra), (cb, rb)) = (self.bounds[i], other.bounds[j]);
-                let cb = map.point(cb);
-                let gap = ca.distance(cb) - ra - rb;
-                if (curve_of(a).is_some() || curve_of(b).is_some()) && gap > ra.max(rb) {
-                    out.push(touch(ca, (ca - cb).normalize_or(DVec2::X), -gap, false));
+                let ((centre_a, ra), (centre_b, rb)) = (self.bounds[i], other.bounds[j]);
+                let centre_b = map.point(centre_b);
+                let gap = centre_a.distance(centre_b) - ra - rb;
+                let (curve_a, curve_b) = (curve_of(a), curve_of(b));
+                if (curve_a.is_some() || curve_b.is_some()) && gap > ra.max(rb) {
+                    out.push(touch(centre_a, (centre_a - centre_b).normalize_or(DVec2::X), -gap, false));
                     continue;
                 }
-                let meet = match (curve_of(a), curve_of(b)) {
-                    (Some(ca), Some(cb)) => curves(ca, cb, &map),
-                    (Some((curve, places, ends)), None) => curve_and(
-                        curve,
-                        places,
-                        ends,
-                        carried[j].as_ref().expect("a closed form"),
-                    ),
-                    (None, Some((curve, places, ends))) => {
+                let meet = match (curve_a, curve_b) {
+                    (Some(ca), Some(cb)) => curves(ca, cb, &map, &inverse),
+                    (Some(ca), None) => curve_and(ca, carried[j].as_ref().expect("a closed form")),
+                    (None, Some(cb)) => {
                         let mine = a.mapped(&inverse).expect("a closed form");
-                        curve_and(curve, places, ends, &mine).swapped(&map)
+                        curve_and(cb, &mine).swapped(&map)
                     }
                     (None, None) => closed_forms(a, carried[j].as_ref().expect("a closed form")),
                 };

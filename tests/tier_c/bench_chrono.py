@@ -5,7 +5,8 @@ the bench example exported (<dir>/bench.txt) run on Chrono's index-3 HHT
 the reference (<dir>/<case>.reference.json)
 over the output times, and the wall time of the stepping (the least of
 three runs, the system built outside the clock; Python calls each step).
-Then the chains (<dir>/chains.txt), one simulated second each.
+Then the chains (<dir>/chains.txt), one simulated second each (the least
+of two runs).
 Usage: bench_chrono.py <dir>."""
 
 import importlib.util

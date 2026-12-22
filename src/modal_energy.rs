@@ -60,10 +60,10 @@ use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::body::BodyId;
-use crate::dynamics::{accelerations, flatten, loads_by_source};
+use crate::dynamics::{accelerations, loads_by_source};
 use crate::error::{codes, MbdError};
 use crate::force::ForceId;
-use crate::integrate::{element_slots, Coloring};
+use crate::coloring::{element_slots, Coloring};
 use crate::kinematics::{check_state, KinematicState, Problem, Twist, BODY_TWIST};
 use crate::modal::{
     coloured_derivative, first_step, free_bodies, frictionless, loaded, quotient, ModalAnalysis, Mode,
@@ -156,7 +156,7 @@ pub fn energy_distribution(
     if !analysis.linearization.basis.iter().all(|u| allowed(u)) {
         return Err(mismatch("motions the joints do not allow"));
     }
-    let rest = vec![Twist::default(); problem.n_bodies()];
+    let rest = problem.at_rest();
     let at_rest = loaded(&problem, params, &rest)?;
 
     // The loads, gravity first, then the force elements; and the system with
@@ -172,7 +172,7 @@ pub fn energy_distribution(
     unloaded.gravity = None;
     unloaded.forces.clear();
     let coasting = Problem::new(&unloaded, time, &state.angles);
-    let still = flatten(&coasting, &accelerations(&coasting, params, &rest)?.acc);
+    let still = accelerations(&coasting, params, &rest)?.x;
     // Every load's loads as one compact vector: per load, the six rows of
     // each of its slots, in order (`start[s]` where load `s` begins).
     let slots: Vec<Vec<usize>> = sources.iter().map(|(_, s)| s.clone()).collect();
@@ -254,7 +254,7 @@ pub fn energy_distribution(
 
     // Per load, its strain and dissipation along a unit tangent `u`.
     let along = |u: &[f64]| -> Result<(Vec<f64>, Vec<f64>), MbdError> {
-        let coast: Vec<f64> = flatten(&coasting, &accelerations(&coasting, params, &problem.twists(u))?.acc)
+        let coast: Vec<f64> = accelerations(&coasting, params, &problem.twists(u))?.x
             .iter()
             .zip(&still)
             .map(|(a, b)| a - b)

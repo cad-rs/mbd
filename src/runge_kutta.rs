@@ -35,25 +35,26 @@
 //! times, contact events and sensors are located as HHT locates them, and
 //! every output frame is projected the same way.
 
-use crate::dynamics::{accelerations, dynamic_ic, flatten, output_frame, project_velocity, slot_twists};
-use crate::error::{codes, MbdError};
-use crate::integrate::{check_grid, too_small, Events, IntegrationStats, Simulation, DEFAULT_ERROR_TOL};
+use crate::dynamics::{accelerations, dynamic_ic, flatten, project_velocity, slot_twists};
+use crate::error::MbdError;
+use crate::integrate::{IntegrationStats, Simulation, DEFAULT_ERROR_TOL};
 use crate::kinematics::{sparse_position, KinematicState, Problem, BODY_TWIST};
 use crate::linalg::inf_norm;
-use crate::sensor::SensorEvent;
+use crate::stepping::{check_grid, drive, unusable, Attempt, Control, Events, Stepper, Stepping};
 use crate::system::System;
 
-/// Dormand–Prince 5(4): nodes, stage weights, fifth-order weights and the
-/// error weights (fifth minus fourth order).
-const C: [f64; 7] = [0.0, 1.0 / 5.0, 3.0 / 10.0, 4.0 / 5.0, 8.0 / 9.0, 1.0, 1.0];
-const A: [[f64; 6]; 7] = [
+/// Dormand–Prince 5(4): the nodes and stage weights of the first six
+/// stages, the fifth-order weights and the error weights (fifth minus
+/// fourth order) of all seven. The seventh stage is the first of the next
+/// step, at the projected end ([`step`]).
+const C: [f64; 6] = [0.0, 1.0 / 5.0, 3.0 / 10.0, 4.0 / 5.0, 8.0 / 9.0, 1.0];
+const A: [[f64; 6]; 6] = [
     [0.0; 6],
     [1.0 / 5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     [3.0 / 40.0, 9.0 / 40.0, 0.0, 0.0, 0.0, 0.0],
     [44.0 / 45.0, -56.0 / 15.0, 32.0 / 9.0, 0.0, 0.0, 0.0],
     [19372.0 / 6561.0, -25360.0 / 2187.0, 64448.0 / 6561.0, -212.0 / 729.0, 0.0, 0.0],
     [9017.0 / 3168.0, -355.0 / 33.0, 46732.0 / 5247.0, 49.0 / 176.0, -5103.0 / 18656.0, 0.0],
-    [35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0],
 ];
 const B: [f64; 7] = [35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0, 0.0];
 const E: [f64; 7] = [
@@ -81,6 +82,8 @@ pub struct RungeKuttaSettings {
     /// Local error tolerance per step (m / rad, see the module notes):
     /// `Some` = variable step, `None` = the fixed step.
     pub error_tol: Option<f64>,
+    /// Step bounds (s) for the controller and for the halving after a
+    /// projection fails.
     pub min_step: f64,
     pub max_step: f64,
 }
@@ -98,20 +101,22 @@ impl Default for RungeKuttaSettings {
     }
 }
 
+impl RungeKuttaSettings {
+    fn stepping(&self) -> Stepping {
+        Stepping {
+            step: self.step,
+            error_tol: self.error_tol,
+            min_step: self.min_step,
+        }
+    }
+}
+
 fn check_settings(settings: &RungeKuttaSettings) -> Result<(), MbdError> {
-    let positive = |v: f64| v.is_finite() && v > 0.0;
-    let ok = positive(settings.step)
-        && positive(settings.min_step)
-        && settings.max_step > 0.0
-        && settings.min_step <= settings.step
-        && settings.step <= settings.max_step
-        && settings.error_tol.is_none_or(positive);
-    if ok {
+    if settings.stepping().usable(settings.max_step) {
         Ok(())
     } else {
-        Err(MbdError::new(
-            codes::BAD_INTEGRATOR_SETTINGS,
-            format!("unusable integrator settings: {settings:?}"),
+        Err(unusable(
+            settings,
             "steps and tolerances must be positive and finite with min_step ≤ step ≤ max_step",
         ))
     }
@@ -119,7 +124,6 @@ fn check_settings(settings: &RungeKuttaSettings) -> Result<(), MbdError> {
 
 /// An integrator state: the pose, the tangent velocity and the
 /// acceleration the forward dynamics gives there, at a time.
-#[derive(Clone)]
 struct Point {
     time: f64,
     state: KinematicState,
@@ -137,13 +141,20 @@ fn dexp_inverse(theta: [f64; 3], w: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|i| w[i] - 0.5 * tw[i] + ttw[i] / 12.0)
 }
 
-/// One Dormand–Prince step of `h` from `from`: its end, projected onto the
-/// constraints, and its error estimate. `None` when the projection fails
-/// (the step is retried shorter). First same as last: the first stage is
-/// `from`'s own acceleration, and the last is evaluated at the projected
-/// end, where the next step's first stage is (the fifth-order solution
-/// does not use it, `B[6] = 0`), so a step takes six evaluations.
-fn step(sys: &System, from: &Point, h: f64, stats: &mut IntegrationStats) -> Result<Option<(Point, f64)>, MbdError> {
+/// One Dormand–Prince step from `from` to `t1`, `h` long: its end,
+/// projected onto the constraints, and its error estimate. `None` when the
+/// projection fails (the step is retried shorter). First same as last: the
+/// first stage is `from`'s own acceleration, and the last is evaluated at
+/// the projected end, where the next step's first stage is (the
+/// fifth-order solution does not use it, `B[6] = 0`), so a step takes six
+/// evaluations.
+fn step(
+    sys: &System,
+    from: &Point,
+    t1: f64,
+    h: f64,
+    stats: &mut IntegrationStats,
+) -> Result<Option<(Point, f64)>, MbdError> {
     let n = from.v.len();
     let combine = |weights: &[f64], ks: &[Vec<f64>]| -> Vec<f64> {
         let mut out = vec![0.0; n];
@@ -169,20 +180,19 @@ fn step(sys: &System, from: &Point, h: f64, stats: &mut IntegrationStats) -> Res
     // `from`'s own.
     let mut rates: Vec<Vec<f64>> = vec![from.v.clone()];
     let mut accs: Vec<Vec<f64>> = vec![from.acc.clone()];
-    for (c, a) in C.iter().zip(&A).take(C.len() - 1).skip(1) {
+    for (c, a) in C.iter().zip(&A).skip(1) {
         let dq = combine(a, &rates);
         let dv = combine(a, &accs);
         let problem = Problem::new(sys, from.time + c * h, &from.state.angles);
         let params = problem.retract(&from.state.params, &dq);
         let v: Vec<f64> = from.v.iter().zip(&dv).map(|(v, d)| v + d).collect();
-        let acc = accelerations(&problem, &params, &problem.twists(&v))?;
+        let acc = accelerations(&problem, &params, &problem.twists(&v))?.x;
         stats.evaluations += 1;
         rates.push(rate_at(&problem, &dq, &v));
-        accs.push(flatten(&problem, &acc.acc));
+        accs.push(acc);
     }
     // The fifth-order end, projected onto the constraints.
-    let time = from.time + h;
-    let problem = Problem::new(sys, time, &from.state.angles);
+    let problem = Problem::new(sys, t1, &from.state.angles);
     let dq = combine(&B, &rates);
     let mut params = problem.retract(&from.state.params, &dq);
     if !sparse_position(&problem, &mut params) {
@@ -193,7 +203,7 @@ fn step(sys: &System, from: &Point, h: f64, stats: &mut IntegrationStats) -> Res
     let v = flatten(&problem, &project_velocity(&problem, &params, &problem.twists(&v), "Runge–Kutta step")?);
     // The last stage, at the projected end: the error estimate's, and the
     // next step's first.
-    let acc = flatten(&problem, &accelerations(&problem, &params, &problem.twists(&v))?.acc);
+    let acc = accelerations(&problem, &params, &problem.twists(&v))?.x;
     stats.evaluations += 1;
     rates.push(rate_at(&problem, &dq, &v));
     accs.push(acc.clone());
@@ -202,7 +212,57 @@ fn step(sys: &System, from: &Point, h: f64, stats: &mut IntegrationStats) -> Res
     state.params = params;
     state.normalize_quaternions();
     state.angles = problem.track_angles(&state.params);
-    Ok(Some((Point { time, state, v, acc }, error)))
+    Ok(Some((Point { time: t1, state, v, acc }, error)))
+}
+
+/// Dormand–Prince as a [`Stepper`].
+struct DormandPrince<'a> {
+    sys: &'a System,
+    settings: &'a RungeKuttaSettings,
+}
+
+impl Stepper for DormandPrince<'_> {
+    type Point = Point;
+    const FAILURE: &'static str = "the Runge–Kutta step could not be projected onto the constraints";
+
+    fn instant(point: &Point) -> (f64, &KinematicState, &[f64]) {
+        (point.time, &point.state, &point.v)
+    }
+
+    fn attempt(
+        &mut self,
+        from: &Point,
+        t1: f64,
+        h: f64,
+        events: Option<&Events>,
+        stats: &mut IntegrationStats,
+    ) -> Result<Option<Attempt<Point>>, MbdError> {
+        let Some((end, error)) = step(self.sys, from, t1, h, stats)? else {
+            return Ok(None);
+        };
+        let gaps = match events {
+            Some(events) => {
+                let problem = Problem::new(self.sys, end.time, &end.state.angles);
+                events.gaps(&problem, &end.state.params, &end.v)?
+            }
+            None => Vec::new(),
+        };
+        // The error test, and the step the error asks for next (the fixed
+        // step without error control).
+        let control = match self.settings.error_tol {
+            None => Control::Accept(None),
+            Some(tol) => {
+                let factor = SAFETY * (tol / error.max(f64::MIN_POSITIVE)).powf(0.2);
+                let proposal = (h * factor.clamp(MAX_SHRINK, MAX_GROWTH)).min(self.settings.max_step);
+                if error > tol {
+                    Control::Reject(proposal)
+                } else {
+                    Control::Accept(Some(proposal))
+                }
+            }
+        };
+        Ok(Some(Attempt { end, gaps, control }))
+    }
 }
 
 /// Simulate `sys` over an output time grid (finite, non-decreasing; the
@@ -210,143 +270,22 @@ fn step(sys: &System, from: &Point, h: f64, stats: &mut IntegrationStats) -> Res
 /// the dynamic initial condition at `times[0]`, then steps landing on every
 /// output time, each output frame projected as [`crate::simulate`]'s are.
 /// A step that cannot pass the error test or be projected above
-/// `min_step` is [`codes::INTEGRATION_FAILED`].
+/// `min_step` is [`crate::codes::INTEGRATION_FAILED`].
 pub fn simulate_runge_kutta(sys: &System, times: &[f64], settings: &RungeKuttaSettings) -> Result<Simulation, MbdError> {
     check_settings(settings)?;
     check_grid(times)?;
     let first = dynamic_ic(sys, times[0])?;
     let problem = Problem::new(sys, times[0], &first.state.angles);
     let v = flatten(&problem, &slot_twists(sys, &first.velocity));
-    let acc = flatten(&problem, &accelerations(&problem, &first.state.params, &problem.twists(&v))?.acc);
-    let mut point = Point {
+    let acc = accelerations(&problem, &first.state.params, &problem.twists(&v))?.x;
+    let start = Point {
         time: times[0],
         v,
         acc,
         state: first.state.clone(),
     };
-    let events = Events::new(sys, settings.error_tol);
-    let watch = |p: &Point| -> Result<Vec<(f64, f64)>, MbdError> {
-        let problem = Problem::new(sys, p.time, &p.state.angles);
-        Events::at(events.as_ref(), &problem, &p.state.params, &p.v)
-    };
-    let sense = |p: &Point| -> Vec<f64> {
-        if sys.sensors.is_empty() {
-            return Vec::new();
-        }
-        let problem = Problem::new(sys, p.time, &p.state.angles);
-        crate::sensor::offsets(&problem, &p.state.params, &problem.twists(&p.v))
-    };
-    let mut gaps = watch(&point)?;
-    let mut sensed = sense(&point);
-    let mut frames = vec![first];
-    let mut stats = IntegrationStats {
-        evaluations: 1,
-        ..IntegrationStats::default()
-    };
-    let mut h_ctrl = settings.step;
-    for &target in &times[1..] {
-        let time_eps = 1e-12 * target.abs().max(1.0);
-        while target - point.time > time_eps {
-            let remaining = target - point.time;
-            let mut h = if settings.error_tol.is_some() {
-                // The way to the output time in even steps: no sliver.
-                remaining / (remaining / h_ctrl - 1e-9).ceil().max(1.0)
-            } else {
-                h_ctrl.min(remaining)
-            };
-            if let Some(events) = &events {
-                h = h.min(events.cap(&gaps).max(settings.min_step));
-            }
-            let mut retried = false;
-            loop {
-                let landing = target - point.time - h <= time_eps;
-                let h_step = if landing { target - point.time } else { h };
-                let Some((mut next, error)) = step(sys, &point, h_step, &mut stats)? else {
-                    stats.rejected += 1;
-                    retried = true;
-                    h *= 0.5;
-                    if h < settings.min_step {
-                        return Err(too_small(point.time, h, "the Runge–Kutta step could not be projected onto the constraints"));
-                    }
-                    continue;
-                };
-                if landing {
-                    next.time = target;
-                }
-                let next_gaps = watch(&next)?;
-                let located = events
-                    .as_ref()
-                    .filter(|_| h_step > settings.min_step)
-                    .and_then(|e| e.locate(&gaps, &next_gaps, h_step));
-                if let Some(located) = located {
-                    stats.rejected += 1;
-                    retried = true;
-                    h = located.min(0.9 * h_step).max(settings.min_step);
-                    continue;
-                }
-                // The step the error asks for next (the fixed step without
-                // error control).
-                let proposal = settings.error_tol.map(|tol| {
-                    let factor = SAFETY * (tol / error.max(f64::MIN_POSITIVE)).powf(0.2);
-                    (h_step * factor.clamp(MAX_SHRINK, MAX_GROWTH)).min(settings.max_step)
-                });
-                if let (Some(tol), Some(p)) = (settings.error_tol, proposal) {
-                    if error > tol {
-                        stats.rejected += 1;
-                        retried = true;
-                        h = p.min(0.9 * h_step);
-                        h_ctrl = h;
-                        if h < settings.min_step {
-                            return Err(too_small(point.time, h, "the local error test failed"));
-                        }
-                        continue;
-                    }
-                }
-                let next_sensed = sense(&next);
-                if let Some((i, fraction)) = crate::sensor::first_crossing(sys, &sensed, &next_sensed) {
-                    let sensor = sys.sensors.values().nth(i).expect("own sensor");
-                    if next_sensed[i].abs() > sensor.tolerance && h_step > 2.0 * settings.min_step {
-                        // Land on the crossing, as HHT does.
-                        stats.rejected += 1;
-                        retried = true;
-                        h = (fraction * h_step).min(0.999_999 * h_step).max(settings.min_step);
-                        continue;
-                    }
-                    stats.steps += 1;
-                    let problem = Problem::new(sys, next.time, &next.state.angles);
-                    let mut frame = output_frame(&problem, &next.state, &problem.twists(&next.v))?;
-                    frame.time = next.time;
-                    frames.push(frame);
-                    let stopped = SensorEvent {
-                        sensor: sensor.id,
-                        time: next.time,
-                        value: next_sensed[i] + sensor.threshold,
-                    };
-                    return Ok(Simulation {
-                        frames,
-                        stats,
-                        stopped: Some(stopped),
-                    });
-                }
-                sensed = next_sensed;
-                if let Some(p) = proposal {
-                    // No growth right after a rejection.
-                    h_ctrl = if retried { p.min(h_step) } else { p };
-                }
-                point = next;
-                gaps = next_gaps;
-                stats.steps += 1;
-                break;
-            }
-        }
-        let problem = Problem::new(sys, target, &point.state.angles);
-        let mut frame = output_frame(&problem, &point.state, &problem.twists(&point.v))?;
-        frame.time = target;
-        frames.push(frame);
-    }
-    Ok(Simulation {
-        frames,
-        stats,
-        stopped: None,
-    })
+    let mut sim = drive(sys, times, first, start, &mut DormandPrince { sys, settings }, &settings.stepping())?;
+    // The start's own forward dynamics.
+    sim.stats.evaluations += 1;
+    Ok(sim)
 }

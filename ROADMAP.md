@@ -543,8 +543,14 @@ src/
 ├── jet.rs          // second-order jets: residual + Jacobian column + γ from one formulation
 ├── linalg.rs       // dense rank-revealing QR (redundant/conflicting rows, min-norm solves)
 ├── kinematics.rs   // three levels: position (delegates to gcs) / velocity / acceleration + sweep
-├── dynamics.rs     // mass matrix, right-hand side, λ recovery
-├── integrate.rs    // index-3 HHT-α (generalized-α), error control, contact events
+├── dynamics/       // mass matrix, saddle solves, forward dynamics, λ recovery, dynamic IC
+│   ├── loads.rs    //   applied forces and the measures force functions read
+│   ├── statics.rs  //   static equilibrium and its multipliers
+│   └── audit.rs    //   energy, momentum, power
+├── coloring.rs     // column groups of the coloured finite differences
+├── stepping.rs     // shared by both integrators: output times, error-test retries, contact events, sensors
+├── integrate.rs    // index-3 HHT-α (generalized-α): its Newton iteration and error estimate
+├── runge_kutta.rs  // Dormand–Prince 5(4), projected onto the constraints
 ├── results.rs      // trajectories / reactions / energy audit (serializable)
 └── error.rs        // {code, detail, hint}
 ```

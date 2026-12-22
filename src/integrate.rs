@@ -67,18 +67,17 @@
 //! acceleration level. The integrator's own state is never modified by the
 //! projection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use crate::dynamics::{
-    applied_forces, dynamic_ic, flatten, inertias, output_frame, slot_twists, DynamicFrame,
-};
-use crate::error::{codes, MbdError};
-use crate::force::ForceElement;
+use crate::coloring::Coloring;
+use crate::dynamics::{applied_forces, dynamic_ic, flatten, inertias, slot_twists, DynamicFrame};
+use crate::error::MbdError;
 use crate::friction::{read_rows, Loads};
-use crate::kinematics::{joint_slots, KinematicState, Problem, BODY_TWIST};
+use crate::kinematics::{KinematicState, Problem, BODY_TWIST};
 use crate::linalg::{inf_norm, RowFactor};
 use crate::sparse::{dense_saddle, SaddleFactor, SparseRows, Triplets};
 use crate::sensor::SensorEvent;
+use crate::stepping::{check_grid, drive, unusable, Attempt, Control, Events, Stepper, Stepping};
 use crate::system::System;
 
 /// The Adams default HHT α.
@@ -109,10 +108,6 @@ const MAX_SHRINK: f64 = 0.2;
 /// `GROW_AT`, or the error ratio exceeds `SHRINK_ABOVE` (then it shrinks).
 const GROW_AT: f64 = 1.5;
 const SHRINK_ABOVE: f64 = 0.9;
-
-/// Contact events: while a contact point closes, its penetration may at
-/// most triple in a step.
-const EVENT_GROWTH: f64 = 3.0;
 
 /// The Adams-equivalent default local error tolerance: 1e-6 m (Adams
 /// `ERROR = 1e-3` in millimetre models) / rad.
@@ -253,105 +248,42 @@ struct Eval {
     j: SparseRows,
 }
 
-/// Column groups for the forward-difference iteration matrix: a
-/// distance-2 colouring of the body coupling graph (two bodies are coupled
-/// when one joint, coupler, driver or force element involves both). The
-/// dynamic rows of body `s` depend only on the accelerations of `s` and its
-/// neighbours, so bodies more than two links apart can be perturbed in one
-/// residual evaluation and every row still sees one perturbed column —
-/// the same differences as perturbing column by column (Curtis–Powell–Reid).
-/// A chain needs three colours, whatever its length. The static solve's
-/// tangent stiffness is differenced on the same groups: its rows couple the
-/// same bodies.
-pub(crate) struct Coloring {
-    /// Free body slots per colour.
-    pub(crate) groups: Vec<Vec<usize>>,
-    /// Closed neighbourhood of every slot (itself included).
-    pub(crate) neighbors: Vec<Vec<usize>>,
-    /// The multiplier columns the iteration matrix needs beyond `Jᵀ`:
-    /// where a load-dependent joint friction makes `Q` depend on `λ`
-    /// ([`crate::friction`]). Empty without such friction, and then the
-    /// matrix is exactly the M2 one.
-    lambda_columns: Vec<usize>,
-}
-
-impl Coloring {
-    pub(crate) fn new(problem: &Problem) -> Self {
-        let sys = problem.sys;
-        let n = problem.n_bodies();
-        let mut adj: Vec<BTreeSet<usize>> = (0..n).map(|s| BTreeSet::from([s])).collect();
-        let mut couple = |slots: &[usize]| {
-            for &a in slots {
-                for &b in slots {
-                    adj[a].insert(b);
-                }
-            }
-        };
-        for group in &problem.groups {
-            couple(&group.slots);
-        }
-        for element in sys.forces.values() {
-            couple(&element_slots(problem, element));
-        }
-        let free = |s: usize| problem.col_of[s].is_some();
-        let mut color = vec![usize::MAX; n];
-        let mut groups: Vec<Vec<usize>> = Vec::new();
-        for t in (0..n).filter(|&t| free(t)) {
-            // Conflicts: bodies sharing a row-carrying (free) neighbour.
-            let used: BTreeSet<usize> = adj[t]
-                .iter()
-                .filter(|&&s| free(s))
-                .flat_map(|&s| adj[s].iter().map(|&u| color[u]))
-                .filter(|&c| c != usize::MAX)
-                .collect();
-            let c = (0..).find(|c| !used.contains(c)).expect("a free colour");
-            color[t] = c;
-            if c == groups.len() {
-                groups.push(Vec::new());
-            }
-            groups[c].push(t);
-        }
-        Self {
-            groups,
-            neighbors: adj.into_iter().map(|s| s.into_iter().collect()).collect(),
-            lambda_columns: read_rows(problem),
-        }
-    }
-}
-
-/// The body slots a force element's loads depend on and act on (ascending):
-/// its markers' bodies, and the bodies of the joints it measures, loads or
-/// rubs.
-pub(crate) fn element_slots(problem: &Problem, element: &ForceElement) -> Vec<usize> {
-    let sys = problem.sys;
-    let mut slots: Vec<usize> = element
-        .markers()
-        .iter()
-        .map(|m| problem.slot_of[&sys.markers[m].body])
-        .collect();
-    for (joint, _) in element.measured_joint().into_iter().chain(element.loaded_joint()) {
-        slots.extend(joint_slots(sys, &problem.slot_of, joint));
-    }
-    if let Some(joint) = element.friction_joint() {
-        slots.extend(joint_slots(sys, &problem.slot_of, joint));
-    }
-    slots.sort_unstable();
-    slots.dedup();
-    slots
-}
-
 /// One step attempt from `from` to `problem.time`.
 struct Step<'s, 'a> {
     problem: &'s Problem<'a>,
     from: &'s Point,
     coloring: &'s Coloring,
+    /// The multiplier columns the iteration matrix needs beyond `Jᵀ`
+    /// ([`Hht::lambda_columns`]).
+    lambda_columns: &'s [usize],
     h: f64,
     alpha: f64,
     beta: f64,
     gamma: f64,
 }
 
-impl Step<'_, '_> {
+impl<'s, 'a> Step<'s, 'a> {
+    fn new(
+        problem: &'s Problem<'a>,
+        from: &'s Point,
+        coloring: &'s Coloring,
+        lambda_columns: &'s [usize],
+        h: f64,
+        alpha: f64,
+    ) -> Self {
+        let (beta, gamma) = newmark(alpha);
+        Self {
+            problem,
+            from,
+            coloring,
+            lambda_columns,
+            h,
+            alpha,
+            beta,
+            gamma,
+        }
+    }
+
     /// The auxiliary acceleration for trial accelerations `x`.
     fn aux(&self, x: &[f64]) -> Vec<f64> {
         x.iter()
@@ -462,7 +394,7 @@ impl Step<'_, '_> {
     /// multipliers, so one applied-load evaluation per multiplier is
     /// enough — and only of the joints that rub.
     fn lambda_triplets(&self, base: &Eval, lambda: &[f64]) -> Result<Triplets, MbdError> {
-        let columns = &self.coloring.lambda_columns;
+        let columns = self.lambda_columns;
         if columns.is_empty() {
             return Ok(Vec::new());
         }
@@ -581,26 +513,27 @@ impl LambdaBlock {
             small: RowFactor::new(&small, q),
         })
     }
-}
 
-impl Factor {
-    fn solve(&self, rhs: &[f64]) -> Vec<f64> {
-        let (k, block) = match self {
-            Factor::Dense(f) => return f.solve(rhs).0,
-            Factor::Sparse(k, block) => (k, block),
-        };
-        let mut x = k.solve_approx(rhs);
-        let Some(block) = block else {
-            return x;
-        };
-        let c: Vec<f64> = block.columns.iter().map(|&(row, _)| x[row]).collect();
-        let (w, _) = block.small.solve(&c);
-        for (wi, (_, y)) in w.iter().zip(&block.columns) {
+    /// Correct `x = K⁻¹·rhs` to the solution of the full matrix.
+    fn correct(&self, mut x: Vec<f64>) -> Vec<f64> {
+        let c: Vec<f64> = self.columns.iter().map(|&(row, _)| x[row]).collect();
+        let (w, _) = self.small.solve(&c);
+        for (wi, (_, y)) in w.iter().zip(&self.columns) {
             for (xi, yi) in x.iter_mut().zip(y) {
                 *xi -= wi * yi;
             }
         }
         x
+    }
+}
+
+impl Factor {
+    fn solve(&self, rhs: &[f64]) -> Vec<f64> {
+        match self {
+            Factor::Dense(f) => f.solve(rhs).0,
+            Factor::Sparse(k, None) => k.solve_approx(rhs),
+            Factor::Sparse(k, Some(block)) => block.correct(k.solve_approx(rhs)),
+        }
     }
 }
 
@@ -651,119 +584,151 @@ fn newmark(alpha: f64) -> (f64, f64) {
     ((1.0 - alpha) * (1.0 - alpha) / 4.0, 0.5 - alpha)
 }
 
-/// Attempt one step; `None` when Newton does not converge.
-fn take_step(
-    problem: &Problem,
-    coloring: &Coloring,
-    from: &Point,
-    h: f64,
-    settings: &HhtSettings,
-    factor: &mut Option<Factor>,
-    stats: &mut IntegrationStats,
-) -> Result<Option<Point>, MbdError> {
-    let alpha = settings.alpha;
-    let (beta, gamma) = newmark(alpha);
-    let step = Step {
-        problem,
-        from,
-        coloring,
-        h,
-        alpha,
-        beta,
-        gamma,
-    };
-    let n = from.acc.len();
-    let mut a = from.acc.clone();
-    let mut lambda = from.lambda.clone();
-    // A rebuilt matrix comes with the residual it was built at: the next
-    // iteration's residual.
-    let mut pending = None;
-    let fresh = factor.is_none();
-    if fresh {
-        pending = Some(step.rebuild(&a, &lambda, factor, stats)?);
-    }
-    let mut rebuilt = fresh;
-    let mut stale = 0;
-    let tolerances = NewtonTargets::new(settings, from, h);
-    let mut previous = f64::INFINITY;
-    for _ in 0..settings.max_newton {
-        let ev = match pending.take() {
-            Some(ev) => ev,
-            None => step.eval(&a, &lambda)?,
+/// HHT-α as a [`Stepper`]: the colouring of the iteration matrix, the
+/// multiplier columns it needs beyond `Jᵀ`, and the factored matrix,
+/// reused across steps.
+struct Hht<'a> {
+    sys: &'a System,
+    settings: &'a HhtSettings,
+    coloring: Coloring,
+    /// Where a load-dependent joint friction makes `Q` depend on `λ`
+    /// ([`crate::friction`]); empty without such friction, and then the
+    /// matrix is exactly the M2 one.
+    lambda_columns: Vec<usize>,
+    factor: Option<Factor>,
+}
+
+impl Hht<'_> {
+    /// Attempt one step from `from` to `problem.time`, `h` long; `None`
+    /// when Newton does not converge.
+    fn take_step(
+        &mut self,
+        problem: &Problem,
+        from: &Point,
+        h: f64,
+        stats: &mut IntegrationStats,
+    ) -> Result<Option<Point>, MbdError> {
+        let settings = self.settings;
+        let step = Step::new(problem, from, &self.coloring, &self.lambda_columns, h, settings.alpha);
+        let factor = &mut self.factor;
+        let n = from.acc.len();
+        let mut a = from.acc.clone();
+        let mut lambda = from.lambda.clone();
+        // A rebuilt matrix comes with the residual it was built at: the next
+        // iteration's residual.
+        let mut rebuilt = factor.is_none();
+        let mut pending = if rebuilt {
+            Some(step.rebuild(&a, &lambda, factor, stats)?)
+        } else {
+            None
         };
-        let rhs: Vec<f64> = ev.r.iter().map(|v| -v).collect();
-        let dx = factor.as_ref().expect("built above").solve(&rhs);
-        stats.newton_iterations += 1;
-        if dx.iter().any(|v| !v.is_finite()) {
-            return Ok(None);
-        }
-        for (ai, d) in a.iter_mut().zip(&dx[..n]) {
-            *ai += d;
-        }
-        for (li, d) in lambda.iter_mut().zip(&dx[n..]) {
-            *li += d;
-        }
-        let correction = gamma * (1.0 + alpha) * h * inf_norm(&dx[..n]);
-        let target = tolerances.velocity(inf_norm(&ev.v));
-        // Converged — or stalled at the rounding floor (index 3 carries
-        // position rounding into the velocities as ~ε/h).
-        let stalled =
-            correction >= 0.5 * previous && correction <= 16.0 * tolerances.velocity_floor;
-        previous = correction;
-        if (correction <= target || stalled) && ev.phi <= tolerances.constraint {
-            let fin = step.eval(&a, &lambda)?;
-            if fin.phi > 10.0 * tolerances.constraint {
+        let tolerances = NewtonTargets::new(settings, from, h);
+        let mut previous = f64::INFINITY;
+        for k in 0..settings.max_newton {
+            let ev = match pending.take() {
+                Some(ev) => ev,
+                None => step.eval(&a, &lambda)?,
+            };
+            let rhs: Vec<f64> = ev.r.iter().map(|v| -v).collect();
+            let dx = factor.as_ref().expect("built above").solve(&rhs);
+            stats.newton_iterations += 1;
+            if dx.iter().any(|v| !v.is_finite()) {
                 return Ok(None);
             }
-            let mut state = from.state.clone();
-            state.params = fin.params;
-            state.angles = problem.track_angles(&state.params);
-            return Ok(Some(Point {
-                time: problem.time,
-                state,
-                v: fin.v,
-                aux: step.aux(&a),
-                acc: a,
-                lambda,
-            }));
+            for (ai, d) in a.iter_mut().zip(&dx[..n]) {
+                *ai += d;
+            }
+            for (li, d) in lambda.iter_mut().zip(&dx[n..]) {
+                *li += d;
+            }
+            let correction = step.gamma * (1.0 + step.alpha) * h * inf_norm(&dx[..n]);
+            let target = tolerances.velocity(inf_norm(&ev.v));
+            // Converged — or stalled at the rounding floor (index 3 carries
+            // position rounding into the velocities as ~ε/h).
+            let stalled =
+                correction >= 0.5 * previous && correction <= 16.0 * tolerances.velocity_floor;
+            previous = correction;
+            if (correction <= target || stalled) && ev.phi <= tolerances.constraint {
+                let fin = step.eval(&a, &lambda)?;
+                if fin.phi > 10.0 * tolerances.constraint {
+                    return Ok(None);
+                }
+                let mut state = from.state.clone();
+                state.params = fin.params;
+                state.angles = problem.track_angles(&state.params);
+                return Ok(Some(Point {
+                    time: problem.time,
+                    state,
+                    v: fin.v,
+                    aux: step.aux(&a),
+                    acc: a,
+                    lambda,
+                }));
+            }
+            if !rebuilt && k + 1 >= STALE_ITERATIONS {
+                pending = Some(step.rebuild(&a, &lambda, factor, stats)?);
+                rebuilt = true;
+            }
         }
-        stale += 1;
-        if !rebuilt && stale >= STALE_ITERATIONS {
-            pending = Some(step.rebuild(&a, &lambda, factor, stats)?);
-            rebuilt = true;
+        Ok(None)
+    }
+}
+
+impl Stepper for Hht<'_> {
+    type Point = Point;
+    const FAILURE: &'static str = "the HHT corrector did not converge";
+
+    fn instant(point: &Point) -> (f64, &KinematicState, &[f64]) {
+        (point.time, &point.state, &point.v)
+    }
+
+    fn attempt(
+        &mut self,
+        from: &Point,
+        t1: f64,
+        h: f64,
+        events: Option<&Events>,
+        stats: &mut IntegrationStats,
+    ) -> Result<Option<Attempt<Point>>, MbdError> {
+        let problem = Problem::new(self.sys, t1, &from.state.angles);
+        let Some(end) = self.take_step(&problem, from, h, stats)? else {
+            // A failed step rebuilds the matrix.
+            self.factor = None;
+            return Ok(None);
+        };
+        let gaps = match events {
+            Some(events) => events.gaps(&problem, &end.state.params, &end.v)?,
+            None => Vec::new(),
+        };
+        let control = control(self.settings, from, &end, h);
+        Ok(Some(Attempt { end, gaps, control }))
+    }
+}
+
+impl HhtSettings {
+    fn stepping(&self) -> Stepping {
+        Stepping {
+            step: self.step,
+            error_tol: self.error_tol,
+            min_step: self.min_step,
         }
     }
-    Ok(None)
 }
 
 fn check_settings(settings: &HhtSettings) -> Result<(), MbdError> {
-    let positive = |v: f64| v.is_finite() && v > 0.0;
     let ok = (-1.0 / 3.0 - 1e-12..=0.0).contains(&settings.alpha)
-        && positive(settings.step)
-        && positive(settings.min_step)
-        && settings.max_step > 0.0
-        && settings.min_step <= settings.step
-        && settings.step <= settings.max_step
-        && settings.error_tol.is_none_or(positive)
+        && settings.stepping().usable(settings.max_step)
         && settings.max_newton >= 1
-        && positive(settings.newton_tol);
+        && settings.newton_tol.is_finite()
+        && settings.newton_tol > 0.0;
     if ok {
         Ok(())
     } else {
-        Err(MbdError::new(
-            codes::BAD_INTEGRATOR_SETTINGS,
-            format!("unusable integrator settings: {settings:?}"),
+        Err(unusable(
+            settings,
             "α must lie in [−1/3, 0]; steps, tolerances must be positive and finite with min_step ≤ step ≤ max_step",
         ))
     }
-}
-
-/// The error test of a converged step.
-enum Control {
-    /// Accept; `Some` proposes the next controller step, `None` keeps it.
-    Accept(Option<f64>),
-    /// Reject; retry with (at most) this step.
-    Reject(f64),
 }
 
 /// The step controller: the local error ratio (estimate / tolerance) of a
@@ -798,111 +763,13 @@ fn control(settings: &HhtSettings, from: &Point, to: &Point, h: f64) -> Control 
     }
 }
 
-/// Contact-event control, on with error control in a system with
-/// contact or joint limits: steps begin and end a contact (or a stop) at
-/// first touch and last release, to the error tolerance. The penalty force
-/// is not smooth there (it starts, or stops, at zero penetration), and the
-/// error estimate only compares a step's two ends — it cannot see a contact
-/// a step jumps into and out of, nor where in a step a contact began.
-pub(crate) struct Events {
-    /// How far past first touch or last release a step may carry a
-    /// contact point (m) or a stop (rad / m): the error tolerance.
-    band: f64,
-}
-
-impl Events {
-    /// Event control for a run at `error_tol` (none at a fixed step, or
-    /// without contact or joint limits).
-    pub(crate) fn new(sys: &System, error_tol: Option<f64>) -> Option<Self> {
-        let contact = sys.forces.values().any(|f| f.contact_pair().is_some());
-        let stops = crate::limit::any(sys);
-        error_tol.filter(|_| contact || stops).map(|band| Self { band })
-    }
-
-    /// The watched contact points' and stops' `(penetration, closing
-    /// speed)` at a point ([`crate::contact::watched`],
-    /// [`crate::limit::watched`]); nothing without event control.
-    fn watch(
-        events: Option<&Self>,
-        problem: &Problem,
-        point: &Point,
-    ) -> Result<Vec<(f64, f64)>, MbdError> {
-        Self::at(events, problem, &point.state.params, &point.v)
-    }
-
-    /// [`Events::watch`] at a pose `params` and velocity `v`.
-    pub(crate) fn at(
-        events: Option<&Self>,
-        problem: &Problem,
-        params: &[f64],
-        v: &[f64],
-    ) -> Result<Vec<(f64, f64)>, MbdError> {
-        match events {
-            Some(_) => {
-                let vel = problem.twists(v);
-                let mut out = crate::contact::watched(problem, params, &vel)?;
-                out.extend(crate::limit::watched(problem, params, &vel));
-                Ok(out)
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-
-    /// The longest step the closing points allow at their present speed:
-    /// a gap closes to at most half the band past first touch, and a
-    /// penetration at most triples — so a contact is entered on a step
-    /// boundary and its force builds up over steps the error estimate
-    /// sees, however fast the approach (no step passes through a thin
-    /// part).
-    pub(crate) fn cap(&self, gaps: &[(f64, f64)]) -> f64 {
-        gaps.iter()
-            .filter(|(_, closing)| *closing > 0.0)
-            .map(|&(depth, closing)| ((EVENT_GROWTH * depth).max(0.5 * self.band) - depth) / closing)
-            .fold(f64::INFINITY, f64::min)
-    }
-
-    /// A step that carried a point more than the band past first touch,
-    /// or out of a contact from deeper than the band: the step that would
-    /// end half the band past the crossing (secant on the penetration);
-    /// `None` when the step is fine.
-    pub(crate) fn locate(&self, before: &[(f64, f64)], after: &[(f64, f64)], h: f64) -> Option<f64> {
-        let band = self.band;
-        before
-            .iter()
-            .zip(after)
-            .filter(|((p0, _), (p1, _))| (*p0 <= 0.0 && *p1 > band) || (*p0 > band && *p1 <= 0.0))
-            .map(|((p0, _), (p1, _))| h * (0.5 * band - p0) / (p1 - p0))
-            .reduce(f64::min)
-    }
-}
-
-/// An output grid a run can take: non-empty, finite, non-decreasing.
-pub(crate) fn check_grid(times: &[f64]) -> Result<(), MbdError> {
-    if times.is_empty() || times.iter().any(|t| !t.is_finite()) || times.windows(2).any(|w| w[1] < w[0]) {
-        return Err(MbdError::new(
-            codes::BAD_TIME_GRID,
-            "the output grid must be non-empty, finite and non-decreasing",
-            "pass output times in ascending order, starting at the initial time",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn too_small(time: f64, h: f64, why: &str) -> MbdError {
-    MbdError::new(
-        codes::INTEGRATION_FAILED,
-        format!("{why} at t = {time}: the step fell to {h:.3e} s, below the minimum"),
-        "the motion may reach a lock-up/toggle position, or the system is too stiff for the tolerance (raise min_step or the error tolerance)",
-    )
-}
-
 /// Simulate `sys` over an output time grid (finite, non-decreasing; the
 /// first time is the start): the dynamic initial condition at `times[0]`
 /// ([`dynamic_ic`]), then index-3 HHT-α steps landing on every output time.
 /// Each frame carries the projected velocity, acceleration and multipliers.
 /// With `error_tol` the step follows the local error estimate; a step that
 /// cannot converge or pass the error test above `min_step` is
-/// [`codes::INTEGRATION_FAILED`].
+/// [`crate::codes::INTEGRATION_FAILED`].
 pub fn simulate(
     sys: &System,
     times: &[f64],
@@ -912,150 +779,15 @@ pub fn simulate(
     check_grid(times)?;
     let first = dynamic_ic(sys, times[0])?;
     let problem = Problem::new(sys, times[0], &first.state.angles);
-    let coloring = Coloring::new(&problem);
-    let mut point = Point::initial(&problem, &first);
-    let events = Events::new(sys, settings.error_tol);
-    let mut gaps = Events::watch(events.as_ref(), &problem, &point)?;
-    // The sensors' offsets at a point (empty without sensors).
-    let sense = |p: &Point| -> Vec<f64> {
-        if sys.sensors.is_empty() {
-            return Vec::new();
-        }
-        let problem = Problem::new(sys, p.time, &p.state.angles);
-        crate::sensor::offsets(&problem, &p.state.params, &problem.twists(&p.v))
+    let start = Point::initial(&problem, &first);
+    let mut hht = Hht {
+        sys,
+        settings,
+        coloring: Coloring::new(&problem),
+        lambda_columns: read_rows(&problem),
+        factor: None,
     };
-    let mut sensed = sense(&point);
-    let mut frames = vec![first];
-    let mut stats = IntegrationStats::default();
-    let mut factor: Option<Factor> = None;
-    // The controller's step (fixed step: the nominal one).
-    let mut h_ctrl = settings.step;
-    for &target in &times[1..] {
-        let time_eps = 1e-12 * target.abs().max(1.0);
-        while target - point.time > time_eps {
-            let remaining = target - point.time;
-            let mut h = if settings.error_tol.is_some() {
-                // Spread the way to the output time evenly: no sliver step
-                // before each output (a sudden step change re-excites the
-                // index-3 λ oscillation and spoils the next error estimate).
-                remaining / (remaining / h_ctrl - 1e-9).ceil().max(1.0)
-            } else {
-                h_ctrl.min(remaining)
-            };
-            if let Some(events) = &events {
-                h = h.min(events.cap(&gaps).max(settings.min_step));
-            }
-            // After a rejection the accepted step may not grow (the standard
-            // guard against reject / grow oscillation).
-            let mut retried = false;
-            loop {
-                let landing = target - point.time - h <= time_eps;
-                let t1 = if landing { target } else { point.time + h };
-                let h_step = t1 - point.time;
-                let problem = Problem::new(sys, t1, &point.state.angles);
-                let Some(next) = take_step(
-                    &problem, &coloring, &point, h_step, settings, &mut factor, &mut stats,
-                )?
-                else {
-                    stats.rejected += 1;
-                    factor = None;
-                    retried = true;
-                    h *= 0.5;
-                    if settings.error_tol.is_some() {
-                        h_ctrl = h;
-                    }
-                    if h < settings.min_step {
-                        return Err(too_small(
-                            point.time,
-                            h,
-                            "the HHT corrector did not converge",
-                        ));
-                    }
-                    continue;
-                };
-                let next_gaps = Events::watch(events.as_ref(), &problem, &next)?;
-                let located = events
-                    .as_ref()
-                    .filter(|_| h_step > settings.min_step)
-                    .and_then(|e| e.locate(&gaps, &next_gaps, h_step));
-                if let Some(located) = located {
-                    stats.rejected += 1;
-                    retried = true;
-                    h = located.min(0.9 * h_step).max(settings.min_step);
-                    continue;
-                }
-                match control(settings, &point, &next, h_step) {
-                    Control::Reject(proposal) => {
-                        stats.rejected += 1;
-                        retried = true;
-                        h = proposal.min(0.9 * h_step);
-                        h_ctrl = h;
-                        if h < settings.min_step {
-                            return Err(too_small(point.time, h, "the local error test failed"));
-                        }
-                    }
-                    Control::Accept(proposal) => {
-                        let next_sensed = sense(&next);
-                        if let Some((i, fraction)) = crate::sensor::first_crossing(sys, &sensed, &next_sensed) {
-                            let sensor = sys.sensors.values().nth(i).expect("own sensor");
-                            if next_sensed[i].abs() > sensor.tolerance && h_step > 2.0 * settings.min_step {
-                                // Land on the crossing: the step again, to
-                                // the secant estimate of where it lies —
-                                // strictly shorter, and no shorter than the
-                                // minimum step (a crossing within that is
-                                // as found as it gets).
-                                stats.rejected += 1;
-                                retried = true;
-                                h = (fraction * h_step).min(0.999_999 * h_step).max(settings.min_step);
-                                continue;
-                            }
-                            // The crossing, to the sensor's tolerance (or
-                            // to the minimum step): the last frame.
-                            stats.steps += 1;
-                            let problem = Problem::new(sys, next.time, &next.state.angles);
-                            let mut frame = output_frame(&problem, &next.state, &problem.twists(&next.v))?;
-                            frame.time = next.time;
-                            frames.push(frame);
-                            let stopped = SensorEvent {
-                                sensor: sensor.id,
-                                time: next.time,
-                                value: next_sensed[i] + sensor.threshold,
-                            };
-                            return Ok(Simulation {
-                                frames,
-                                stats,
-                                stopped: Some(stopped),
-                            });
-                        }
-                        sensed = next_sensed;
-                        // (Spread steps are at least half the controller step, so
-                        // their proposals are representative.) Under error
-                        // control no growth right after a rejection; a fixed
-                        // step returns to the nominal one.
-                        if let Some(p) = proposal {
-                            h_ctrl = p;
-                        }
-                        if retried && settings.error_tol.is_some() {
-                            h_ctrl = h_ctrl.min(h_step);
-                        }
-                        point = next;
-                        gaps = next_gaps;
-                        stats.steps += 1;
-                        break;
-                    }
-                }
-            }
-        }
-        let problem = Problem::new(sys, target, &point.state.angles);
-        let mut frame = output_frame(&problem, &point.state, &problem.twists(&point.v))?;
-        frame.time = target;
-        frames.push(frame);
-    }
-    Ok(Simulation {
-        frames,
-        stats,
-        stopped: None,
-    })
+    drive(sys, times, first, start, &mut hht, &settings.stepping())
 }
 
 #[cfg(test)]
@@ -1063,31 +795,26 @@ mod tests {
     use super::*;
     use crate::body::{Body, BodyId, Marker, MarkerId};
     use crate::driver::DriverSlot;
-    use crate::force::{Argument, ForceId, Function};
+    use crate::force::{Argument, ForceElement, ForceId, Function};
     use crate::joint::{Joint, JointId, JointKind};
     use glam::{DMat3, DQuat, DVec3};
 
     /// What a first step out of `sys`'s dynamic initial condition needs:
     /// the problem at its end (1 ms), the start point and the colouring.
-    fn first_step(sys: &System) -> (Problem<'_>, Point, Coloring) {
+    fn first_step(sys: &System) -> (Problem<'_>, Point, Coloring, Vec<usize>) {
         let first = dynamic_ic(sys, 0.0).unwrap();
         let problem = Problem::new(sys, 0.0, &first.state.angles);
         let coloring = Coloring::new(&problem);
         let point = Point::initial(&problem, &first);
-        (Problem::new(sys, 1e-3, &first.state.angles), point, coloring)
+        let columns = read_rows(&problem);
+        (Problem::new(sys, 1e-3, &first.state.angles), point, coloring, columns)
     }
 
-    /// That step, with the default HHT coefficients.
-    fn hht_step<'s, 'a>((next, from, coloring): &'s (Problem<'a>, Point, Coloring)) -> Step<'s, 'a> {
-        Step {
-            problem: next,
-            from,
-            coloring,
-            h: 1e-3,
-            alpha: -0.3,
-            beta: 1.69 / 4.0,
-            gamma: 0.8,
-        }
+    /// That step, with the default α.
+    fn hht_step<'s, 'a>(
+        (next, from, coloring, columns): &'s (Problem<'a>, Point, Coloring, Vec<usize>),
+    ) -> Step<'s, 'a> {
+        Step::new(next, from, coloring, columns, 1e-3, DEFAULT_ALPHA)
     }
 
     /// A six-link chain with cross-coupling force elements (a line spring
@@ -1271,7 +998,7 @@ mod tests {
         let fixture = first_step(&sys);
         let step = hht_step(&fixture);
         assert!(
-            !step.coloring.lambda_columns.is_empty(),
+            !step.lambda_columns.is_empty(),
             "the friction must claim its multiplier columns"
         );
         let (a, lambda) = (step.from.acc.clone(), step.from.lambda.clone());

@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::body::MarkerId;
 use crate::driver::DriverSlot;
-use crate::dynamics::{argument_value, coordinate_gradient, flatten, point_force, slot_twists, DynamicFrame};
+use crate::dynamics::{argument_value, coordinate_gradient, flatten, point_force, push_along, slot_twists, DynamicFrame};
 use crate::eigen::{cholesky, ComplexLu, C64};
 use crate::error::{codes, MbdError};
 use crate::force::{Argument, MarkerAxis};
@@ -161,20 +161,15 @@ fn assemble(
     // B: the inputs' loads, reduced and through M⁻¹.
     let mut b = vec![vec![0.0; inputs.len()]; 2 * d];
     for (j, input) in inputs.iter().enumerate() {
-        let mut q = vec![Twist::default(); problem.n_bodies()];
+        let mut q = problem.at_rest();
         match *input {
-            PlantInput::JointEffort { joint, slot } => {
-                for (s, g) in coordinate_gradient(&problem, params, joint, slot) {
-                    q[s].linear += g.linear;
-                    q[s].angular += g.angular;
-                }
-            }
+            PlantInput::JointEffort { joint, slot } => push_along(&problem, params, joint, slot, 1.0, &mut q),
             PlantInput::Force { marker, direction } => {
                 let at = problem.marker_point(params, marker);
                 point_force(&problem, params, &mut q, marker, at, direction);
             }
             PlantInput::Torque { marker, direction } => {
-                let s = problem.slot_of[&sys.markers[&marker].body];
+                let s = problem.marker_slot(marker);
                 q[s].angular += direction;
             }
         }
@@ -306,7 +301,7 @@ fn read_columns(sys: &System, problem: &Problem, outputs: &[Argument]) -> Vec<us
             markers.extend([j.marker1, j.marker2]);
         }
         for marker in markers {
-            let slot = problem.slot_of[&sys.markers[&marker].body];
+            let slot = problem.marker_slot(marker);
             if let Some(b) = problem.col_of[slot] {
                 columns.extend(b..b + BODY_TWIST);
             }
@@ -647,40 +642,12 @@ fn axis_name(axis: MarkerAxis) -> &'static str {
 
 /// The inputs' and outputs' references and numbers.
 fn check(sys: &System, inputs: &[PlantInput], outputs: &[Argument]) -> Result<(), MbdError> {
-    let marker = |m: MarkerId, what: &str| -> Result<(), MbdError> {
-        if sys.markers.contains_key(&m) {
-            Ok(())
-        } else {
-            Err(MbdError::new(
-                codes::DANGLING_MARKER,
-                format!("linear plant: the {what} is on missing marker {}", m.0),
-                "add the marker before using it",
-            ))
-        }
-    };
-    let joint = |j: JointId, slot: DriverSlot, what: &str| -> Result<(), MbdError> {
-        let Some(found) = sys.joints.get(&j) else {
-            return Err(MbdError::new(
-                codes::DANGLING_JOINT,
-                format!("linear plant: the {what} is on missing joint {}", j.0),
-                "add the joint before using it",
-            ));
-        };
-        if found.kind.drives(slot) {
-            Ok(())
-        } else {
-            Err(MbdError::new(
-                codes::SLOT_UNSUPPORTED,
-                format!("linear plant: the {what} is on {slot:?}, not a coordinate of {:?} joint {}", found.kind, j.0),
-                "use a rotation (revolute, cylindrical, planar) or translation (prismatic, cylindrical) coordinate",
-            ))
-        }
-    };
+    const INPUT: &str = "linear plant: the input is on";
     for input in inputs {
         match *input {
-            PlantInput::JointEffort { joint: j, slot } => joint(j, slot, "input")?,
+            PlantInput::JointEffort { joint, slot } => sys.check_coordinate(joint, slot, INPUT)?,
             PlantInput::Force { marker: m, direction } | PlantInput::Torque { marker: m, direction } => {
-                marker(m, "input")?;
+                sys.check_marker(m, INPUT)?;
                 if !(direction.is_finite() && direction.length() > 0.0) {
                     return Err(MbdError::new(
                         codes::BAD_PLANT,
@@ -692,12 +659,7 @@ fn check(sys: &System, inputs: &[PlantInput], outputs: &[Argument]) -> Result<()
         }
     }
     for output in outputs {
-        for m in output.markers() {
-            marker(m, "output")?;
-        }
-        if let Some((j, slot)) = output.joint() {
-            joint(j, slot, "output")?;
-        }
+        sys.check_reads(output, "linear plant: the output is on")?;
     }
     Ok(())
 }

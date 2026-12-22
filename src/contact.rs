@@ -1151,10 +1151,7 @@ pub(crate) fn supported(
         (Plane, Plane) => Err(
             "two planes are unbounded half-spaces: unless parallel they overlap without bound, so there is no penetration to push back",
         ),
-        (Profile, _) if !follower(second) => Err(
-            "a cam profile touches a point, a sphere, a plane or another profile (knife-edge, roller, flat-faced and profiled followers)",
-        ),
-        (_, Profile) if !follower(first) => Err(
+        (Profile, _) | (_, Profile) if !(follower(first) && follower(second)) => Err(
             "a cam profile touches a point, a sphere, a plane or another profile (knife-edge, roller, flat-faced and profiled followers)",
         ),
         _ => Ok(()),
@@ -1163,7 +1160,7 @@ pub(crate) fn supported(
 
 /// The velocity of the world point `at` on the body of `marker`.
 fn point_velocity(problem: &Problem, params: &[f64], vel: &[Twist], marker: MarkerId, at: DVec3) -> DVec3 {
-    let slot = problem.slot_of[&problem.sys.markers[&marker].body];
+    let slot = problem.marker_slot(marker);
     vel[slot].point_velocity(at - read_pose(params, slot).0)
 }
 
@@ -1235,7 +1232,7 @@ fn evaluate(
         return Ok(Vec::new());
     };
     let candidates = resolve(problem, params, vel, (*id, name), first, second)?;
-    let spin = |m: MarkerId| vel[problem.slot_of[&problem.sys.markers[&m].body]].angular;
+    let spin = |m: MarkerId| vel[problem.marker_slot(m)].angular;
     let relative_spin = spin(first.marker()) - spin(second.marker());
     let origin = problem.marker_point(params, first.marker());
     let mut out = Vec::new();
@@ -1303,7 +1300,7 @@ pub(crate) fn apply(
         }
         point_force(problem, params, q, first.marker(), load.point, force);
         point_force(problem, params, q, second.marker(), load.point, -force);
-        let slot = |m: MarkerId| problem.slot_of[&problem.sys.markers[&m].body];
+        let slot = |m: MarkerId| problem.marker_slot(m);
         for couple in [load.rolling_torque, load.spin_torque] {
             if couple != DVec3::ZERO {
                 q[slot(first.marker())].angular += couple;

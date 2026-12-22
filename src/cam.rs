@@ -377,7 +377,8 @@ struct Place {
 /// ([`Curve::nearest`], [`Curve::extremes`]).
 const PLACES: usize = 64;
 
-/// Most of Newton's steps in closing in on a place.
+/// Most of the steps closing in on a place (Newton's, or the false
+/// position's in the pair module).
 const CLOSING_STEPS: usize = 100;
 
 /// A curve's places: [`PLACES`] spread evenly over each of its pieces, the
@@ -674,7 +675,7 @@ impl Piece {
             .chain([from, to])
             .min_by(|a, b| height(*a).total_cmp(&height(*b)))
             .expect("a curve has ends");
-        let within = closed || (t != from && t != to);
+        let within = interior(t, (from, to, closed));
         let facing = right(travel(curve, from, to, t)).dot(n) < 0.0;
         (curve.at(t).point, within && facing)
     }
@@ -702,6 +703,24 @@ pub(crate) struct Touch {
     /// 1 where the feature carries the contact, 0 where it only reports
     /// its overlap.
     pub share: f64,
+}
+
+impl Touch {
+    /// A candidate, carrying the contact or only reporting its overlap.
+    fn new(point: DVec2, normal: DVec2, depth: f64, carries: bool) -> Self {
+        Self {
+            point,
+            normal,
+            depth,
+            share: if carries { 1.0 } else { 0.0 },
+        }
+    }
+}
+
+/// Whether a curve piece's parameter `t` lies inside it: anywhere on a
+/// closed curve, short of its ends on an open one.
+fn interior(t: f64, (from, to, closed): (f64, f64, bool)) -> bool {
+    closed || (t != from && t != to)
 }
 
 thread_local! {
@@ -931,18 +950,12 @@ impl Outline {
         for (i, (q, own, outward)) in features.into_iter().enumerate() {
             let d = p.distance(q);
             let away = if d > 0.0 { (p - q) / d } else { outward };
-            let (normal, depth, share) = if inside {
-                let carries = deepest == Some(i);
-                (-away, radius + d, if carries { 1.0 } else { 0.0 })
+            let (normal, depth, carries) = if inside {
+                (-away, radius + d, deepest == Some(i))
             } else {
-                (away, radius - d, if own { 1.0 } else { 0.0 })
+                (away, radius - d, own)
             };
-            out.push(Touch {
-                point: q,
-                normal,
-                depth,
-                share,
-            });
+            out.push(Touch::new(q, normal, depth, carries));
         }
         out
     }
@@ -977,22 +990,12 @@ impl Outline {
                     (if height(a) <= height(b) { a } else { b }, false)
                 }
             };
-            out.push(Touch {
-                point: q,
-                normal: n,
-                depth: -height(q),
-                share: if own { 1.0 } else { 0.0 },
-            });
+            out.push(Touch::new(q, n, -height(q), own));
         }
         for k in 0..self.corners() {
             let (v, back, ahead) = self.corner(k);
             let own = back.dot(n) >= 0.0 && ahead.dot(n) >= 0.0;
-            out.push(Touch {
-                point: v,
-                normal: n,
-                depth: -height(v),
-                share: if own { 1.0 } else { 0.0 },
-            });
+            out.push(Touch::new(v, n, -height(v), own));
         }
         out
     }

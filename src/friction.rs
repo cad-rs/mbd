@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::body::MarkerId;
 use crate::driver::DriverSlot;
-use crate::dynamics::coordinate_gradient;
+use crate::dynamics::push_along;
 use crate::force::{ForceElement, ForceId};
 use crate::joint::{JointId, JointKind};
 use crate::kinematics::{EquationOwner, Problem, Twist};
@@ -347,7 +347,7 @@ fn evaluate(
             let n = pin_radius * gated(r.total) + preload;
             let slip = match creep {
                 None => {
-                    let slot = |m: MarkerId| problem.slot_of[&sys.markers[&m].body];
+                    let slot = |m: MarkerId| problem.marker_slot(m);
                     vel[slot(j.marker2)].angular - vel[slot(j.marker1)].angular
                 }
                 Some((anchor, scale)) => {
@@ -420,14 +420,11 @@ pub(crate) fn apply(
         if load == 0.0 {
             continue;
         }
-        for (s, grad) in coordinate_gradient(problem, params, joint, slot) {
-            q[s].linear += load * grad.linear;
-            q[s].angular += load * grad.angular;
-        }
+        push_along(problem, params, joint, slot, load, q);
     }
     if f.couple != DVec3::ZERO {
         let j = &problem.sys.joints[&joint];
-        let slot = |m: MarkerId| problem.slot_of[&problem.sys.markers[&m].body];
+        let slot = |m: MarkerId| problem.marker_slot(m);
         q[slot(j.marker2)].angular += f.couple;
         q[slot(j.marker1)].angular -= f.couple;
     }

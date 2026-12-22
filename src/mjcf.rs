@@ -306,7 +306,7 @@ impl Emitter<'_> {
         // there, turned round when the child holds marker 1.
         let sign = if self.sys.markers[&j.marker2].body == body { 1.0 } else { -1.0 };
         let (sys, state) = (self.sys, self.state);
-        let mut line = |kind: &str, slot: DriverSlot, suffix: &str| {
+        let mut line = |kind: &str, slot: DriverSlot| {
             let spring = self
                 .joint_spring
                 .get(&(jid, slot))
@@ -322,17 +322,17 @@ impl Emitter<'_> {
                 .unwrap_or_default();
             let _ = writeln!(
                 self.out,
-                "{indent}  <joint name=\"j{}{suffix}\" type=\"{kind}\" pos=\"{pos}\" axis=\"{axis}\"{spring}{friction}/>",
-                jid.0
+                "{indent}  <joint name=\"{}\" type=\"{kind}\" pos=\"{pos}\" axis=\"{axis}\"{spring}{friction}/>",
+                mj_joint(j, slot)
             );
             self.qvel.push(0.0);
         };
         match j.kind {
-            JointKind::Revolute => line("hinge", DriverSlot::Rotation, ""),
-            JointKind::Prismatic => line("slide", DriverSlot::Translation, ""),
+            JointKind::Revolute => line("hinge", DriverSlot::Rotation),
+            JointKind::Prismatic => line("slide", DriverSlot::Translation),
             JointKind::Cylindrical => {
-                line("hinge", DriverSlot::Rotation, "r");
-                line("slide", DriverSlot::Translation, "t");
+                line("hinge", DriverSlot::Rotation);
+                line("slide", DriverSlot::Translation);
             }
             JointKind::Spherical => {
                 let friction = self
@@ -547,13 +547,11 @@ pub fn write_mjcf(sys: &System) -> Result<String, MbdError> {
             // turned round when the child holds marker 1 (as for the
             // springs): q = q_e + s·q_mj, and the force along q_mj is
             // s·effort = s·(a + b·q_e) + b·q_mj + c·q̇_mj.
-            let child = tree
+            let child_holds_2 = tree
                 .parent
-                .iter()
-                .find(|(_, (_, via))| *via == Some(*joint))
-                .map(|(body, _)| *body)
-                .expect("a tree joint reaches a body");
-            let s = if sys.markers[&j.marker2].body == child { 1.0 } else { -1.0 };
+                .get(&sys.markers[&j.marker2].body)
+                .is_some_and(|(_, via)| *via == Some(*joint));
+            let s = if child_holds_2 { 1.0 } else { -1.0 };
             let b0 = s * (a + b * exported_coordinate(sys, &state, j, *slot));
             let _ = writeln!(
                 w,

@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Code review and refactor
+
+No API change, and every result bit-identical except where noted: the
+test suite's printed output was compared before and after.
+- **One stepping driver for both integrators** (`src/stepping.rs`): the
+  output-time stepping, the error test's retries, contact events and
+  sensors are written once. HHT-α and Dormand–Prince each only attempt a
+  step.
+  - Dormand–Prince now ends each step exactly at the time it reports, as
+    HHT-α does. It used to integrate to `from + h` and report the output
+    time, so its results move at the rounding level (an apex in its 14th
+    digit).
+- **`dynamics.rs` split** into `dynamics/`. It was over the 2000-line
+  rule.
+  - `mod.rs`: the equations of motion and forward dynamics.
+  - `loads.rs`: the loads and measures.
+  - `statics.rs`: static equilibrium.
+  - `audit.rs`: the energy, momentum and power audits.
+
+  Public paths are unchanged.
+- **Saddle solves**: one sparse path and one dense path, so there is no
+  eight-argument solver any more.
+- **Forward dynamics**: it returns the saddle solution itself. The dynamic
+  initial condition builds its problem once.
+- **Measure references**: one check of what a measure reads, shared by
+  sensors, `measure()` and linear plants. Codes and messages are
+  unchanged; the hints now read "add the marker / joint before using it".
+- **Smaller changes**:
+  - The colouring moved to its own module, without the friction columns
+    only HHT-α reads.
+  - The profile-pair search closes in on its brackets without probing
+    their ends again.
+  - The MJCF joint names come from one function.
+  - The scaling and bench examples share one chain.
+
 ### Performance benchmark
 
 - **`docs/PERFORMANCE.md`**: how fast this crate solves, measured on one

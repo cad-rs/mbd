@@ -11,7 +11,7 @@ use crate::body::{Body, BodyId, Marker, MarkerId};
 use crate::coupler::{Coupler, CouplerId};
 use crate::error::{codes, MbdError};
 use crate::contact::Impact;
-use crate::force::{ForceElement, ForceId};
+use crate::force::{Argument, ForceElement, ForceId};
 use crate::driver::{Driver, DriverSlot};
 use crate::joint::{Joint, JointId};
 use crate::sensor::{Sensor, SensorId};
@@ -322,34 +322,7 @@ impl System {
             }
         }
         for sensor in self.sensors.values() {
-            for marker in sensor.measure.markers() {
-                if !self.markers.contains_key(&marker) {
-                    return Err(MbdError::new(
-                        codes::DANGLING_MARKER,
-                        format!("sensor {} ({}) measures missing marker {}", sensor.id.0, sensor.name, marker.0),
-                        "add the markers before the sensor",
-                    ));
-                }
-            }
-            if let Some((joint, slot)) = sensor.measure.joint() {
-                let Some(j) = self.joints.get(&joint) else {
-                    return Err(MbdError::new(
-                        codes::DANGLING_JOINT,
-                        format!("sensor {} ({}) measures missing joint {}", sensor.id.0, sensor.name, joint.0),
-                        "add the joint before measuring it",
-                    ));
-                };
-                if !j.kind.drives(slot) {
-                    return Err(MbdError::new(
-                        codes::SLOT_UNSUPPORTED,
-                        format!(
-                            "sensor {} ({}) measures {slot:?}, not a coordinate of {:?} joint {}",
-                            sensor.id.0, sensor.name, j.kind, joint.0
-                        ),
-                        "measure a rotation (revolute, cylindrical, planar) or translation (prismatic, cylindrical) coordinate",
-                    ));
-                }
-            }
+            self.check_reads(&sensor.measure, &format!("sensor {} ({}) measures", sensor.id.0, sensor.name))?;
             if let Err(why) = sensor.check() {
                 return Err(MbdError::new(
                     codes::BAD_SENSOR,
@@ -359,6 +332,50 @@ impl System {
             }
         }
         Ok(())
+    }
+
+    /// That the markers and the joint coordinate a measure reads are
+    /// there; `subject` says what reads them ("sensor 3 (stop) measures").
+    pub(crate) fn check_reads(&self, argument: &Argument, subject: &str) -> Result<(), MbdError> {
+        for marker in argument.markers() {
+            self.check_marker(marker, subject)?;
+        }
+        match argument.joint() {
+            Some((joint, slot)) => self.check_coordinate(joint, slot, subject),
+            None => Ok(()),
+        }
+    }
+
+    /// That `marker` is there ([`Self::check_reads`]).
+    pub(crate) fn check_marker(&self, marker: MarkerId, subject: &str) -> Result<(), MbdError> {
+        if self.markers.contains_key(&marker) {
+            return Ok(());
+        }
+        Err(MbdError::new(
+            codes::DANGLING_MARKER,
+            format!("{subject} missing marker {}", marker.0),
+            "add the marker before using it",
+        ))
+    }
+
+    /// That `joint` is there and has a `slot` coordinate
+    /// ([`Self::check_reads`]).
+    pub(crate) fn check_coordinate(&self, joint: JointId, slot: DriverSlot, subject: &str) -> Result<(), MbdError> {
+        let Some(j) = self.joints.get(&joint) else {
+            return Err(MbdError::new(
+                codes::DANGLING_JOINT,
+                format!("{subject} missing joint {}", joint.0),
+                "add the joint before using it",
+            ));
+        };
+        if j.kind.drives(slot) {
+            return Ok(());
+        }
+        Err(MbdError::new(
+            codes::SLOT_UNSUPPORTED,
+            format!("{subject} {slot:?}, not a coordinate of {:?} joint {}", j.kind, joint.0),
+            "use a rotation (revolute, cylindrical, planar) or translation (prismatic, cylindrical) coordinate",
+        ))
     }
 }
 

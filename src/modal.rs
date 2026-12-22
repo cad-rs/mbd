@@ -104,7 +104,7 @@ use crate::eigen::{cholesky, congruence, ComplexLu, RealLu, Reduced, C64};
 use crate::error::{codes, MbdError};
 use crate::force::ForceElement;
 use crate::friction::Loads;
-use crate::integrate::Coloring;
+use crate::coloring::Coloring;
 use crate::kinematics::{check_state, null_space_basis, KinematicState, Problem, Twist, BODY_TWIST};
 use crate::linalg::{dot, inf_norm, RowFactor};
 use crate::system::System;
@@ -259,7 +259,7 @@ pub fn linearize(sys: &System, time: f64, state: &KinematicState) -> Result<Line
             inf_norm(&phi)
         )));
     }
-    let rest = vec![Twist::default(); problem.n_bodies()];
+    let rest = problem.at_rest();
     let applied = |p: &[f64], v: &[Twist]| -> Result<Vec<f64>, MbdError> {
         Ok(flatten(&problem, &applied_forces(&problem, p, v, Loads::NONE)?))
     };
@@ -412,11 +412,11 @@ pub(crate) fn motion_linearization(
     // they are coloured; the accelerations' then follow from one saddle
     // matrix, `S·[δa; δλ] = −(∂F/∂q·δq + ∂F/∂v·δv)` (implicit differentiation).
     let solved = accelerations(&problem, params, &v0)?;
-    let a0 = flatten(&problem, &solved.acc);
+    let a0 = &solved.x;
     let residual = |p: &[f64], v: &[Twist]| -> Result<Vec<f64>, MbdError> {
         let loads = applied_forces(&problem, p, v, Loads::NONE)?;
         let j = problem.jacobian_sparse(p);
-        let mut r = j.t_mul(&solved.lambda);
+        let mut r = j.t_mul(&solved.mu);
         for ((slot, col), i) in problem.col_of.iter().enumerate().zip(inertias(problem.sys, p)) {
             let (Some(b), Some(i)) = (*col, i) else { continue };
             let ma = i.apply(Twist::from_slice(&a0[b..b + BODY_TWIST]));

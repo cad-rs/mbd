@@ -451,7 +451,7 @@ impl<'a> Problem<'a> {
             .values()
             .flat_map(|b| pose_params(b.translation, b.rotation))
             .collect();
-        let rest = vec![Twist::default(); problem.n_bodies()];
+        let rest = problem.at_rest();
         let mut authored = BTreeMap::new();
         for coupler in sys.couplers.values().filter(|c| coupler_active(sys, c)) {
             for term in &coupler.terms {
@@ -465,6 +465,16 @@ impl<'a> Problem<'a> {
 
     pub(crate) fn n_bodies(&self) -> usize {
         self.col_of.len()
+    }
+
+    /// The body slot `marker` is on.
+    pub(crate) fn marker_slot(&self, marker: MarkerId) -> usize {
+        self.slot_of[&self.sys.markers[&marker].body]
+    }
+
+    /// Every body at rest: per-slot zero twists.
+    pub(crate) fn at_rest(&self) -> Vec<Twist> {
+        vec![Twist::default(); self.n_bodies()]
     }
 
     pub(crate) fn frame(&self, params: &[f64], motion: &[Twist], marker: MarkerId) -> FrameJet {
@@ -594,7 +604,7 @@ impl<'a> Problem<'a> {
             .count();
         let j = &self.sys.joints[&joint];
         let side = |m: MarkerId| {
-            let slot = self.slot_of[&self.sys.markers[&m].body];
+            let slot = self.marker_slot(m);
             (slot, read_pose(params, slot).0)
         };
         let p_i = self.marker_point(params, j.marker1);
