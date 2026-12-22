@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.16.2 (2026-12-22)
+
+Linear plants of large models, assembled faster and more exactly.
+- **Assembly**: ≈ 0.05 s at 400 links and ≈ 0.56 s at 800 (was ≈ 0.3 s
+  and ≈ 2.5 s), beside the linearization.
+- **A joint coordinate's row of `C` is exact**: a chain's transfer matrix
+  between joint efforts and the same joints' angles is symmetric to
+  6e-16 (was 4.5e-11).
+- No API changes.
 
 ### Linear plant assembly
 
