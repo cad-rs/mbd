@@ -1,6 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.19.0 (2026-12-22)
+
+Review, fixes and speed.
+- **Faster**:
+  - A large chain simulates in about half the time: the constraint
+    Jacobian is placed once per joint, and no arithmetic runs on
+    subnormals.
+  - The small cases are up to 1.8 times faster.
+- **Six fixes** from a code review:
+  - Dormand–Prince on steps that do not stay finite, and its minimum
+    step;
+  - the error static equilibrium reports, and its steps at joint limits;
+  - reports on a broken system.
+- **Refactor**: one stepping driver for both integrators, and `dynamics`
+  split into a directory. No API change.
+- **Benchmark**: `docs/PERFORMANCE.md` measures this crate against MuJoCo
+  and Chrono on one machine.
+- **Behaviour changes**:
+  - Dormand–Prince now fails a run its minimum step cannot meet. It used
+    to shrink below the minimum.
+  - Frame and equilibrium reports, `energy` and `measure` validate the
+    system first.
+  - Some error hints read differently.
 
 ### Fixes from the review
 
