@@ -13,7 +13,7 @@ use glam::{DMat3, DQuat, DVec3};
 use multibody::*;
 
 /// N links of length 0.2 m hanging in a line along −Y from a grounded
-/// pivot, each hinged about world Z, released from a 30° tilt.
+/// pivot, each hinged about world Z, released from a 0.5 rad tilt.
 fn chain(n: usize) -> System {
     let mut sys = System::new("chain");
     sys.gravity = Some(DVec3::new(0.0, -STANDARD_GRAVITY, 0.0));

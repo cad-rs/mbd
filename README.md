@@ -83,6 +83,8 @@ equations, and the linear levels skip the redundant ones.
 
 Writing an adapter for your CAD kernel or application: see
 [`docs/INTEGRATING.md`](docs/INTEGRATING.md) and `examples/adapter.rs`.
+How fast it solves, measured against MuJoCo and Chrono on one machine:
+[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 See `ROADMAP.md` for the milestone plan and the benchmark gates.
 
 ## License

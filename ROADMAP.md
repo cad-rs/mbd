@@ -117,6 +117,12 @@ Jacobian, coloured differences for the iteration matrix, a sparse LDLᵀ of
 the saddle-point systems with a constrained minimum-degree ordering (dense
 rank-revealing QR as the diagnosing fallback). A 100-body chain simulates
 one second in ≈ 2.3 s, 200 bodies in ≈ 6 s (`examples/scaling.rs`).
+A same-machine benchmark against MuJoCo and Chrono followed after 0.18.0
+(`docs/PERFORMANCE.md`, `examples/bench.rs`). It covers the cost of
+reaching an accuracy, chains to 200 links, and one call each as an agent
+makes it. It found two things to fix next: subnormal arithmetic, which
+slows some chain runs by up to 3.5×, and the residual evaluation, which
+takes two-thirds of a large run.
 Static equilibrium followed in 0.9.0: the tangent stiffness by the same
 coloured differences, the Newton step on the sparse factorization of the
 augmented Lagrangian `[K + ρ·JᵀJ  Jᵀ; J  0]` (a jointed part has no

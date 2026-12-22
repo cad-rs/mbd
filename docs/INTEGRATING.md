@@ -189,8 +189,10 @@ let result = run_study(&sys, &Study {
     with every step projected onto the constraints. It reads `step`,
     `error_tol`, `min_step` and `max_step`, the tolerance meaning what it
     means for HHT-α.
-    - Its error stays within a few tolerances of exact, where HHT-α's
-      grows to hundreds of tolerances over a run.
+    - Its error stays within a few tolerances of exact on smooth motion
+      (up to 180 on a stiffly damped one), where HHT-α's grows to
+      hundreds or thousands of tolerances over a run. The costs of both,
+      against MuJoCo and Chrono: [`PERFORMANCE.md`](PERFORMANCE.md).
     - An explicit step is bounded by the model's fastest motion, so stiff
       elements and penalty contact belong to HHT-α (Rust:
       `simulate_runge_kutta`, `RungeKuttaSettings`).

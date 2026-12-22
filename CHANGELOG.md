@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Performance benchmark
+
+- **`docs/PERFORMANCE.md`**: how fast this crate solves, measured on one
+  machine against MuJoCo 4.0.1 and Chrono 10.0.0 on the same systems.
+  Commercial tools are not measured.
+  - The cost of reaching an accuracy on Tier C's five cases (the error
+    against a Dormand–Prince 1e-12 reference, against wall time):
+    - MuJoCo's RK4 is 2 to 18 times faster than this crate's
+      Dormand–Prince on small open trees.
+    - Dormand–Prince is three times faster on the closed four-bar at
+      1e-8, and reaches 1e-8 on the stiff cart pendulum, where MuJoCo's
+      RK4 does not.
+    - Chrono's HHT is 3 to 14 times slower than Dormand–Prince, and in
+      the same range as this crate's HHT-α.
+    - MuJoCo's default Euler does not reach 1e-6 on any case.
+  - HHT-α's `error_tol` is a per-step target: the error over a run is 8
+    to 25 000 times the tolerance. Dormand–Prince stays within 7 times
+    on smooth motion and 180 times on the stiff case. `docs/INTEGRATING.md`
+    says so now.
+  - Chains of 10 to 200 links:
+    - one simulated second takes 0.15 to 39 s here, 0.18 to 31 s for
+      MuJoCo's RK4 at 0.1 ms;
+    - subnormal arithmetic slows some runs by up to 3.5 times;
+    - the residual evaluation takes two-thirds of a large run.
+
+    Both are measured, and left for a later change.
+  - One call each on a four-bar, as an agent makes it: 0.03 to 5 ms for
+    assembly, statics, reactions, modes, a linear plant and a sweep; 47 ms
+    for one simulated second.
+- `examples/bench.rs` (`precision`, `chains`, `agent`),
+  `tests/tier_c/bench_mujoco.py` and `tests/tier_c/bench_chrono.py`
+  reproduce it.
+
 ## 0.18.0 (2026-12-22)
 
 Marker measures.
