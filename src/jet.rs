@@ -148,12 +148,23 @@ impl PlacedFrame {
     /// the origin `p = t + arm`, `ṗ = v + ω×arm`, `p̈ = ω×(ω×arm)`, and each
     /// axis `a`, `ȧ = ω×a`, `ä = ω×(ω×a)`.
     pub fn moving(&self, v: DVec3, w: DVec3) -> FrameJet {
+        self.jets(v, w, true)
+    }
+
+    /// [`PlacedFrame::moving`] to first order: the second derivatives left
+    /// zero, all a Jacobian column reads, at half the cross products.
+    pub fn moving_first_order(&self, v: DVec3, w: DVec3) -> FrameJet {
+        self.jets(v, w, false)
+    }
+
+    fn jets(&self, v: DVec3, w: DVec3, second: bool) -> FrameJet {
+        let turn = |wa: DVec3| if second { w.cross(wa) } else { DVec3::ZERO };
         let direction = |a: DVec3| {
             let wa = w.cross(a);
             Jet3 {
                 v: a,
                 d: wa,
-                dd: w.cross(wa),
+                dd: turn(wa),
             }
         };
         let wa = w.cross(self.arm);
@@ -161,7 +172,7 @@ impl PlacedFrame {
             p: Jet3 {
                 v: self.t + self.arm,
                 d: v + wa,
-                dd: w.cross(wa),
+                dd: turn(wa),
             },
             x: direction(self.axes[0]),
             y: direction(self.axes[1]),

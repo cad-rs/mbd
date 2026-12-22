@@ -181,10 +181,12 @@ fn step(
     // `from`'s own.
     let mut rates: Vec<Vec<f64>> = vec![from.v.clone()];
     let mut accs: Vec<Vec<f64>> = vec![from.acc.clone()];
+    // One problem for the step: its stages differ only in time.
+    let mut problem = Problem::new(sys, from.time, &from.state.angles);
     for (c, a) in C.iter().zip(&A).skip(1) {
         let dq = combine(a, &rates);
         let dv = combine(a, &accs);
-        let problem = Problem::new(sys, from.time + c * h, &from.state.angles);
+        problem.time = from.time + c * h;
         let params = problem.retract(&from.state.params, &dq);
         let v: Vec<f64> = from.v.iter().zip(&dv).map(|(v, d)| v + d).collect();
         let acc = accelerations(&problem, &params, &problem.twists(&v))?.x;
@@ -193,7 +195,7 @@ fn step(
         accs.push(acc);
     }
     // The fifth-order end, projected onto the constraints.
-    let problem = Problem::new(sys, t1, &from.state.angles);
+    problem.time = t1;
     let dq = combine(&B, &rates);
     let mut params = problem.retract(&from.state.params, &dq);
     if !sparse_position(&problem, &mut params) {

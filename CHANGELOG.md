@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Faster small models
+
+Every result is bit-identical; measured pinned, the least of two runs
+(`docs/PERFORMANCE.md`).
+- **The saddle factorization's ordering is reused**: it depends only on
+  the sparsity pattern, which a run repeats. The last few patterns'
+  orderings are kept on each thread.
+  - At 10 links the ordering was about three quarters of a factorization.
+  - A forward-dynamics solve at 10 links fell from 72 µs to 26.
+  - Every Dormand–Prince stage and every output frame factors.
+- **The Jacobian's frames move to first order only**, and the residual
+  evaluation takes the constraint residuals from the same frames.
+- **A Dormand–Prince step builds its problem once**, not once per stage.
+- **Against 0.19.0**:
+  - Dormand–Prince runs 1.6 to 2.5 times faster on every Tier C case;
+    on the four-bar at 1e-6 it now costs what MuJoCo's RK4 does.
+  - HHT-α runs 1.1 to 1.8 times faster.
+  - A kinematic sweep runs 1.9 times faster.
+  - A 200-link chain at 1e-6 runs 1.3 times faster.
+
 ## 0.19.0 (2026-12-22)
 
 Review, fixes and speed.

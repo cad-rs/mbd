@@ -631,17 +631,21 @@ impl<'a> Problem<'a> {
         let rest = vec![Twist::default(); self.n_bodies()];
         let jets = self.jets(params, &rest);
         for (k, (row, jet)) in self.rows.iter().zip(&jets).enumerate() {
-            out[k] = match row.owner {
-                EquationOwner::Joint(_) | EquationOwner::Coupler(_) => jet.v,
-                EquationOwner::Driver(index) => {
-                    let driver = &self.sys.drivers[index];
-                    let r = jet.v - driver.value_at(self.time);
-                    match driver.slot {
-                        DriverSlot::Rotation => wrap_angle(r),
-                        DriverSlot::Translation => r,
-                    }
-                }
-            };
+            out[k] = self.residual(row.owner, jet);
+        }
+    }
+
+    /// A row's residual from its jet at rest: the jet's value, a driver's
+    /// less its prescribed value (an angle wrapped).
+    fn residual(&self, owner: EquationOwner, jet: &Jet) -> f64 {
+        let EquationOwner::Driver(index) = owner else {
+            return jet.v;
+        };
+        let driver = &self.sys.drivers[index];
+        let r = jet.v - driver.value_at(self.time);
+        match driver.slot {
+            DriverSlot::Rotation => wrap_angle(r),
+            DriverSlot::Translation => r,
         }
     }
 
@@ -680,6 +684,12 @@ impl<'a> Problem<'a> {
     /// for the owners touching `s` alone: O(rows) jets instead of O(rows ×
     /// coordinates), the same values entry for entry.
     pub(crate) fn jacobian_sparse(&self, params: &[f64]) -> SparseRows {
+        self.jacobian_with(params, None)
+    }
+
+    /// [`Problem::jacobian_sparse`], and with `phi` the constraint
+    /// residuals ([`Problem::constraint_residuals`]) from the same frames.
+    pub(crate) fn jacobian_with(&self, params: &[f64], mut phi: Option<&mut [f64]>) -> SparseRows {
         // A row reads at most two bodies.
         let mut rows: Vec<Vec<(usize, f64)>> = (0..self.rows.len()).map(|_| Vec::with_capacity(2 * BODY_TWIST)).collect();
         let mut motion = vec![Twist::default(); self.n_bodies()];
@@ -693,27 +703,49 @@ impl<'a> Problem<'a> {
         };
         for group in &self.groups {
             if let EquationOwner::Joint(id) = group.owner {
-                // A joint's two marker frames placed once and moved along
-                // each unit motion of each of its bodies: the frames
-                // [`Problem::frame`] gives, without reading and rotating the
-                // poses twelve times over.
+                // A joint's two marker frames placed once, and each moved
+                // along the unit motions of its body to first order: the
+                // frames [`Problem::frame`] gives, to the bit, without
+                // reading and rotating the poses twelve times over. Still,
+                // the rows are the residuals.
                 let joint = &self.sys.joints[&id];
                 let (s1, p1) = self.placed_frame(params, joint.marker1);
                 let (s2, p2) = self.placed_frame(params, joint.marker2);
+                let rest = Twist::default();
+                let still = |p: &PlacedFrame| p.moving_first_order(rest.linear, rest.angular);
+                let (still1, still2) = (still(&p1), still(&p2));
+                if let Some(phi) = phi.as_deref_mut() {
+                    buf.clear();
+                    joint_rows(joint.kind, &still1, &still2, &mut buf);
+                    for (r, jet) in buf.iter().enumerate() {
+                        phi[group.start + r] = jet.v;
+                    }
+                }
                 for &slot in &group.slots {
                     let Some(base) = self.col_of[slot] else { continue };
                     for dir in 0..BODY_TWIST {
                         let unit = Twist::unit(dir);
-                        let at = |s: usize, p: &PlacedFrame| {
-                            let u = if s == slot { unit } else { Twist::default() };
-                            p.moving(u.linear, u.angular)
+                        let at = |s: usize, p: &PlacedFrame, still: &FrameJet| {
+                            if s == slot {
+                                p.moving_first_order(unit.linear, unit.angular)
+                            } else {
+                                *still
+                            }
                         };
                         buf.clear();
-                        joint_rows(joint.kind, &at(s1, &p1), &at(s2, &p2), &mut buf);
+                        joint_rows(joint.kind, &at(s1, &p1, &still1), &at(s2, &p2, &still2), &mut buf);
                         push(&mut rows, group.start, base + dir, &buf);
                     }
                 }
                 continue;
+            }
+            if let Some(phi) = phi.as_deref_mut() {
+                // `motion` is at rest between groups.
+                buf.clear();
+                self.owner_jets(params, &motion, group.owner, &mut buf);
+                for (r, jet) in buf.iter().enumerate() {
+                    phi[group.start + r] = self.residual(group.owner, jet);
+                }
             }
             for &slot in &group.slots {
                 let Some(base) = self.col_of[slot] else { continue };

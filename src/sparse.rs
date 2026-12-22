@@ -26,6 +26,7 @@
 //! is reported as unsolved so the caller can fall back to the dense,
 //! diagnosing path.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 /// Relative regularization of the body block.
@@ -242,6 +243,49 @@ impl Csc {
         }
         y
     }
+}
+
+/// A sparsity pattern and its ordering ([`ordering`]).
+struct Ordered {
+    first_body_end: usize,
+    colp: Vec<usize>,
+    rowi: Vec<usize>,
+    order: Vec<usize>,
+}
+
+thread_local! {
+    /// The patterns last ordered on this thread, the newest first: a run
+    /// factors matrices of the same few patterns again and again (the
+    /// values change, the structure rarely), and the ordering costs more
+    /// than the numeric factorization of a small model.
+    static ORDERED: RefCell<Vec<Ordered>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How many patterns [`ORDERED`] keeps.
+const KEPT: usize = 8;
+
+/// [`ordering`], from [`ORDERED`] when `a` has a pattern ordered before:
+/// the ordering is a function of the pattern alone.
+fn cached_ordering(a: &Csc, first_body_end: usize) -> Vec<usize> {
+    ORDERED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let found = cache
+            .iter()
+            .position(|o| o.first_body_end == first_body_end && o.colp == a.colp && o.rowi == a.rowi);
+        let entry = match found {
+            Some(k) => cache.remove(k),
+            None => Ordered {
+                first_body_end,
+                colp: a.colp.clone(),
+                rowi: a.rowi.clone(),
+                order: ordering(a, first_body_end),
+            },
+        };
+        let order = entry.order.clone();
+        cache.insert(0, entry);
+        cache.truncate(KEPT);
+        order
+    })
 }
 
 /// Constrained minimum degree: body coordinates (`0..first_body_end`) are
@@ -546,7 +590,7 @@ impl SaddleFactor {
                 }
             })
             .collect();
-        let (ldl, dropped) = Ldl::factor(&k_reg, ordering(&k_reg, n), &drop_below)?;
+        let (ldl, dropped) = Ldl::factor(&k_reg, cached_ordering(&k_reg, n), &drop_below)?;
         for (pos, &p) in ldl.perm.iter().enumerate() {
             let dk = ldl.d[pos];
             if p < n && dk <= if definite { DEFINITE_PIVOT * diag[p].abs() } else { 0.0 } {

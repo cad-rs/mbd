@@ -7,12 +7,12 @@ installed here and are not measured: nothing below says how they compare.
 
 - **Machine**: Intel Core i7-13700 (8 performance and 8 efficient cores),
   32 GB, Windows 11; every engine on one thread.
-- **Versions**: this crate after 0.18.0 (the changes listed under
+- **Versions**: this crate after 0.19.0 (the changes listed under
   "Unreleased" in the changelog; rustc 1.99.1, release build), MuJoCo
   4.0.1 (Python bindings, stepping in C with `nstep`), Chrono 10.0.0
   (PyChrono, one Python call a step).
 - **Pinned**: this crate and MuJoCo run pinned to the performance cores
-  at high priority. Left to the scheduler, a long run here often lands on
+  at high priority (this crate: the least of two such runs). Left to the scheduler, a long run here often lands on
   an efficient core and takes two to three times as long, and the same
   run varies by that much from one try to the next. Pinned, repeated runs
   agree to about 10 %.
@@ -71,21 +71,21 @@ milliseconds, with the setting. Chrono's are unpinned (see above).
 
 | case | multibody Dormand–Prince | multibody HHT-α | MuJoCo RK4 | Chrono HHT (unpinned) |
 |---|---|---|---|---|
-| double pendulum | 27 (tol 1e-4) | 318 (tol 1e-10) | 2.0 (dt 5 ms) | 305 (dt 0.2 ms) |
-| spatial chain | 65 (tol 1e-8) | not reached | 1.5 (dt 5 ms) | 1849 (dt 0.1 ms) |
-| tumbler | 10 (tol 1e-4) | 96 (tol 1e-10) | 1.5 (dt 10 ms) | 61 (dt 1 ms) |
-| cart pendulum | 60 (tol 1e-10) | 416 (tol 1e-10) | 102 (dt 0.1 ms) | 1773 (dt 0.1 ms) |
-| four-bar | 21 (tol 1e-6) | 298 (tol 1e-10) | 8.7 (dt 1 ms) | 668 (dt 0.2 ms) |
+| double pendulum | 10 (tol 1e-6) | 241 (tol 1e-10) | 2.0 (dt 5 ms) | 305 (dt 0.2 ms) |
+| spatial chain | 26 (tol 1e-8) | not reached | 1.5 (dt 5 ms) | 1849 (dt 0.1 ms) |
+| tumbler | 6.1 (tol 1e-6) | 89 (tol 1e-10) | 1.5 (dt 10 ms) | 61 (dt 1 ms) |
+| cart pendulum | 28 (tol 1e-10) | 370 (tol 1e-10) | 102 (dt 0.1 ms) | 1773 (dt 0.1 ms) |
+| four-bar | 9.1 (tol 1e-6) | 278 (tol 1e-10) | 8.7 (dt 1 ms) | 668 (dt 0.2 ms) |
 
 **Error ≤ 1e-8 m**
 
 | case | multibody Dormand–Prince | MuJoCo RK4 |
 |---|---|---|
-| double pendulum | 27 (tol 1e-4) | 4.3 (dt 2 ms) |
-| spatial chain | 129 (tol 1e-10) | 7.3 (dt 1 ms) |
-| tumbler | 10 (tol 1e-4) | 2.7 (dt 5 ms) |
-| cart pendulum | 60 (tol 1e-10) | not reached (1.8e-7 at 0.1 ms) |
-| four-bar | 29 (tol 1e-8) | 86 (dt 0.1 ms) |
+| double pendulum | 10 (tol 1e-6) | 4.3 (dt 2 ms) |
+| spatial chain | 51 (tol 1e-10) | 7.3 (dt 1 ms) |
+| tumbler | 6.1 (tol 1e-6) | 2.7 (dt 5 ms) |
+| cart pendulum | 28 (tol 1e-10) | not reached (1.8e-7 at 0.1 ms) |
+| four-bar | 13 (tol 1e-8) | 86 (dt 0.1 ms) |
 
 Neither HHT reaches 1e-8 on any case within its settings: this crate's
 best is 9.8e-8, Chrono's 1.2e-8. MuJoCo's default Euler does not reach
@@ -93,18 +93,18 @@ best is 9.8e-8, Chrono's 1.2e-8. MuJoCo's default Euler does not reach
 pendulum) to 1.4e-2 m (the spatial chain).
 
 What the tables show:
-- **Small open trees**: MuJoCo's RK4 is 4 to 43 times faster than this
+- **Small open trees**: MuJoCo's RK4 is 2 to 17 times faster than this
   crate's Dormand–Prince at equal accuracy. Its step costs 4 to 9 µs,
-  against 31 to 204 µs here, where every stage rebuilds the problem,
-  factors the constraint saddle and projects onto the constraints.
+  against 18 to 80 µs here, where every stage factors the constraint
+  saddle and every step projects onto the constraints.
 - **The closed loop and the stiff damper**:
-  - On the four-bar, MuJoCo's RK4 is 2.4 times faster at 1e-6, but at
-    1e-8 this crate's Dormand–Prince is three times faster.
-  - On the cart pendulum, this crate's Dormand–Prince is 1.7 times
+  - The four-bar costs both the same at 1e-6. At 1e-8 this crate's
+    Dormand–Prince is 6.6 times faster.
+  - On the cart pendulum, this crate's Dormand–Prince is 3.6 times
     faster at 1e-6, and MuJoCo's RK4 does not get to 1e-8.
 - **Chrono's HHT** (unpinned): this crate's Dormand–Prince reaches 1e-6
-  6 to 32 times sooner. Its HHT-α ranges from 1.6 times slower than
-  Chrono's (the tumbler) to 4.3 times faster (the cart pendulum).
+  10 to 73 times sooner. Its HHT-α ranges from 1.5 times slower than
+  Chrono's (the tumbler) to 4.8 times faster (the cart pendulum).
 - **HHT-α's tolerance is per step**: its `error_tol` bounds each step's
   local error estimate. The error over the run is 8 to 25 000 times the
   tolerance, the more so the tighter it is (on the double pendulum: tol
@@ -119,46 +119,46 @@ What the tables show:
 
 | case | engine | setting | error (m) | wall (ms) | steps |
 |---|---|---|---|---|---|
-| double_pendulum | multibody HHT-α | tol 1e-4 | 8.4e-4 | 19.33 | 276 |
-| double_pendulum | multibody HHT-α | tol 1e-6 | 5.9e-5 | 28.37 | 983 |
-| double_pendulum | multibody HHT-α | tol 1e-8 | 2.9e-6 | 76.81 | 4381 |
-| double_pendulum | multibody HHT-α | tol 1e-10 | 1.5e-7 | 317.95 | 20086 |
-| double_pendulum | multibody Dormand–Prince | tol 1e-4 | 1.0e-8 | 26.67 | 202 |
-| double_pendulum | multibody Dormand–Prince | tol 1e-6 | 1.0e-8 | 27.30 | 202 |
-| double_pendulum | multibody Dormand–Prince | tol 1e-8 | 5.1e-9 | 31.69 | 237 |
-| double_pendulum | multibody Dormand–Prince | tol 1e-10 | 7.6e-11 | 49.82 | 499 |
-| spatial_chain | multibody HHT-α | tol 1e-4 | 1.7e-2 | 41.87 | 324 |
-| spatial_chain | multibody HHT-α | tol 1e-6 | 9.6e-4 | 65.39 | 1371 |
-| spatial_chain | multibody HHT-α | tol 1e-8 | 5.0e-5 | 146.63 | 6238 |
-| spatial_chain | multibody HHT-α | tol 1e-10 | 2.5e-6 | 559.12 | 28354 |
-| spatial_chain | multibody Dormand–Prince | tol 1e-4 | 3.0e-6 | 34.70 | 152 |
-| spatial_chain | multibody Dormand–Prince | tol 1e-6 | 2.9e-6 | 36.33 | 157 |
-| spatial_chain | multibody Dormand–Prince | tol 1e-8 | 4.4e-8 | 64.94 | 310 |
-| spatial_chain | multibody Dormand–Prince | tol 1e-10 | 7.0e-10 | 128.94 | 633 |
-| tumbler | multibody HHT-α | tol 1e-4 | 1.1e-3 | 5.64 | 304 |
-| tumbler | multibody HHT-α | tol 1e-6 | 6.9e-5 | 8.61 | 1201 |
-| tumbler | multibody HHT-α | tol 1e-8 | 3.1e-6 | 24.59 | 5516 |
-| tumbler | multibody HHT-α | tol 1e-10 | 1.5e-7 | 96.35 | 24535 |
-| tumbler | multibody Dormand–Prince | tol 1e-4 | 9.2e-10 | 10.39 | 302 |
-| tumbler | multibody Dormand–Prince | tol 1e-6 | 9.2e-10 | 10.48 | 302 |
-| tumbler | multibody Dormand–Prince | tol 1e-8 | 9.2e-10 | 10.74 | 302 |
-| tumbler | multibody Dormand–Prince | tol 1e-10 | 2.5e-11 | 18.43 | 601 |
-| cart_pendulum | multibody HHT-α | tol 1e-4 | 8.8e-4 | 16.23 | 360 |
-| cart_pendulum | multibody HHT-α | tol 1e-6 | 3.8e-5 | 30.38 | 1278 |
-| cart_pendulum | multibody HHT-α | tol 1e-8 | 1.7e-6 | 92.29 | 5561 |
-| cart_pendulum | multibody HHT-α | tol 1e-10 | 9.8e-8 | 416.33 | 25539 |
-| cart_pendulum | multibody Dormand–Prince | tol 1e-4 | 3.1e-4 | 22.03 | 204 |
-| cart_pendulum | multibody Dormand–Prince | tol 1e-6 | 6.3e-5 | 21.98 | 207 |
-| cart_pendulum | multibody Dormand–Prince | tol 1e-8 | 1.8e-6 | 32.69 | 327 |
-| cart_pendulum | multibody Dormand–Prince | tol 1e-10 | 6.9e-9 | 60.20 | 630 |
-| four_bar | multibody HHT-α | tol 1e-4 | 4.6e-3 | 21.57 | 179 |
-| four_bar | multibody HHT-α | tol 1e-6 | 1.2e-4 | 28.35 | 635 |
-| four_bar | multibody HHT-α | tol 1e-8 | 6.2e-6 | 73.61 | 2821 |
-| four_bar | multibody HHT-α | tol 1e-10 | 4.5e-7 | 298.41 | 13324 |
-| four_bar | multibody Dormand–Prince | tol 1e-4 | 2.5e-7 | 21.45 | 102 |
-| four_bar | multibody Dormand–Prince | tol 1e-6 | 2.5e-7 | 20.51 | 102 |
-| four_bar | multibody Dormand–Prince | tol 1e-8 | 1.3e-9 | 29.49 | 147 |
-| four_bar | multibody Dormand–Prince | tol 1e-10 | 8.8e-11 | 54.55 | 302 |
+| double_pendulum | multibody HHT-α | tol 1e-4 | 8.4e-4 | 10.65 | 276 |
+| double_pendulum | multibody HHT-α | tol 1e-6 | 5.9e-5 | 18.55 | 983 |
+| double_pendulum | multibody HHT-α | tol 1e-8 | 2.9e-6 | 58.76 | 4381 |
+| double_pendulum | multibody HHT-α | tol 1e-10 | 1.5e-7 | 240.97 | 20086 |
+| double_pendulum | multibody Dormand–Prince | tol 1e-4 | 1.0e-8 | 10.44 | 202 |
+| double_pendulum | multibody Dormand–Prince | tol 1e-6 | 1.0e-8 | 10.39 | 202 |
+| double_pendulum | multibody Dormand–Prince | tol 1e-8 | 5.1e-9 | 12.03 | 237 |
+| double_pendulum | multibody Dormand–Prince | tol 1e-10 | 7.6e-11 | 22.00 | 499 |
+| spatial_chain | multibody HHT-α | tol 1e-4 | 1.7e-2 | 26.14 | 324 |
+| spatial_chain | multibody HHT-α | tol 1e-6 | 9.6e-4 | 46.54 | 1371 |
+| spatial_chain | multibody HHT-α | tol 1e-8 | 5.0e-5 | 124.24 | 6238 |
+| spatial_chain | multibody HHT-α | tol 1e-10 | 2.5e-6 | 473.67 | 28354 |
+| spatial_chain | multibody Dormand–Prince | tol 1e-4 | 3.0e-6 | 14.05 | 152 |
+| spatial_chain | multibody Dormand–Prince | tol 1e-6 | 2.9e-6 | 14.49 | 157 |
+| spatial_chain | multibody Dormand–Prince | tol 1e-8 | 4.4e-8 | 26.17 | 310 |
+| spatial_chain | multibody Dormand–Prince | tol 1e-10 | 7.0e-10 | 50.88 | 633 |
+| tumbler | multibody HHT-α | tol 1e-4 | 1.1e-3 | 4.06 | 304 |
+| tumbler | multibody HHT-α | tol 1e-6 | 6.9e-5 | 6.95 | 1201 |
+| tumbler | multibody HHT-α | tol 1e-8 | 3.1e-6 | 21.50 | 5516 |
+| tumbler | multibody HHT-α | tol 1e-10 | 1.5e-7 | 89.16 | 24535 |
+| tumbler | multibody Dormand–Prince | tol 1e-4 | 9.2e-10 | 6.15 | 302 |
+| tumbler | multibody Dormand–Prince | tol 1e-6 | 9.2e-10 | 6.13 | 302 |
+| tumbler | multibody Dormand–Prince | tol 1e-8 | 9.2e-10 | 6.13 | 302 |
+| tumbler | multibody Dormand–Prince | tol 1e-10 | 2.5e-11 | 11.06 | 601 |
+| cart_pendulum | multibody HHT-α | tol 1e-4 | 8.8e-4 | 10.07 | 360 |
+| cart_pendulum | multibody HHT-α | tol 1e-6 | 3.8e-5 | 23.46 | 1278 |
+| cart_pendulum | multibody HHT-α | tol 1e-8 | 1.7e-6 | 81.25 | 5561 |
+| cart_pendulum | multibody HHT-α | tol 1e-10 | 9.8e-8 | 370.12 | 25539 |
+| cart_pendulum | multibody Dormand–Prince | tol 1e-4 | 3.1e-4 | 10.20 | 204 |
+| cart_pendulum | multibody Dormand–Prince | tol 1e-6 | 6.3e-5 | 10.16 | 207 |
+| cart_pendulum | multibody Dormand–Prince | tol 1e-8 | 1.8e-6 | 15.60 | 327 |
+| cart_pendulum | multibody Dormand–Prince | tol 1e-10 | 6.9e-9 | 28.06 | 630 |
+| four_bar | multibody HHT-α | tol 1e-4 | 4.6e-3 | 13.15 | 179 |
+| four_bar | multibody HHT-α | tol 1e-6 | 1.2e-4 | 20.92 | 635 |
+| four_bar | multibody HHT-α | tol 1e-8 | 6.2e-6 | 62.59 | 2821 |
+| four_bar | multibody HHT-α | tol 1e-10 | 4.5e-7 | 278.40 | 13324 |
+| four_bar | multibody Dormand–Prince | tol 1e-4 | 2.5e-7 | 9.11 | 102 |
+| four_bar | multibody Dormand–Prince | tol 1e-6 | 2.5e-7 | 9.10 | 102 |
+| four_bar | multibody Dormand–Prince | tol 1e-8 | 1.3e-9 | 12.51 | 147 |
+| four_bar | multibody Dormand–Prince | tol 1e-10 | 8.8e-11 | 23.81 | 302 |
 
 </details>
 
@@ -289,10 +289,10 @@ Wall time for one simulated second, in seconds:
 
 | links | multibody HHT-α, tol 1e-6 | multibody HHT-α, tol 1e-8 | MuJoCo RK4 | MuJoCo Euler | Chrono HHT (unpinned) |
 |---|---|---|---|---|---|
-| 10 | 0.09 | 0.21 | 0.09 | 0.02 | 14.4 |
-| 50 | 0.50 | 1.25 | 0.60 | 0.15 | 816 |
-| 100 | 0.87 | 2.70 | 2.16 | 0.55 | not run |
-| 200 | 2.36 | 5.96 | 12.0 | 3.0 | not run |
+| 10 | 0.08 | 0.18 | 0.09 | 0.02 | 14.4 |
+| 50 | 0.37 | 1.08 | 0.60 | 0.15 | 816 |
+| 100 | 0.82 | 2.81 | 2.16 | 0.55 | not run |
+| 200 | 1.87 | 5.01 | 12.0 | 3.0 | not run |
 
 Notes on the table:
 - **Chrono** solves each step with the runner's direct sparse QR, which
@@ -303,23 +303,23 @@ Notes on the table:
 - **MuJoCo** works in joint coordinates. A chain's mass matrix is full, so
   its step grows faster than the link count: 9 µs at 10 links, 1.2 ms at
   200.
-- **This crate**: a Newton iteration takes about 15 µs at 10 links and
-  0.29 ms at 200. At 10 links that is six times one of MuJoCo's RK4
-  evaluations; at 200, about the same.
+- **This crate**: a Newton iteration takes about 13 µs at 10 links and
+  0.25 ms at 200. At 10 links that is 5.6 times one of MuJoCo's RK4
+  evaluations; at 200, a little less than one.
 
 <details>
 <summary>This crate's chain runs: steps, Newton iterations, iteration-matrix rebuilds</summary>
 
 | links | engine | setting | wall for 1 s (ms) | steps | per step (µs) | Newton iterations | Jacobians |
 |---|---|---|---|---|---|---|---|
-| 10 | multibody HHT-α | tol 1e-6 | 93.5 | 730 | 128.1 | 3434 | 91 |
-| 10 | multibody HHT-α | tol 1e-8 | 210.9 | 3283 | 64.3 | 14120 | 48 |
-| 50 | multibody HHT-α | tol 1e-6 | 499.8 | 805 | 620.8 | 3617 | 94 |
-| 50 | multibody HHT-α | tol 1e-8 | 1250.8 | 3789 | 330.1 | 16707 | 33 |
-| 100 | multibody HHT-α | tol 1e-6 | 866.6 | 899 | 963.9 | 4007 | 80 |
-| 100 | multibody HHT-α | tol 1e-8 | 2702.5 | 4291 | 629.8 | 20260 | 7 |
-| 200 | multibody HHT-α | tol 1e-6 | 2356.6 | 1099 | 2144.3 | 5096 | 42 |
-| 200 | multibody HHT-α | tol 1e-8 | 5956.9 | 4495 | 1325.2 | 20235 | 3 |
+| 10 | multibody HHT-α | tol 1e-6 | 75.6 | 730 | 103.6 | 3434 | 91 |
+| 10 | multibody HHT-α | tol 1e-8 | 181.9 | 3283 | 55.4 | 14120 | 48 |
+| 50 | multibody HHT-α | tol 1e-6 | 366.8 | 805 | 455.7 | 3617 | 94 |
+| 50 | multibody HHT-α | tol 1e-8 | 1076.4 | 3789 | 284.1 | 16707 | 33 |
+| 100 | multibody HHT-α | tol 1e-6 | 824.9 | 899 | 917.6 | 4007 | 80 |
+| 100 | multibody HHT-α | tol 1e-8 | 2805.0 | 4291 | 653.7 | 20260 | 7 |
+| 200 | multibody HHT-α | tol 1e-6 | 1866.2 | 1099 | 1698.1 | 5096 | 42 |
+| 200 | multibody HHT-α | tol 1e-8 | 5008.1 | 4495 | 1114.1 | 20235 | 3 |
 
 </details>
 
@@ -363,6 +363,45 @@ one simulated second; steps, Newton iterations and rebuilds unchanged):
 The small cases above gained too, by up to 1.8 times for HHT-α (the
 four-bar at 1e-10). Their errors and steps are unchanged.
 
+### What the small models paid for, and what changed
+
+On small models the largest fixed cost was not the equations but the
+sparse factorization of the saddle `[M Jᵀ; J 0]`:
+- every Dormand–Prince stage factors it, and every output frame twice
+  (the velocity projection and the forward dynamics);
+- at 10 links one factorization took 53 µs, about three quarters of it
+  in its ordering, a constrained minimum degree recomputed from scratch.
+
+The ordering depends only on the sparsity pattern, which a run repeats.
+It is now kept for the last few patterns on each thread and reused when
+the pattern recurs; every result stays bit-identical. A forward-dynamics
+solve at 10 links fell from 72 µs to 26.
+
+Two smaller savings:
+- The Jacobian's frames move to first order only, so second derivatives
+  nobody reads are not computed.
+- The residual evaluation takes the constraint residuals from the same
+  frames. A Dormand–Prince step builds its problem once instead of seven
+  times.
+
+The same runs, pinned, the least of two each, 0.19.0 against now
+(milliseconds; steps and results unchanged):
+
+| run | 0.19.0 | now |
+|---|---|---|
+| Dormand–Prince, double pendulum, tol 1e-6 | 24.6 | 10.4 |
+| Dormand–Prince, spatial chain, tol 1e-8 | 65.8 | 26.2 |
+| Dormand–Prince, four-bar, tol 1e-8 | 28.3 | 12.5 |
+| HHT-α, tumbler, tol 1e-4 | 7.4 | 4.1 |
+| HHT-α, four-bar, tol 1e-6 | 27.2 | 20.9 |
+| kinematic sweep of the four-bar, 101 frames | 3.81 | 1.99 |
+| one simulated second of the four-bar (HHT-α) | 27.8 | 21.4 |
+| 200-link chain, tol 1e-6 | 2408 | 1866 |
+
+Dormand–Prince runs 1.6 to 2.5 times faster on every case. HHT-α runs
+1.1 to 1.8 times faster: the most at loose tolerances, where output
+frames are a larger share.
+
 ## One call, as an agent makes it
 
 One call each on Tier C's four-bar (gravity, four revolutes, one of them
@@ -370,33 +409,33 @@ closing the loop), as an agent's tool would make it (pinned):
 
 | call on the four-bar | wall (ms) |
 |---|---|
-| position_ic (assemble) | 0.069 |
-| static_equilibrium | 1.150 |
-| reactions at it | 0.044 |
-| modal_analysis | 1.327 |
-| linear_plant | 1.318 |
-| its frequency response at 100 frequencies | 0.027 |
-| simulate 1 s (HHT-α, tol 1e-6, 101 frames) | 27.303 |
-| a modal study as JSON in and out | 2.507 |
-| kinematic_sweep, crank driven, 101 frames | 3.897 |
+| position_ic (assemble) | 0.021 |
+| static_equilibrium | 0.916 |
+| reactions at it | 0.024 |
+| modal_analysis | 1.298 |
+| linear_plant | 1.296 |
+| its frequency response at 100 frequencies | 0.046 |
+| simulate 1 s (HHT-α, tol 1e-6, 101 frames) | 21.403 |
+| a modal study as JSON in and out | 2.383 |
+| kinematic_sweep, crank driven, 101 frames | 1.987 |
 
 ## What it means
 
 - **An agent's calls on a mechanism of this size**, tens of bodies, come
   back fast:
   - assembly, statics, reactions, modes, a linear plant, its frequency
-    response and a kinematic sweep each take 0.03 to 4 ms;
+    response and a kinematic sweep each take 0.02 to 2.4 ms;
   - a simulation of 1 to 3 s of motion takes 10 to 300 ms, depending on
     the integrator and the accuracy asked for.
 
   A model's turn takes seconds, so the solver is not what an agent waits
   on.
 - **At equal accuracy**:
-  - MuJoCo is 4 to 43 times faster on small open trees.
-  - This crate's Dormand–Prince is three times faster on the closed
-    four-bar at 1e-8, and reaches accuracies on the stiff case that
-    MuJoCo's RK4 does not.
-  - Chrono's HHT (unpinned) is 6 to 32 times slower than this crate's
+  - MuJoCo is 2 to 17 times faster on small open trees.
+  - This crate's Dormand–Prince matches it on the closed four-bar at
+    1e-6 and is 6.6 times faster at 1e-8. It also reaches accuracies on
+    the stiff case that MuJoCo's RK4 does not.
+  - Chrono's HHT (unpinned) is 10 to 73 times slower than this crate's
     Dormand–Prince.
   - MuJoCo's default Euler does not reach 1e-6 on any case.
 - **Pick the integrator for the job**:
@@ -404,8 +443,9 @@ closing the loop), as an agent's tool would make it (pinned):
   - HHT-α for contact, stiff elements and events. Its tolerance is a
     per-step target, not the error of the run.
 - **Hundreds of bodies**: one simulated second of a 200-link chain takes
-  2.4 to 6 s, so it is usable for batch work. A Newton iteration there
-  costs about one MuJoCo evaluation.
+  1.9 to 5 s, so it is usable for batch work. A Newton iteration there
+  costs less than one MuJoCo evaluation.
 - **Where the rest goes**: on small models, the fixed cost of each
-  evaluation, six times MuJoCo's at ten links. Dormand–Prince rebuilds
-  the problem, factors the saddle and projects at every stage.
+  evaluation, 3 to 6 times MuJoCo's. Dormand–Prince still factors the
+  saddle at every stage; a step's stages share its sparsity pattern, so
+  only the numbers change between them.

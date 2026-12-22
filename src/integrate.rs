@@ -312,7 +312,8 @@ impl<'s, 'a> Step<'s, 'a> {
         let (params, v) = self.advance(x);
         let vel = problem.twists(&v);
         let acc = problem.twists(x);
-        let j = problem.jacobian_sparse(&params);
+        let mut phi = vec![0.0; problem.rows.len()];
+        let j = problem.jacobian_with(&params, Some(&mut phi));
         let mut net = applied_forces(problem, &params, &vel, Loads::dynamic(lambda, &j))?;
         for ((slot, i), n) in inertias(problem.sys, &params)
             .iter()
@@ -333,8 +334,6 @@ impl<'s, 'a> Step<'s, 'a> {
             .zip(&jt_lambda)
             .map(|(q, c)| c - q)
             .collect();
-        let mut phi = vec![0.0; problem.rows.len()];
-        problem.constraint_residuals(&params, &mut phi);
         let scale = 1.0 / ((1.0 + self.alpha) * self.beta * self.h * self.h);
         r.extend(phi.iter().map(|p| p * scale));
         Ok(Eval {
