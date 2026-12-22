@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### glam 0.34
+
+glam 0.34 (from 0.29), together with gcs, which moves to it in the same
+step (cad-rs/gcs#9). Until gcs tags a release with it, this crate depends
+on that pull request's commit.
+- **For Rust users**, the vectors, quaternions and matrices in the API
+  are glam 0.34's. A crate that passes them in or reads them out moves to
+  glam 0.34 with this one. `docs/INTEGRATING.md` shows the conversion
+  from and to nalgebra through arrays.
+- **glam 0.34 changes no result.** Every test's printed figure matches the
+  same gcs on glam 0.29, to the last bit.
+- **gcs's changes since 0.6.0 move a few results in their last bits.**
+  The printed checks change by at most 2e-15. The NURBS Geneva wheel's
+  peak rate against Chrono moves from 1.7e-6 to 6.3e-5, which is within
+  its tolerance.
+
 ## 0.20.0 (2026-12-23)
 
 Meshes in contact, faster small models, a fix.
