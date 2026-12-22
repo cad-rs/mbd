@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Marker measures
+
+- **Four measures** of marker 1 relative to marker 2 along one of marker
+  2's axes (`MarkerAxis`), as Adams measures them (I, J, J):
+  - `Argument::Displacement` (`DX`, `DY`, `DZ`);
+  - `Argument::Velocity` (`VX`, `VY`, `VZ`, the time derivative in the
+    ground frame);
+  - `Argument::Angle` (`AX`, `AY`, `AZ`, in (−π, π]);
+  - `Argument::AngularVelocity` (`WX`, `WY`, `WZ`).
+- They are what a force function's curve is of, what a sensor watches and
+  what a linear plant outputs. Before, only time, joint coordinates and
+  rates, and marker distances and their rates were.
+- `measure(sys, time, &state, &velocity, &argument)` evaluates any
+  measure at a frame.
+- Tier A (`tests/measure_benchmarks.rs`):
+  - a driven cylinder: its translation, rate, turn (wrapped) and spin, and
+    the circle a point on it runs, in the ground's frame and in the turning
+    one, to 1.3e-15;
+  - a turn about each axis alone read as its angle;
+  - a force of a displacement and a torque of an angle are springs;
+  - a sensor on a displacement stops a drop at `√(2h/g)`;
+  - a linear plant's outputs of markers equal those of the joint they
+    follow (to 2.4e-11 where the angle is not linear);
+  - the document and the gates.
+- Breaking, Rust only: `Argument` has four new variants. Documents are
+  unchanged.
+
 ## 0.17.0 (2026-12-22)
 
 Motors on moving frames, and cams against profiles.

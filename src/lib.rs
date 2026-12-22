@@ -67,12 +67,12 @@ pub use contact::{ContactFriction, ContactGeometry, ContactLoad, FrictionCouple,
 pub use coupler::{Coupler, CouplerId, CouplerTerm};
 pub use driver::{Driver, DriverProfile, DriverSample, DriverSlot};
 pub use dynamics::{
-    dynamic_ic, energy, forward_dynamics, mass_matrix, momentum, power, static_equilibrium, velocity_ic,
+    dynamic_ic, energy, forward_dynamics, mass_matrix, measure, momentum, power, static_equilibrium, velocity_ic,
     DynamicFrame,
     Energy, Momentum, StaticEquilibrium,
 };
 pub use error::{codes, MbdError};
-pub use force::{Argument, ForceElement, ForceId, Function};
+pub use force::{Argument, ForceElement, ForceId, Function, MarkerAxis};
 pub use friction::FrictionLoad;
 pub use integrate::{
     simulate, HhtSettings, IntegrationStats, Simulation, DEFAULT_ALPHA, DEFAULT_ERROR_TOL,

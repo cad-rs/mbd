@@ -126,9 +126,28 @@ STEP5 (`DriverProfile`).
 
 **Forces**: gravity on `System`; `ForceElement` covers spring-dampers
 (with preload), joint spring-dampers, bushings, constant and function
-forces / torques (`Function` = a curve of time or of a joint / distance
-measure), follower loads (a direction in a body marker's frame), line
-forces and joint efforts.
+forces / torques (`Function` = a curve of one measure, below), follower
+loads (a direction in a body marker's frame), line forces and joint
+efforts.
+
+**Measures** (`Argument`) are what a force function's curve is of, what a
+sensor watches and what a linear plant outputs:
+- time;
+- a joint coordinate or its rate;
+- the distance between two markers' origins, or its rate;
+- marker 1 relative to marker 2, along one of marker 2's axes
+  (`MarkerAxis`), as Adams measures them (I, J, J):
+  - `Displacement` of the origin (`DX`, `DY`, `DZ`);
+  - `Velocity` of the origin (`VX`, `VY`, `VZ`). It is the time
+    derivative in the ground frame: where marker 2 turns, it is not the
+    displacement's rate;
+  - `Angle` (`AX`, `AY`, `AZ`): marker 1's next axis projected on
+    marker 2's plane across that axis, in (−π, π]. It is exact for a turn
+    about that axis alone;
+  - `AngularVelocity` (`WX`, `WY`, `WZ`).
+
+`measure(sys, time, &state, &velocity, &argument)` evaluates any of them
+at a frame.
 
 **Joint efforts** (`ForceElement::JointEffort { joint, slot, effort }`)
 are a torque or force along a joint coordinate, given by a `Function`:
@@ -226,8 +245,9 @@ The lower-level entry points (`position_ic`, `solve_frame`,
 `System::add_sensor` adds Adams' `SENSOR`, the "stop the study when the
 sensor alerts" of SolidWorks Motion and Inventor. A `Sensor` watches a
 measure against a `threshold`. The measure is a force function's
-`Argument`: time, a joint coordinate or rate, a marker distance or its
-rate. It fires when the measure crosses the threshold the way `crossing`
+`Argument` (§3): time, a joint coordinate or rate, a marker distance or
+its rate, a marker's displacement, velocity, angle or angular velocity
+relative to another. It fires when the measure crosses the threshold the way `crossing`
 says (`Rising`, `Falling`, `Either`), or when it closes in from that side
 to within `tolerance`. All three analyses stop there:
 - **Dynamic**: the step control retries a step that carried the sensor
@@ -636,8 +656,8 @@ Adams/Linear's `STATEMAT`, the state-space model `ẋ = A·x + B·u`,
   - `Force { marker, direction }`: a force along a world direction at the
     marker's origin.
   - `Torque { marker, direction }`: a torque on the marker's body.
-- **Outputs**: any force-function `Argument`: a joint coordinate or rate,
-  a marker distance or its rate.
+- **Outputs**: any measure (`Argument`, §3). A joint coordinate's row of
+  `C` is exact; the others are differenced along the bodies they read.
 - **States**: `x = (z, ż)` along the linearization's basis, so they are
   not joint angles. Transfer functions do not depend on the choice.
   Everything is a deviation from the operating point, and `D = 0`.

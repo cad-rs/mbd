@@ -17,7 +17,8 @@
 //!   - a torque on a marker's body.
 //! - **Outputs** `y`, each a measure ([`Argument`], as a force function or
 //!   a sensor reads one): a joint coordinate or rate, a distance or its
-//!   rate.
+//!   rate, a marker's displacement, velocity, angle or angular velocity
+//!   relative to another.
 //!
 //! All are deviations from the operating point. With position and rate
 //! outputs there is no feedthrough: `D = 0`.
@@ -44,7 +45,7 @@ use crate::driver::DriverSlot;
 use crate::dynamics::{argument_value, coordinate_gradient, flatten, point_force, slot_twists, DynamicFrame};
 use crate::eigen::{cholesky, ComplexLu, C64};
 use crate::error::{codes, MbdError};
-use crate::force::Argument;
+use crate::force::{Argument, MarkerAxis};
 use crate::joint::JointId;
 use crate::kinematics::{KinematicState, Problem, Twist, BODY_TWIST};
 use crate::linalg::dot;
@@ -620,6 +621,27 @@ fn output_label(output: &Argument) -> (String, String) {
         Argument::DistanceRate { marker1, marker2 } => {
             (format!("m{}-m{} distance rate", marker1.0, marker2.0), "m/s".into())
         }
+        Argument::Displacement { marker1, marker2, axis } => {
+            (format!("m{}-m{} displacement {}", marker1.0, marker2.0, axis_name(axis)), "m".into())
+        }
+        Argument::Velocity { marker1, marker2, axis } => {
+            (format!("m{}-m{} velocity {}", marker1.0, marker2.0, axis_name(axis)), "m/s".into())
+        }
+        Argument::Angle { marker1, marker2, axis } => {
+            (format!("m{}-m{} angle {}", marker1.0, marker2.0, axis_name(axis)), "rad".into())
+        }
+        Argument::AngularVelocity { marker1, marker2, axis } => (
+            format!("m{}-m{} angular velocity {}", marker1.0, marker2.0, axis_name(axis)),
+            "rad/s".into(),
+        ),
+    }
+}
+
+fn axis_name(axis: MarkerAxis) -> &'static str {
+    match axis {
+        MarkerAxis::X => "x",
+        MarkerAxis::Y => "y",
+        MarkerAxis::Z => "z",
     }
 }
 

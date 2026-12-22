@@ -5,7 +5,9 @@
 //! names the sensor ([`SensorEvent`]).
 //!
 //! The measure is a force function's [`Argument`]: time, a joint
-//! coordinate or its rate, the distance between two markers or its rate.
+//! coordinate or its rate, the distance between two markers or its rate,
+//! a marker's displacement, velocity, angle or angular velocity relative to
+//! another along one of that one's axes.
 //! A dynamic run locates the crossing in its step control: a step that
 //! carries a sensor across is retried at the secant estimate of the
 //! crossing until the measure lands within the tolerance. A kinematic or

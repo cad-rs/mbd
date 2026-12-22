@@ -44,7 +44,7 @@ use glam::{DMat3, DQuat, DVec3};
 use crate::body::{Body, BodyId, MarkerId};
 use crate::error::{codes, MbdError};
 use crate::contact::{self, contact_report, ContactLoad};
-use crate::force::{Argument, ForceElement, Function};
+use crate::force::{Argument, ForceElement, Function, MarkerAxis};
 use crate::friction::{self, friction_report, reads_reactions, FrictionLoad, Loads};
 use crate::limit::LimitLoad;
 use crate::driver::DriverSlot;
@@ -695,7 +695,80 @@ pub(crate) fn argument_value(problem: &Problem, params: &[f64], vel: &[Twist], a
                 0.0
             }
         }
+        Argument::Displacement { marker1, marker2, axis }
+        | Argument::Velocity { marker1, marker2, axis }
+        | Argument::Angle { marker1, marker2, axis }
+        | Argument::AngularVelocity { marker1, marker2, axis } => {
+            let (f1, f2) = (problem.frame(params, vel, marker1), problem.frame(params, vel, marker2));
+            // Marker 2's axis, and the two after it in turn.
+            let (e, next, last) = match axis {
+                MarkerAxis::X => (f2.x.v, f2.y.v, f2.z.v),
+                MarkerAxis::Y => (f2.y.v, f2.z.v, f2.x.v),
+                MarkerAxis::Z => (f2.z.v, f2.x.v, f2.y.v),
+            };
+            match argument {
+                Argument::Displacement { .. } => (f1.p.v - f2.p.v).dot(e),
+                Argument::Velocity { .. } => (f1.p.d - f2.p.d).dot(e),
+                Argument::Angle { .. } => {
+                    // Marker 1's axis after `axis`, from marker 2's.
+                    let turned = match axis {
+                        MarkerAxis::X => f1.y.v,
+                        MarkerAxis::Y => f1.z.v,
+                        MarkerAxis::Z => f1.x.v,
+                    };
+                    turned.dot(last).atan2(turned.dot(next))
+                }
+                _ => {
+                    let spin = |m: MarkerId| vel[problem.slot_of[&problem.sys.markers[&m].body]].angular;
+                    (spin(marker1) - spin(marker2)).dot(e)
+                }
+            }
+        }
     }
+}
+
+/// The value of a measure at a state (`velocity` per body, as a frame
+/// carries it): a force function's [`Argument`], as a sensor watches it
+/// and a linear plant outputs it. A marker or a joint coordinate it reads
+/// must be there.
+pub fn measure(
+    sys: &System,
+    time: f64,
+    state: &KinematicState,
+    velocity: &BTreeMap<BodyId, Twist>,
+    argument: &Argument,
+) -> Result<f64, MbdError> {
+    check_state(sys, state)?;
+    for marker in argument.markers() {
+        if !sys.markers.contains_key(&marker) {
+            return Err(MbdError::new(
+                codes::DANGLING_MARKER,
+                format!("the measure reads missing marker {}", marker.0),
+                "measure markers the system has",
+            ));
+        }
+    }
+    if let Some((joint, slot)) = argument.joint() {
+        match sys.joints.get(&joint) {
+            None => {
+                return Err(MbdError::new(
+                    codes::DANGLING_JOINT,
+                    format!("the measure reads missing joint {}", joint.0),
+                    "measure joints the system has",
+                ))
+            }
+            Some(j) if !j.kind.drives(slot) => {
+                return Err(MbdError::new(
+                    codes::SLOT_UNSUPPORTED,
+                    format!("the measure reads {slot:?}, not a coordinate of {:?} joint {}", j.kind, joint.0),
+                    "measure a rotation (revolute, cylindrical, planar) or translation (prismatic, cylindrical) coordinate",
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    let problem = Problem::new(sys, time, &state.angles);
+    Ok(argument_value(&problem, &state.params, &slot_twists(sys, velocity), argument))
 }
 
 /// The power of every applied force (gravity and the force elements) at a

@@ -41,6 +41,49 @@ pub enum Argument {
         marker1: MarkerId,
         marker2: MarkerId,
     },
+    /// Marker 1's origin relative to marker 2's, along marker 2's `axis`
+    /// (m): Adams `DX`, `DY`, `DZ` (I, J, J).
+    Displacement {
+        marker1: MarkerId,
+        marker2: MarkerId,
+        axis: MarkerAxis,
+    },
+    /// The velocity of marker 1's origin relative to marker 2's, along
+    /// marker 2's `axis` (m/s): Adams `VX`, `VY`, `VZ` (I, J, J), the
+    /// time derivative taken in the ground frame. Where marker 2 turns it
+    /// is not the rate of the displacement along its axis, which turns too.
+    Velocity {
+        marker1: MarkerId,
+        marker2: MarkerId,
+        axis: MarkerAxis,
+    },
+    /// How far marker 1's frame is turned from marker 2's about marker 2's
+    /// `axis` (rad, in (−π, π]): about Z the angle of marker 1's X axis
+    /// projected on marker 2's XY plane, from marker 2's X; about X, marker
+    /// 1's Y from marker 2's Y; about Y, marker 1's Z from marker 2's Z
+    /// (Adams `AZ`, `AX`, `AY`). A turn about that axis alone is
+    /// measured exactly.
+    Angle {
+        marker1: MarkerId,
+        marker2: MarkerId,
+        axis: MarkerAxis,
+    },
+    /// Marker 1's angular velocity relative to marker 2's, along marker 2's
+    /// `axis` (rad/s): Adams `WX`, `WY`, `WZ` (I, J, J).
+    AngularVelocity {
+        marker1: MarkerId,
+        marker2: MarkerId,
+        axis: MarkerAxis,
+    },
+}
+
+/// An axis of a marker's frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerAxis {
+    X,
+    Y,
+    Z,
 }
 
 /// A scalar function: `curve(argument)`. The curve is read as a plain
@@ -97,7 +140,11 @@ impl Argument {
     pub(crate) fn markers(&self) -> Vec<MarkerId> {
         match *self {
             Argument::Distance { marker1, marker2 }
-            | Argument::DistanceRate { marker1, marker2 } => {
+            | Argument::DistanceRate { marker1, marker2 }
+            | Argument::Displacement { marker1, marker2, .. }
+            | Argument::Velocity { marker1, marker2, .. }
+            | Argument::Angle { marker1, marker2, .. }
+            | Argument::AngularVelocity { marker1, marker2, .. } => {
                 vec![marker1, marker2]
             }
             _ => Vec::new(),
