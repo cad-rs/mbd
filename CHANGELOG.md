@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 (2026-12-22)
+
+Motors on moving frames, and cams against profiles.
+- **Joint efforts** (`ForceElement::JointEffort`): a torque or force along
+  a joint coordinate by a function, loading both of the joint's bodies. A
+  function of the joint rate is a motor's torque–speed curve.
+- **Profile against profile**: a cam profile touches another profile in a
+  parallel plane. This covers Geneva wheels, ratchets, gear teeth and
+  profiled followers.
+- Breaking, Rust only: `ForceElement` has a new variant. Documents are
+  unchanged, and a profile pair that was `contact_unsupported` now has a
+  model.
 
 ### Profile against profile
 
