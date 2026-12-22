@@ -680,21 +680,48 @@ impl<'a> Problem<'a> {
     /// for the owners touching `s` alone: O(rows) jets instead of O(rows ×
     /// coordinates), the same values entry for entry.
     pub(crate) fn jacobian_sparse(&self, params: &[f64]) -> SparseRows {
-        let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); self.rows.len()];
+        // A row reads at most two bodies.
+        let mut rows: Vec<Vec<(usize, f64)>> = (0..self.rows.len()).map(|_| Vec::with_capacity(2 * BODY_TWIST)).collect();
         let mut motion = vec![Twist::default(); self.n_bodies()];
         let mut buf = Vec::with_capacity(6);
+        let push = |rows: &mut Vec<Vec<(usize, f64)>>, start: usize, col: usize, buf: &[Jet]| {
+            for (r, jet) in buf.iter().enumerate() {
+                if jet.d != 0.0 {
+                    rows[start + r].push((col, jet.d));
+                }
+            }
+        };
         for group in &self.groups {
+            if let EquationOwner::Joint(id) = group.owner {
+                // A joint's two marker frames placed once and moved along
+                // each unit motion of each of its bodies: the frames
+                // [`Problem::frame`] gives, without reading and rotating the
+                // poses twelve times over.
+                let joint = &self.sys.joints[&id];
+                let (s1, p1) = self.placed_frame(params, joint.marker1);
+                let (s2, p2) = self.placed_frame(params, joint.marker2);
+                for &slot in &group.slots {
+                    let Some(base) = self.col_of[slot] else { continue };
+                    for dir in 0..BODY_TWIST {
+                        let unit = Twist::unit(dir);
+                        let at = |s: usize, p: &PlacedFrame| {
+                            let u = if s == slot { unit } else { Twist::default() };
+                            p.moving(u.linear, u.angular)
+                        };
+                        buf.clear();
+                        joint_rows(joint.kind, &at(s1, &p1), &at(s2, &p2), &mut buf);
+                        push(&mut rows, group.start, base + dir, &buf);
+                    }
+                }
+                continue;
+            }
             for &slot in &group.slots {
                 let Some(base) = self.col_of[slot] else { continue };
                 for dir in 0..BODY_TWIST {
                     motion[slot] = Twist::unit(dir);
                     buf.clear();
                     self.owner_jets(params, &motion, group.owner, &mut buf);
-                    for (r, jet) in buf.iter().enumerate() {
-                        if jet.d != 0.0 {
-                            rows[group.start + r].push((base + dir, jet.d));
-                        }
-                    }
+                    push(&mut rows, group.start, base + dir, &buf);
                 }
                 motion[slot] = Twist::default();
             }

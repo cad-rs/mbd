@@ -74,7 +74,7 @@ use crate::dynamics::{applied_forces, dynamic_ic, flatten, inertias, slot_twists
 use crate::error::MbdError;
 use crate::friction::{read_rows, Loads};
 use crate::kinematics::{KinematicState, Problem, BODY_TWIST};
-use crate::linalg::{inf_norm, RowFactor};
+use crate::linalg::{flush_tiny, inf_norm, RowFactor};
 use crate::sparse::{dense_saddle, SaddleFactor, SparseRows, Triplets};
 use crate::sensor::SensorEvent;
 use crate::stepping::{check_grid, drive, unusable, Attempt, Control, Events, Stepper, Stepping};
@@ -630,7 +630,8 @@ impl Hht<'_> {
                 None => step.eval(&a, &lambda)?,
             };
             let rhs: Vec<f64> = ev.r.iter().map(|v| -v).collect();
-            let dx = factor.as_ref().expect("built above").solve(&rhs);
+            let mut dx = factor.as_ref().expect("built above").solve(&rhs);
+            flush_tiny(&mut dx);
             stats.newton_iterations += 1;
             if dx.iter().any(|v| !v.is_finite()) {
                 return Ok(None);

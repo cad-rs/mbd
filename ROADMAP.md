@@ -120,9 +120,12 @@ one second in ≈ 2.3 s, 200 bodies in ≈ 6 s (`examples/scaling.rs`).
 A same-machine benchmark against MuJoCo and Chrono followed after 0.18.0
 (`docs/PERFORMANCE.md`, `examples/bench.rs`). It covers the cost of
 reaching an accuracy, chains to 200 links, and one call each as an agent
-makes it. It found two things to fix next: subnormal arithmetic, which
-slows some chain runs by up to 3.5×, and the residual evaluation, which
-takes two-thirds of a large run.
+makes it, with this crate and MuJoCo pinned to the performance cores (a hybrid
+processor's efficient ones ran the same runs two to three times slower).
+It found the constraint Jacobian rebuilt twelve times over per joint in
+every Newton iteration, and subnormal arithmetic on the efficient cores;
+both fixed, a large chain now simulates in about half the time (200
+links: 7.5 s for one second at tol 1e-8, 2.4 s at 1e-6).
 Static equilibrium followed in 0.9.0: the tangent stiffness by the same
 coloured differences, the Newton step on the sparse factorization of the
 augmented Lagrangian `[K + ρ·JᵀJ  Jᵀ; J  0]` (a jointed part has no

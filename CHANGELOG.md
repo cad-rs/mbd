@@ -70,34 +70,51 @@ test suite's printed output was compared before and after.
   - The MJCF joint names come from one function.
   - The scaling and bench examples share one chain.
 
+### Faster large models
+
+Measured pinned to the performance cores (see the benchmark below).
+- **The constraint Jacobian**, rebuilt in every Newton iteration, places
+  each joint's marker frames once instead of once per unit motion of each
+  of its bodies (twelve times). The jets are bit-identical, and the build
+  is about 2.7 times cheaper.
+- **HHT-α's Newton corrections drop entries below 1e-100**. A planar
+  motion's out-of-plane rounding, shrinking under the method's damping,
+  otherwise reaches values whose products are subnormal numbers. The
+  efficient cores of a hybrid processor run those three to four times
+  slower for a 200-link chain.
+  - One Tier C line moves within the Newton tolerance (the motor arm
+    against MuJoCo: 3.89e-7 → 3.92e-7 rad).
+  - Every other result is unchanged.
+- **Together, one simulated second of an N-link chain takes about half as
+  long**: 15.3 s → 7.5 s at 200 links (tol 1e-8), 3.2 s → 1.6 s at 50.
+  The small cases gain up to 1.8 times with HHT-α. Modal analysis and
+  linear plants gain 1.6 times.
+
 ### Performance benchmark
 
 - **`docs/PERFORMANCE.md`**: how fast this crate solves, measured on one
   machine against MuJoCo 4.0.1 and Chrono 10.0.0 on the same systems.
-  Commercial tools are not measured.
+  Commercial tools are not measured. This crate and MuJoCo run pinned to
+  the performance cores, which halves and steadies their times. Chrono
+  ran unpinned, so its times may be up to two or three times too long.
   - The cost of reaching an accuracy on Tier C's five cases (the error
     against a Dormand–Prince 1e-12 reference, against wall time):
-    - MuJoCo's RK4 is 7 to 88 times faster than this crate's
+    - MuJoCo's RK4 is 4 to 43 times faster than this crate's
       Dormand–Prince on small open trees.
-    - Dormand–Prince is 2.6 times faster on the closed four-bar at
+    - Dormand–Prince is three times faster on the closed four-bar at
       1e-8, and reaches 1e-8 on the stiff cart pendulum, where MuJoCo's
       RK4 does not.
-    - Chrono's HHT is 3 to 14 times slower than Dormand–Prince, and in
-      the same range as this crate's HHT-α.
+    - Chrono's HHT is 6 to 32 times slower than Dormand–Prince.
     - MuJoCo's default Euler does not reach 1e-6 on any case.
   - HHT-α's `error_tol` is a per-step target: the error over a run is 8
     to 25 000 times the tolerance. Dormand–Prince stays within 7 times
     on smooth motion and 180 times on the stiff case. `docs/INTEGRATING.md`
     says so now.
-  - Chains of 10 to 200 links:
-    - one simulated second takes 0.15 to 39 s here, 0.16 to 27 s for
-      MuJoCo's RK4 at 0.1 ms;
-    - subnormal arithmetic slows some runs by up to 3.5 times;
-    - the residual evaluation takes two-thirds of a large run.
-
-    Both are measured, and left for a later change.
-  - One call each on a four-bar, as an agent makes it: 0.03 to 5 ms for
-    assembly, statics, reactions, modes, a linear plant and a sweep; 47 ms
+  - Chains of 10 to 200 links: one simulated second takes 0.09 to 6 s
+    here, 0.09 to 12 s for MuJoCo's RK4 at 0.1 ms. At 200 links, a Newton
+    iteration costs about one MuJoCo evaluation.
+  - One call each on a four-bar, as an agent makes it: 0.03 to 4 ms for
+    assembly, statics, reactions, modes, a linear plant and a sweep; 27 ms
     for one simulated second.
 - `examples/bench.rs` (`precision`, `chains`, `agent`),
   `tests/tier_c/bench_mujoco.py` and `tests/tier_c/bench_chrono.py`

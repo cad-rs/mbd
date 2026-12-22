@@ -200,6 +200,26 @@ pub(crate) fn inf_norm(x: &[f64]) -> f64 {
     x.iter().fold(0.0, |m, v| m.max(v.abs()))
 }
 
+/// Below this magnitude a Newton correction is taken as zero
+/// ([`flush_tiny`]): far below anything physical, in any unit.
+const TINY: f64 = 1.0e-100;
+
+/// Set the entries of `x` smaller than [`TINY`] to zero. HHT-α's Newton
+/// corrections carry a planar motion's out-of-plane rounding, which its
+/// damping shrinks step after step, into the trial accelerations and
+/// multipliers. Left alone it carries on down to where the product of two
+/// such values (below `√MIN_POSITIVE` ≈ 1.5e-154) falls into subnormal
+/// arithmetic, which some x86 cores (a hybrid processor's efficient
+/// ones) run many times slower: a 200-link chain took three to four times
+/// as long there. Zero costs nothing.
+pub(crate) fn flush_tiny(x: &mut [f64]) {
+    for v in x {
+        if *v != 0.0 && v.abs() < TINY {
+            *v = 0.0;
+        }
+    }
+}
+
 /// The transpose of `rows` (each of length `n`).
 pub(crate) fn transpose(rows: &[Vec<f64>], n: usize) -> Vec<Vec<f64>> {
     (0..n).map(|c| rows.iter().map(|r| r[c]).collect()).collect()
