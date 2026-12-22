@@ -395,7 +395,7 @@ pub enum ForceElement {
         #[serde(default = "default_stiction_deformation")]
         max_stiction_deformation: f64,
     },
-    /// Penalty contact between two primitive geometries (M5-2, the Adams
+    /// Penalty contact between two geometries (M5-2, the Adams
     /// `CONTACT` / `IMPACT` tier): per contact point of penetration `d`
     /// closing at `ḋ`, a normal force
     /// `max(0, k·dᵉ + c·ḋ·STEP(d, 0, 0, d_damp, 1))` pushing `first` along

@@ -636,7 +636,9 @@ fn measured_on(system: &System, case: &cases::ContactCase, reference: &Reference
 /// engines' tracks. The joint stops are compared the same way (MuJoCo's
 /// joint range). A quantity only the same force law matches (a linearized
 /// Hertz contact's duration, a stop's bounce under gravity, which MuJoCo's
-/// limit cancels on the stop) is printed, not compared.
+/// limit cancels on the stop) is printed, not compared. Convex polyhedra
+/// are MuJoCo's mesh geoms (it collides their hulls), with its multi-point
+/// convex collision on.
 #[test]
 fn tier_c_contact_matches_mujoco_macroscopically() {
     let mut failures = Vec::new();
@@ -687,10 +689,20 @@ fn tier_c_contact_matches_mujoco_macroscopically() {
 /// (`cases::cam_cases`), a pin profile in a slotted wheel's profile, agrees
 /// to ≤ 6.3e-5: the wheel's angle to 1.4e-8 and its flat peak rate to
 /// 6.3e-5.
+///
+/// Convex polyhedra are Chrono's convex hulls: a house-shaped one sliding
+/// on the ground and on an octagonal slab, a ball off a wedge's edge, and
+/// (`cases::wide_face_cases`, against Chrono alone) a hexagonal prism
+/// sliding on its six bottom corners agree to ≤ 5.2e-4, the slides' times
+/// to 90 % the loosest.
 #[test]
 fn tier_c_contact_matches_chrono_macroscopically() {
     let mut failures = Vec::new();
-    for case in cases::contact_cases().into_iter().chain(cases::cam_cases()) {
+    for case in cases::contact_cases()
+        .into_iter()
+        .chain(cases::cam_cases())
+        .chain(cases::wide_face_cases())
+    {
         let Some(tolerance) = case.chrono else {
             continue;
         };

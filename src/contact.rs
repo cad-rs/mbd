@@ -2,11 +2,13 @@
 //! geometries — the Adams `CONTACT` / `IMPACT` tier, kernel-neutral.
 //!
 //! This crate consumes numbers, not B-rep, so contact is offered on
-//! primitives attached to markers: a point, a sphere, a capsule, a box, a
-//! plane, and a cam profile of gcs sketch curves ([`crate::cam`]). Mesh and B-rep contact belong to the consumer, which can map
-//! its geometry onto these (a bearing ball to a sphere, a shaft to a
-//! capsule, a table to a plane) or feed contact loads in as force
-//! elements.
+//! geometries attached to markers: a point, a sphere, a capsule, a box, a
+//! plane, a convex polyhedron — the hull of a point set, as a tessellated
+//! part's vertices give it — and a cam profile of gcs sketch curves
+//! ([`crate::cam`]). B-rep contact belongs to the consumer, which
+//! tessellates its geometry (a part to its hull, a hollow part to several
+//! convex pieces) or maps it onto the primitives (a bearing ball to a
+//! sphere, a shaft to a capsule, a table to a plane).
 //!
 //! **Normal force** (Adams `IMPACT`), per contact point of penetration
 //! depth `d` closing at rate `ḋ`:
@@ -59,7 +61,11 @@
 //! their share of the overlap's area (`ContactLoad::share`: a full
 //! face's four corners 1 each, as a box on a plane), so the face contact's
 //! stiffness follows the overlap continuously instead of jumping with the
-//! number of corners. A cam profile against a point, a sphere or a plane
+//! number of corners. A convex polyhedron rests on a plane on its corners
+//! (a slot each), meets a point, a sphere or a capsule as a box does, and
+//! a box or another polyhedron as two boxes do: the separating-axis test
+//! between convex polyhedra, its slots as many as the two widest faces
+//! have corners (`convex`). A cam profile against a point, a sphere or a plane
 //! gives one slot per segment and one per corner. Each carries force in
 //! its own region, so a tangent join hands the contact on without
 //! counting it twice ([`crate::cam`]). A candidate with no penetration
@@ -79,6 +85,10 @@ use crate::error::{codes, MbdError};
 use crate::force::{ForceElement, ForceId};
 use crate::friction::{check_curve, smooth_step, stribeck, SLIP_EPS};
 use crate::kinematics::{read_pose, Problem, Twist};
+
+mod convex;
+
+use convex::{Hull, Posed};
 
 /// Below this distance two swept shapes have no line of action.
 const CENTER_EPS: f64 = 1.0e-12;
@@ -119,6 +129,19 @@ pub enum ContactGeometry {
         marker: MarkerId,
         half_extents: DVec3,
     },
+    /// A convex polyhedron: the convex hull of `vertices`, in the marker's
+    /// frame — a mesh's vertices, its hull being what touches, as mesh
+    /// contact is in MuJoCo and Simscape Multibody; a part with a hollow
+    /// or a re-entrant corner is several. At least four points not in one
+    /// plane; points inside the hull, or on it but no corner, are passed
+    /// over. It touches every geometry but a cam profile: a plane on its
+    /// corners; a point, a sphere or a capsule as a box does; a box or
+    /// another convex polyhedron by the separating-axis test, as two boxes
+    /// (`convex` in the module notes).
+    Convex {
+        marker: MarkerId,
+        vertices: Vec<DVec3>,
+    },
     /// The marker's XY plane, material on the `−Z` side: `+Z` is the
     /// outward normal.
     Plane { marker: MarkerId },
@@ -146,6 +169,7 @@ impl ContactGeometry {
             | ContactGeometry::Sphere { marker, .. }
             | ContactGeometry::Capsule { marker, .. }
             | ContactGeometry::Box { marker, .. }
+            | ContactGeometry::Convex { marker, .. }
             | ContactGeometry::Plane { marker }
             | ContactGeometry::Profile { marker, .. } => *marker,
         }
@@ -153,8 +177,10 @@ impl ContactGeometry {
 
     /// Whether the numbers are usable.
     pub(crate) fn check(&self) -> Result<(), &'static str> {
-        if let ContactGeometry::Profile { segments, .. } = self {
-            return Outline::new(segments).map(|_| ());
+        match self {
+            ContactGeometry::Profile { segments, .. } => return Outline::new(segments).map(|_| ()),
+            ContactGeometry::Convex { vertices, .. } => return Hull::shared(vertices).map(|_| ()),
+            _ => {}
         }
         let ok = match self {
             ContactGeometry::Point { .. } | ContactGeometry::Plane { .. } => true,
@@ -169,7 +195,7 @@ impl ContactGeometry {
             ContactGeometry::Box { half_extents, .. } => {
                 half_extents.is_finite() && half_extents.min_element() > 0.0
             }
-            ContactGeometry::Profile { .. } => true,
+            ContactGeometry::Convex { .. } | ContactGeometry::Profile { .. } => true,
         };
         ok.then_some(())
             .ok_or("contact geometry needs finite positive dimensions")
@@ -182,19 +208,21 @@ impl ContactGeometry {
             | ContactGeometry::Sphere { .. }
             | ContactGeometry::Capsule { .. } => Class::Swept,
             ContactGeometry::Box { .. } => Class::Box,
+            ContactGeometry::Convex { .. } => Class::Convex,
             ContactGeometry::Plane { .. } => Class::Plane,
             ContactGeometry::Profile { .. } => Class::Profile,
         }
     }
 }
 
-/// The three shapes of [`Placed`], before placement: what decides whether
-/// a pair has a contact model.
+/// The shapes of [`Placed`], before placement: what decides whether a
+/// pair has a contact model.
 #[derive(Clone, Copy)]
 enum Class {
     Swept,
     Plane,
     Box,
+    Convex,
     Profile,
 }
 
@@ -416,9 +444,11 @@ pub struct ContactLoad {
     #[serde(default)]
     pub torque: DVec3,
     /// The share of the contact this point carries, scaling its penalty
-    /// force and stored energy: `1`, except a box against a box, whose
-    /// clipped face's corners carry their part of the face's area in units
-    /// of a full face's corner (four corners of a full face: `1` each).
+    /// force and stored energy: `1`, except two boxes or convex polyhedra
+    /// face to face, whose clipped face's corners carry their part of its
+    /// area in units of a corner's part of a full face — of the two faces,
+    /// the one with less area per corner. A full face's corners carry `1`
+    /// each, as on a plane.
     #[serde(default = "one")]
     pub share: f64,
 }
@@ -440,6 +470,8 @@ enum Placed {
         axes: [DVec3; 3],
         half: DVec3,
     },
+    /// A convex polyhedron.
+    Convex(Posed),
     /// A cam profile: the outline in the plane through `origin` spanned by
     /// `axes[0]` and `axes[1]`, extruded along `axes[2]`.
     Profile {
@@ -507,6 +539,11 @@ fn place(problem: &Problem, params: &[f64], vel: &[Twist], g: &ContactGeometry) 
             axes: [x, y, z],
             half: *half_extents,
         },
+        ContactGeometry::Convex { vertices, .. } => Placed::Convex(Posed::new(
+            Hull::shared(vertices).expect("validated convex geometry"),
+            p,
+            &[x, y, z],
+        )),
         ContactGeometry::Plane { .. } => Placed::Plane { p, n: z },
         ContactGeometry::Profile { segments, .. } => Placed::Profile {
             origin: p,
@@ -1063,6 +1100,21 @@ fn candidates(first: &Placed, second: &Placed) -> Result<Vec<Candidate>, Degener
         } else {
             capsule_box(*a, *b, *radius, *center, axes, *half)
         }),
+        (Placed::Convex(c), Placed::Plane { p, n }) => {
+            Ok(c.vertices().iter().map(|v| sphere_plane(*v, 0.0, *p, *n)).collect())
+        }
+        (Placed::Swept { a, b, radius }, Placed::Convex(c)) => Ok(if a == b {
+            vec![convex::sphere_convex(*a, *radius, c)]
+        } else {
+            convex::capsule_convex(*a, *b, *radius, c)
+        }),
+        (Placed::Convex(c), Placed::Convex(d)) => Ok(convex::polytopes(c, d)),
+        (Placed::Box { center, axes, half }, Placed::Convex(c)) => {
+            Ok(convex::polytopes(&Posed::cuboid(*center, axes, *half), c))
+        }
+        (Placed::Convex(c), Placed::Box { center, axes, half }) => {
+            Ok(convex::polytopes(c, &Posed::cuboid(*center, axes, *half)))
+        }
         (Placed::Swept { a, radius, .. }, Placed::Profile { origin, axes, outline }) => {
             // A sphere or a point (the pairing gate admits no capsule):
             // the disc it cuts from the profile's plane.
@@ -1109,9 +1161,13 @@ fn candidates(first: &Placed, second: &Placed) -> Result<Vec<Candidate>, Degener
                 outline: lb,
             },
         ) => profile_profile((*oa, aa, la), (*ob, ab, lb)),
-        (Placed::Plane { .. }, Placed::Swept { .. } | Placed::Box { .. } | Placed::Profile { .. })
-        | (Placed::Box { .. }, Placed::Swept { .. })
-        | (Placed::Profile { .. }, Placed::Swept { .. }) => candidates(second, first).map(flip),
+        (
+            Placed::Plane { .. },
+            Placed::Swept { .. } | Placed::Box { .. } | Placed::Convex(_) | Placed::Profile { .. },
+        )
+        | (Placed::Box { .. } | Placed::Convex(_) | Placed::Profile { .. }, Placed::Swept { .. }) => {
+            candidates(second, first).map(flip)
+        }
         (
             Placed::Swept {
                 a: a1,
@@ -1326,9 +1382,10 @@ pub(crate) fn contact_report(
 
 /// What the integrator's contact-event control watches at an instant:
 /// per contact element, each candidate point's geometric penetration and
-/// its rate, the closing speed — a box against a box only its deepest
-/// slot, as its slots follow the clipped polygon rather than a feature.
-/// Same length and order at every instant.
+/// its rate, the closing speed — a box or a convex polyhedron against a
+/// box or a convex polyhedron only its deepest slot, as its slots follow
+/// the clipped polygon rather than a feature. Same length and order at
+/// every instant.
 pub(crate) fn watched(
     problem: &Problem,
     params: &[f64],
@@ -1349,11 +1406,12 @@ pub(crate) fn watched(
         let points = resolve(problem, params, vel, (*id, name), first, second)?;
         let markers = (first.marker(), second.marker());
         let watch = |c: &Candidate| (c.depth + c.beyond, closing_at(problem, params, vel, markers, c));
-        if matches!((first.class(), second.class()), (Class::Box, Class::Box)) {
+        let solid = |c: Class| matches!(c, Class::Box | Class::Convex);
+        if solid(first.class()) && solid(second.class()) {
             let deepest = points
                 .iter()
                 .max_by(|a, b| a.depth.total_cmp(&b.depth))
-                .expect("a box pair has its slots");
+                .expect("a pair of solids has its slots");
             out.push(watch(deepest));
         } else if let (ContactGeometry::Profile { segments: sa, .. }, ContactGeometry::Profile { segments: sb, .. }) =
             (first, second)

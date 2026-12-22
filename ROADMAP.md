@@ -83,7 +83,8 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | **Joint reactions** (bearing loads — the commercial headline feature) | M2 | λ recovery |
 | Result trajectories / energy / momentum audit | M2 | |
 | Joint friction | M5-1 **done** | Commercial staple but mathematically dirty (Stribeck); load-dependent, so after reactions |
-| Contact/impact | M5-2 **done**, M5-3 cross-check **done** | Penalty contact on primitives (kernel-neutral); mesh / B-rep contact is the consumer's |
+| Contact/impact | M5-2 **done**, M5-3 cross-check **done** | Penalty contact on primitives (kernel-neutral); B-rep contact and mesh files are the consumer's |
+| Mesh contact | convex polyhedra after M5 **done**; non-convex closed meshes planned | A mesh is numbers, so it is in scope (decided 2026-12-22): its convex hull against every geometry but a cam profile, as MuJoCo's and Simscape Multibody's mesh contact; next, a closed non-convex mesh's vertices against the other side's surface (RecurDyn's node contact, MotionSolve's semi-analytical contact). Not mesh-to-mesh intersection (Adams' faceted RAPID engine, MotionSolve's mesh-to-mesh): its patches come and go, and contact points here keep their slots |
 | Cam contact | after M5 **done** | A closed outline of `gcs` sketch curves (lines, arcs, ellipse arcs, splines, offsets; a circle, an ellipse or a closed spline alone) against knife-edge, roller and flat-faced followers, and against another such outline in a parallel plane (Inventor's 2D contact, SolidWorks Motion's and Adams' curve-to-curve contact: Geneva wheels, ratchets, gear teeth): a force contact, per-feature regions, no curve constraint (Adams' `CVCV` / `PTCV` are constraints, which stay `gcs`'s); the general curves through gcs's public curve API; Tier C against Chrono's 2D paths |
 | Measures for functions, sensors and outputs (displacement, velocity, angle and angular velocity of one marker relative to another, along its axes) | after M5 **done** | Adams `DX`/`VX`/`AX`/`WX` (I, J, J), SolidWorks Motion's expressions over them: what a force function is of, a sensor watches and a linear plant outputs; `measure` evaluates one at a frame |
 | Sensors (stop a run when a measure crosses a value) | after M5 **done** | Adams `SENSOR`, SolidWorks Motion / Inventor sensors: a force function's `Argument` against a threshold, located in the dynamic step control and in the kinematic and static sweeps |
@@ -446,8 +447,8 @@ Kernel-neutral penalty contact between primitives, as
   box, plane. Modelled pairs: point/sphere/capsule against each other
   (their closest pair, one contact point), and point/sphere/capsule/box
   against a plane — a capsule on a plane rests on its two end spheres, a
-  box on its eight corners. Mesh and B-rep contact stay with the consumer;
-  an unmodelled pair is `contact_unsupported`.
+  box on its eight corners. B-rep contact stays with the consumer; an
+  unmodelled pair is `contact_unsupported`.
 - Normal force (`Impact`, the Adams `IMPACT` form)
   `max(0, k·dᵉ + c·ḋ·STEP(d, 0, 0, d_damp, 1))`: the damping ramps in so
   first touch is continuous, and the clamp means a contact never pulls.
@@ -460,7 +461,12 @@ Kernel-neutral penalty contact between primitives, as
   against a box (added after M5-3): one point, the box's closest; a
   capsule against a box: its two ends and its axis's deepest point; a
   box against a box: the separating-axis test and the clipped face (up to
-  eight points) or one edge-pair point. Only two planes have no model,
+  eight points) or one edge-pair point. A convex polyhedron (added after
+  M5-3, the hull of a point set): on a plane its corners; a point, a
+  sphere or a capsule as against a box; a box or another polyhedron by
+  the separating-axis test between convex polyhedra (face normals, and
+  the edge pairs whose Gauss-map arcs cross), the clipped face or one
+  edge-pair point. Only two planes have no model,
   by design: two unbounded half-spaces overlap without bound unless
   parallel (MuJoCo has no plane-plane pair either); the refusal names a
   box as the flat part with an extent.
@@ -542,6 +548,7 @@ src/
 ├── force.rs        // force elements (gravity/spring/damper/applied/friction)
 ├── friction.rs     // joint friction: load from the reaction, Stribeck curve (M5-1)
 ├── contact.rs      // penalty contact between primitives + Coulomb friction (M5-2)
+│   └── convex.rs   // convex polyhedra: the hull, the separating-axis test
 ├── system.rs       // System assembly + stable-order numbering + IC entry
 ├── jet.rs          // second-order jets: residual + Jacobian column + γ from one formulation
 ├── linalg.rs       // dense rank-revealing QR (redundant/conflicting rows, min-norm solves)

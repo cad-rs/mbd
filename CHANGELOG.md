@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+### Convex polyhedra in contact
+
+`ContactGeometry::Convex { marker, vertices }` is the convex hull of a
+point set given in the marker's frame. A tessellated part's vertices give
+its hull, as mesh contact does in MuJoCo and Simscape Multibody; a part
+with a hollow or a re-entrant corner is several. The roadmap's boundary
+moves with it: a mesh is numbers and in scope, B-rep and mesh files stay
+the consumer's.
+- **The hull** is built once per point set (quickhull). The triangles of
+  one flat face merge into one polygon, so a box's hull has six square
+  faces. Points inside the hull, or on it but at no corner, are passed
+  over.
+- **Against a plane** it rests on its corners, each a contact point with
+  the full law, as a box on its eight.
+- **A point, a sphere or a capsule** meets it at its nearest feature, and
+  from inside leaves through the nearest face, as against a box.
+- **A box or another polyhedron** meets it by the separating-axis test
+  between convex polyhedra. The axes are each side's face normals and the
+  edge pairs whose Gauss-map arcs cross. A face contact clips the other
+  side's face, its corners carrying their share of the overlap's area; an
+  edge pair gives one point. The contact-event control watches the
+  deepest point, as for two boxes.
+- **Tier A** (`tests/convex_benchmarks.rs`, and unit tests on the hull):
+  - Written as its eight corners, a box meets a box exactly as the box's
+    closed form does over 400 random poses (223 of them edge to edge).
+  - It moves as the box does with the same steps: on a plane, on a box,
+    under a capsule, against a ball.
+  - Closed forms: a prism resting on its six corners; faces resting on
+    faces (a turned hexagon on a hexagon, the dodecagon's `6·(4√3 − 6)`
+    shares); the nearest feature of a tetrahedron; crossed ridges at one
+    point; a capsule across a ridge.
+  - A tumbling polyhedron keeps its energy; the data gates.
+- **Tier C**: against MuJoCo's mesh geoms (its convex hulls, multi-point
+  collision on) and Chrono's convex hulls.
+  - Cases: a house-shaped polyhedron sliding on the ground and on an
+    octagonal slab, and a ball off a 60° wedge's edge.
+  - Agreement: MuJoCo ≤ 7.8e-4, as for the boxes; Chrono ≤ 4.4e-4.
+  - MuJoCo keeps at most four points of a face, not symmetrically: its
+    hexagonal prism drifts sideways and slides 1.1 % too far. A face of
+    more than four corners is compared with Chrono alone (a hexagonal
+    prism, 5.2e-4).
+- Every earlier result is unchanged, to the bit; every earlier Tier C
+  reference reproduces byte for byte.
+
 ### Faster small models
 
 Every result is bit-identical; measured pinned, the least of two runs

@@ -337,16 +337,26 @@ for a rotation, N for a translation. What an adapter needs to know:
 
 ## 5b. Contact and impact
 
-`ForceElement::Contact` is penalty contact between two primitives placed by
-markers (`ContactGeometry`): a point, a sphere, a capsule, a box or a
-plane. Every pair is modelled except two planes — mesh and B-rep
-contact belong in your code, which can map its geometry onto these
-primitives (a ball to a sphere, a shaft to a capsule, a table to a plane).
-Two planes are refused (`contact_unsupported`): a plane is an unbounded
-half-space, and two of them overlap without bound unless they are
-parallel, so there is no penetration to push back. A flat part with an
-extent is a box — a plate on the floor is box-plane, two plates face to
-face box-box (its face contact spreads over the clipped overlap).
+`ForceElement::Contact` is penalty contact between two geometries placed by
+markers (`ContactGeometry`): a point, a sphere, a capsule, a box, a
+convex polyhedron or a plane. Every pair is modelled except two planes.
+B-rep contact belongs in your code, which can map its geometry onto these:
+a ball to a sphere, a shaft to a capsule, a table to a plane, and any
+other part to a convex polyhedron.
+- **A convex polyhedron** (`Convex { marker, vertices }`) is the convex
+  hull of the points, in the marker's frame. Give it your tessellation's
+  vertices: its hull is what touches, as mesh contact does in MuJoCo and
+  Simscape Multibody. A part with a hollow or a re-entrant corner (a
+  bracket, a U-channel) is several polyhedra, one contact element each.
+  Reading mesh files stays with you.
+- It rests on a plane on its corners, each a contact point with the full
+  law, as a box on its eight; it meets a box or another polyhedron as two
+  boxes meet. A box is the faster of the two for a box.
+- **Two planes** are refused (`contact_unsupported`): a plane is an
+  unbounded half-space, and two of them overlap without bound unless they
+  are parallel, so there is no penetration to push back. A flat part with
+  an extent is a box — a plate on the floor is box-plane, two plates face
+  to face box-box (its face contact spreads over the clipped overlap).
 
 - **Normal force** (`Impact`, Adams' `IMPACT`):
   `max(0, k·dᵉ + c·ḋ·STEP(d, 0, 0, d_damp, 1))` per contact point of

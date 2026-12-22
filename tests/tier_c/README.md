@@ -143,7 +143,7 @@ within about 1.5e-7 m of converged.
 
 ## Contact (M5-3)
 
-`tier_c_contact_matches_mujoco_macroscopically` runs four contact scenes
+`tier_c_contact_matches_mujoco_macroscopically` runs the contact scenes
 (`cases::contact_cases`) in both engines. This crate's contact is a
 penalty force, MuJoCo's a soft constraint its solver resolves, so the
 comparison is macroscopic: each case measures a few quantities the same
@@ -151,8 +151,12 @@ way on both engines' body tracks and compares them relatively.
 
 **Mapping** (`cases::mjcf`; `write_mjcf` itself still refuses contact):
 the system is exported without its contact elements, and each contact is
-added as MuJoCo geoms at its markers (sphere, capsule, box, plane;
-`contype = conaffinity = 0`) with an explicit `<pair>`. A linear contact
+added as MuJoCo geoms at its markers (sphere, capsule, box, plane, mesh;
+`contype = conaffinity = 0`) with an explicit `<pair>`. A convex
+polyhedron is a mesh geom of its points: MuJoCo collides a mesh as its
+convex hull, its vertices held in single precision (1.5e-9 m here), and
+the mapping turns on its multi-point convex collision (`multiccd`) so a
+face on a face rests on several points. A linear contact
 `N = k·d + c·ḋ` becomes MuJoCo's direct spring-damper
 `solref = (−k/m, −c/m)`, `m` the reduced mass of the two bodies, at an
 impedance of 0.9999 (`solimp`): MuJoCo then enforces the contact
@@ -188,6 +192,9 @@ predicted ratio 1.067 — and are not compared.
 | `spinning_ball` — spins at 20 rad/s on the ground against a 2 mm spin lever | angle turned in 0.5 s; spin at the end | 2.6e-5; 3.2e-6 | 1.5e-3 |
 | `capsule_on_box` — slides along its axis on a box's top from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 1.0e-4; 4.2e-4 | 2e-3 |
 | `box_on_box` — slides to rest on a bigger box's top from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 3.3e-4; 7.9e-4 | 3e-3 |
+| `house_slide` — a house-shaped convex polyhedron (square base, pentagon gables) slides to rest from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 3.2e-4; 7.7e-4 | 3e-3 |
+| `house_on_slab` — the same on an octagonal convex slab, two polyhedra face to face | slide distance; time to 90 % of it | 3.3e-4; 7.8e-4 | 3e-3 |
+| `sphere_wedge_edge` — glances off a 60° convex wedge's edge at 1 m/s, no gravity | speed after; deflection | 2.7e-4; 2.1e-4 | 1e-3 |
 | `hertz_impact` — a ball meets a plane at 1 m/s, undamped Hertz `e = 3/2` (linearized for MuJoCo) | restitution; peak penetration | 7.5e-5; 2.2e-5 | 5e-4 |
 
 The deviations are the models', not integration error: this crate runs
@@ -203,7 +210,7 @@ force in the middle of the overlap, so a ball resting at penetration `δ`
 rolls on `r − δ/2` (0.713885 m/s here, against MuJoCo's 0.714227 on the
 full radius); `tests/contact_benchmarks.rs` pins that closed form to 1e-6.
 
-Two MuJoCo behaviours to know when reading these cases:
+Three MuJoCo behaviours to know when reading these cases:
 - MuJoCo shares **one elliptic friction cone** between sliding and rolling
   friction. With the rolling torque saturated at `lever·N`, little sliding
   friction is left, and at μ = 0.5 the ball cannot be kept rolling: it
@@ -221,6 +228,16 @@ Two MuJoCo behaviours to know when reading these cases:
   mapping) the hops reached 1–6 mm and the timing of the capsule's slide
   was off by 6e-3; the mapping now lets the friction dimensions share the
   normal's parameters.
+- MuJoCo's **convex collider keeps at most four points of a face**, and
+  not symmetrically. A box written as a mesh slides exactly as the box
+  geom does (0.1700070 m both), and so does the house on its square
+  base. A hexagonal prism sliding on its six bottom corners (as
+  `prism_slide` below) rests on at most four of them in MuJoCo. It drifts
+  1.8 mm sideways, turns 0.023 rad and slides 1.1 % farther than
+  `v₀²/(2μg)`, 2.2 % at a tenth of the step; an octagonal one turns
+  0.073 rad and slides 5 % farther. This crate and Chrono keep every
+  corner and slide straight, so a face of more than four corners is
+  compared with Chrono alone (`cases::wide_face_cases`).
 
 The regeneration commands above cover these cases too (`cases.txt` lists
 them; the runner is unchanged).
@@ -275,7 +292,8 @@ Three Chrono details the runner works around:
   on the shrunk shapes; beyond it, EPA takes over, and a ball rolling on
   a plane jittered and gained speed (2e-3 at a 1e-5 margin, contacts lost
   at 1e-7). So a box that is a box gets a 1e-6 margin and everything else
-  keeps 1 cm. Box-box and capsule-box contact do not depend on it.
+  keeps 1 cm. Box-box and capsule-box contact do not depend on it. A
+  convex hull rounds by its margin as a box does, so it gets 1e-6 too.
 - **The step.** Chrono evaluates a contact force once per step, from the
   step's start, so its accuracy is first order in the step. The runner
   uses 1 µs. Halving the step moves no quantity by more than 1.2e-5, so
@@ -292,6 +310,10 @@ Three Chrono details the runner works around:
 | `sphere_box_edge` | speed after; deflection | 1.6e-5; 2.1e-5 | 2e-4 |
 | `capsule_on_box` | slide distance; time to 90 % of it | 8.4e-5; 1.7e-4 | 5e-4 |
 | `box_on_box` | slide distance; time to 90 % of it | 4.8e-5; 9.6e-5 | 3e-4 |
+| `house_slide` (a convex hull) | slide distance; time to 90 % of it | 2.2e-5; 1.2e-4 | 5e-4 |
+| `house_on_slab` (two convex hulls) | slide distance; time to 90 % of it | 1.0e-4; 4.4e-4 | 1.5e-3 |
+| `sphere_wedge_edge` (a convex hull) | speed after; deflection | 1.9e-5; 2.2e-5 | 2e-4 |
+| `prism_slide` (a hexagonal prism's hull, Chrono only) | slide distance; time to 90 % of it | 1.3e-4; 5.2e-4 | 1.5e-3 |
 | `hertz_impact` (Hertz as is) | restitution; peak penetration; contact duration | 2.1e-6; 1.4e-5; 3.3e-5 | 2e-4 |
 | `rolling_resistance` (NSC) | speed at the end; distance at 0.5 s | 7.9e-4; 7.4e-4 | 2e-3 |
 | `spinning_ball` (NSC) | angle turned; spin at the end | 1.3e-5; 1.5e-5 | 2e-4 |

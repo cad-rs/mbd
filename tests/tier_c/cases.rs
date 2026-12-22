@@ -573,6 +573,9 @@ pub fn contact_cases() -> Vec<ContactCase> {
         spinning_ball(),
         capsule_on_box(),
         box_on_box(),
+        house_slide(),
+        house_on_slab(),
+        sphere_wedge_edge(),
         hertz_impact(),
         slider_stop(),
         hinge_stop(),
@@ -811,6 +814,226 @@ fn sliding_box() -> ContactCase {
         same_law_only: &[],
     }
 }
+
+/// A right prism over a regular polygon of `sides` corners on the
+/// circumradius `r` (a corner on +X turned by `turn`), from `−h` to `+h`
+/// along Z: a convex polyhedron's points.
+fn prism(sides: usize, r: f64, h: f64, turn: f64) -> Vec<DVec3> {
+    let mut out = Vec::new();
+    for z in [-h, h] {
+        for k in 0..sides {
+            let t = turn + std::f64::consts::TAU * k as f64 / sides as f64;
+            out.push(DVec3::new(r * t.cos(), r * t.sin(), z));
+        }
+    }
+    out
+}
+
+/// A solid hexagonal prism of mass `m`, circumradius `r`, half-height `h`,
+/// as body `id` at `at` sliding along X at 1 m/s, marker `id` at its
+/// centre.
+fn sliding_prism(sys: &mut System, id: u64, m: f64, r: f64, h: f64, at: DVec3) {
+    let across = m * (5.0 * r * r / 24.0 + h * h / 3.0);
+    link(sys, id, m, DVec3::ZERO, DVec3::new(across, across, 5.0 * m * r * r / 12.0), at, DQuat::IDENTITY);
+    sys.bodies.get_mut(&BodyId(id)).unwrap().velocity = DVec3::new(1.0, 0.0, 0.0);
+    marker(sys, id, id, DVec3::ZERO, DQuat::IDENTITY);
+}
+
+/// A house-shaped convex polyhedron's corners: a square base 0.2 m across
+/// 5 cm below the origin, walls 8 cm high, a roof ridge along X 5 cm above
+/// them — ten corners, its gable ends pentagons.
+fn house() -> Vec<DVec3> {
+    let mut out = Vec::new();
+    for z in [-0.05, 0.03] {
+        for (x, y) in [(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)] {
+            out.push(DVec3::new(x, y, z));
+        }
+    }
+    out.extend([DVec3::new(-0.1, 0.0, 0.08), DVec3::new(0.1, 0.0, 0.08)]);
+    out
+}
+
+/// The house as body 2 (1 kg, its bounding box's inertia; marker 2 at its
+/// origin), resting on its four base corners on a surface at `z = 0` and
+/// sliding along X at 1 m/s; its contact's damping, half the critical.
+fn sliding_house(sys: &mut System) -> f64 {
+    let (m, h) = (1.0, DVec3::new(0.1, 0.1, 0.065));
+    let inertia = DVec3::new(h.y * h.y + h.z * h.z, h.x * h.x + h.z * h.z, h.x * h.x + h.y * h.y) * m / 3.0;
+    let sag = m * STANDARD_GRAVITY / (4.0 * CONTACT_K);
+    link(sys, 2, m, DVec3::ZERO, inertia, DVec3::new(0.0, 0.0, 0.05 - sag), DQuat::IDENTITY);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(1.0, 0.0, 0.0);
+    marker(sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    (CONTACT_K * m / 4.0).sqrt()
+}
+
+/// A house-shaped convex polyhedron slides to rest on the ground from
+/// 1 m/s (μ = 0.3), on its four base corners.
+fn house_slide() -> ContactCase {
+    let mut sys = System::new("house slide");
+    gravity(&mut sys, -DVec3::Z);
+    floor(&mut sys);
+    let damping = sliding_house(&mut sys);
+    contact(
+        &mut sys,
+        ContactGeometry::Convex {
+            marker: MarkerId(2),
+            vertices: house(),
+        },
+        ContactGeometry::Plane { marker: MarkerId(1) },
+        damping,
+        Some(0.3),
+        None,
+    );
+    ContactCase {
+        name: "house_slide",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| slide(t, 2),
+        tolerance: HOUSE_SLIDE.0,
+        linearize_at: None,
+        chrono: Some(HOUSE_SLIDE.1),
+        same_law_only: &[],
+    }
+}
+
+/// The house slides to rest on a fixed octagonal slab's top face from
+/// 1 m/s (μ = 0.3): two convex polyhedra face to face, the slab's face
+/// clipped to the house's base.
+fn house_on_slab() -> ContactCase {
+    let mut sys = System::new("house on slab");
+    gravity(&mut sys, -DVec3::Z);
+    ground(&mut sys);
+    let slab_h = 0.1;
+    marker(&mut sys, 1, 1, DVec3::new(0.3, 0.0, -slab_h), DQuat::IDENTITY);
+    let damping = sliding_house(&mut sys);
+    contact(
+        &mut sys,
+        ContactGeometry::Convex {
+            marker: MarkerId(2),
+            vertices: house(),
+        },
+        ContactGeometry::Convex {
+            marker: MarkerId(1),
+            vertices: prism(8, 0.6, slab_h, std::f64::consts::FRAC_PI_8),
+        },
+        damping,
+        Some(0.3),
+        None,
+    );
+    ContactCase {
+        name: "house_on_slab",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| slide(t, 2),
+        tolerance: HOUSE_ON_SLAB.0,
+        linearize_at: None,
+        chrono: Some(HOUSE_ON_SLAB.1),
+        same_law_only: &[],
+    }
+}
+
+/// Convex polyhedra resting on a face of more than four corners, against
+/// Chrono alone: MuJoCo's convex collider keeps at most four points of a
+/// face, not symmetrically, and its hexagonal prism sliding as
+/// [`prism_slide`]'s drifts sideways and turns (`tests/tier_c/README.md`).
+pub fn wide_face_cases() -> Vec<ContactCase> {
+    vec![prism_slide()]
+}
+
+/// A hexagonal prism — a convex polyhedron of its twelve corners — slides
+/// to rest on the ground from 1 m/s (μ = 0.3), on its six bottom corners.
+fn prism_slide() -> ContactCase {
+    let mut sys = System::new("prism slide");
+    gravity(&mut sys, -DVec3::Z);
+    floor(&mut sys);
+    let (r, h, m) = (0.1, 0.05, 1.0);
+    // Six corners share the weight at rest.
+    let sag = m * STANDARD_GRAVITY / (6.0 * CONTACT_K);
+    sliding_prism(&mut sys, 2, m, r, h, DVec3::new(0.0, 0.0, h - sag));
+    let critical = 2.0 * (CONTACT_K * m / 6.0).sqrt();
+    contact(
+        &mut sys,
+        ContactGeometry::Convex {
+            marker: MarkerId(2),
+            vertices: prism(6, r, h, 0.0),
+        },
+        ContactGeometry::Plane { marker: MarkerId(1) },
+        0.5 * critical,
+        Some(0.3),
+        None,
+    );
+    ContactCase {
+        name: "prism_slide",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| slide(t, 2),
+        // Not compared with MuJoCo (`wide_face_cases`).
+        tolerance: f64::NAN,
+        linearize_at: None,
+        chrono: Some(PRISM_SLIDE_CHRONO),
+        same_law_only: &[],
+    }
+}
+
+/// A ball glances off a fixed wedge's vertical edge at 1 m/s, no gravity:
+/// the wedge a triangular prism (a convex polyhedron of its six corners)
+/// whose faces meet at 60° along the edge, the ball's path passing the
+/// edge at `r/√2`. The contact moves from the edge onto a face as the ball
+/// turns, so the speed and the deflection check the polyhedron's nearest
+/// feature in both engines.
+fn sphere_wedge_edge() -> ContactCase {
+    let mut sys = System::new("sphere wedge edge");
+    ground(&mut sys);
+    marker(&mut sys, 1, 1, DVec3::ZERO, DQuat::IDENTITY);
+    let (half, reach, h) = (std::f64::consts::FRAC_PI_6, 0.3, 0.5);
+    let mut wedge = Vec::new();
+    for z in [-h, h] {
+        wedge.push(DVec3::new(0.0, 0.0, z));
+        wedge.push(DVec3::new(reach * half.cos(), reach * half.sin(), z));
+        wedge.push(DVec3::new(reach * half.cos(), -reach * half.sin(), z));
+    }
+    let b = RADIUS / 2.0_f64.sqrt();
+    ball(&mut sys, 2, 1.0, DVec3::new(-0.1, -b, 0.0), DVec3::new(1.0, 0.0, 0.0));
+    contact(
+        &mut sys,
+        sphere(2),
+        ContactGeometry::Convex {
+            marker: MarkerId(1),
+            vertices: wedge,
+        },
+        20.0,
+        None,
+        None,
+    );
+    ContactCase {
+        name: "sphere_wedge_edge",
+        system: sys,
+        end: 0.15,
+        hout: 5.0e-4,
+        measure: |t| {
+            let n = t.times.len();
+            let v = t.rate(2, n - 21, n - 1);
+            vec![("speed after (m/s)", v.length()), ("deflection (rad)", v.y.atan2(v.x))]
+        },
+        tolerance: WEDGE.0,
+        linearize_at: None,
+        chrono: Some(WEDGE.1),
+        same_law_only: &[],
+    }
+}
+
+// The convex cases' tolerances against MuJoCo 4.0.1 and Chrono 10.0.0.
+// MuJoCo: observed 3.2e-4 and 7.7e-4. Chrono: 2.2e-5 and 1.2e-4.
+const HOUSE_SLIDE: (f64, f64) = (3e-3, 5e-4);
+// MuJoCo: observed 3.3e-4 and 7.8e-4. Chrono: 1.0e-4 and 4.4e-4.
+const HOUSE_ON_SLAB: (f64, f64) = (3e-3, 1.5e-3);
+// MuJoCo: observed 2.7e-4 and 2.1e-4. Chrono: 1.9e-5 and 2.2e-5.
+const WEDGE: (f64, f64) = (1e-3, 2e-4);
+// Chrono: observed 1.3e-4 and 5.2e-4.
+const PRISM_SLIDE_CHRONO: f64 = 1.5e-3;
 
 /// A ball rolling at 1 m/s against a rolling resistance of lever 2 mm: it
 /// decelerates at `e·g/(r·(1 + I/(m·r²)))`, still rolling. The sliding
@@ -1433,6 +1656,7 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
     replace(&mut xml, "<option timestep=", "<option cone=\"elliptic\" timestep=")?;
     let state = position_ic(sys, 0.0).map_err(|e| e.to_string())?;
     let mut pairs = String::new();
+    let mut meshes = String::new();
     for element in contacts {
         let ForceElement::Contact {
             id,
@@ -1470,6 +1694,12 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
                     format!("type=\"box\" size=\"{} {} {}\"", e.x, e.y, e.z)
                 }
                 ContactGeometry::Plane { .. } => "type=\"plane\" size=\"0 0 1\"".to_string(),
+                // MuJoCo collides a mesh as its convex hull.
+                ContactGeometry::Convex { vertices, .. } => {
+                    let list: Vec<String> = vertices.iter().map(|p| format!("{} {} {}", p.x, p.y, p.z)).collect();
+                    let _ = writeln!(meshes, "    <mesh name=\"{name}\" vertex=\"{}\"/>", list.join(" "));
+                    format!("type=\"mesh\" mesh=\"{name}\"")
+                }
                 ContactGeometry::Point { .. } => {
                     return Err(format!("contact {}: a point has no MuJoCo geom", id.0))
                 }
@@ -1524,6 +1754,11 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
         );
     }
     replace(&mut xml, "</mujoco>", &format!("  <contact>\n{pairs}  </contact>\n</mujoco>"))?;
+    if !meshes.is_empty() {
+        replace(&mut xml, "  <worldbody>\n", &format!("  <asset>\n{meshes}  </asset>\n  <worldbody>\n"))?;
+        // A face on a face: several points, not GJK's one.
+        replace(&mut xml, "<flag energy=\"enable\"/>", "<flag energy=\"enable\" multiccd=\"enable\"/>")?;
+    }
     Ok(xml)
 }
 
@@ -1772,6 +2007,9 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
                             json!({"shape": "box", "half_extents": v(*half_extents)})
                         }
                         ContactGeometry::Plane { .. } => json!({"shape": "plane"}),
+                        ContactGeometry::Convex { vertices, .. } => {
+                            json!({"shape": "convex", "vertices": vertices.iter().map(|p| v(*p)).collect::<Vec<_>>()})
+                        }
                         ContactGeometry::Point { .. } => {
                             return Err(format!("contact {}: a point has no Chrono shape", id.0))
                         }

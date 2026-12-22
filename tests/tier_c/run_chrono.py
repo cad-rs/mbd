@@ -89,7 +89,8 @@ TANGENTIAL_DAMPING = 1.0e4
 # speed (rolling_sphere: 2e-3 at a 1e-5 margin). Chrono's default is 1 cm.
 MARGIN = 1.0e-2
 
-# The margin of a box that is a box (not the plane's stand-in): Bullet
+# The margin of a box that is a box (not the plane's stand-in), and of a
+# convex hull: Bullet
 # rounds a box's edges and corners by its margin, which deflects a ball
 # glancing off an edge by 0.1 at 1 cm (sphere_box_edge); 1e-6 leaves 2e-5.
 # Box-box and capsule-box contact do not depend on it.
@@ -408,6 +409,11 @@ def build(scene):
             elif g["shape"] == "box":
                 h = g["half_extents"]
                 shape = chrono.ChCollisionShapeBox(material, 2.0 * h[0], 2.0 * h[1], 2.0 * h[2])
+            elif g["shape"] == "convex":
+                points = chrono.vector_ChVector3d()
+                for p in g["vertices"]:
+                    points.push_back(vec(p))
+                shape = chrono.ChCollisionShapeConvexHull(material, points)
             elif g["shape"] == "plane":
                 shape = chrono.ChCollisionShapeBox(
                     material, 2.0 * PLANE_HALF, 2.0 * PLANE_HALF, 2.0 * PLANE_THICKNESS
@@ -418,7 +424,7 @@ def build(scene):
             else:
                 raise ValueError(g["shape"])
             # A body's model takes the default margin when its first shape comes.
-            chrono.ChCollisionModel.SetDefaultSuggestedMargin(SHARP_MARGIN if g["shape"] == "box" else MARGIN)
+            chrono.ChCollisionModel.SetDefaultSuggestedMargin(SHARP_MARGIN if g["shape"] in ("box", "convex") else MARGIN)
             owner_body.AddCollisionShape(shape, shape_frame)
             owner_body.EnableCollision(True)
     if system_kind == "HHT":
