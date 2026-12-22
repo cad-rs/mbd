@@ -179,8 +179,10 @@ fn augmented_step(
 }
 
 impl StaticEquilibrium {
-    /// The problem at the equilibrium (its state checked against `sys`).
+    /// The problem at the equilibrium (`sys` validated, the state checked
+    /// against it).
     fn problem<'a>(&self, sys: &'a System) -> Result<Problem<'a>, MbdError> {
+        sys.validate()?;
         check_state(sys, &self.state)?;
         Ok(Problem::new(sys, self.time, &self.state.angles))
     }
@@ -382,10 +384,11 @@ pub(crate) fn static_multipliers(
 ///   tried again shorter.
 ///
 /// No step, Newton's or settling's, carries a contact point more than
-/// 1e-9 m past first touch. Both are solved without the stiffness of
-/// contacts that are still open, so a part dropped from far above, or a
-/// follower pressed toward its cam by a spring, would otherwise pass
-/// through a thin cam or plate.
+/// 1e-9 m past first touch, nor a joint coordinate as far past a stop.
+/// Both are solved without the stiffness of contacts and stops that are
+/// still open, so a part dropped from far above, or a follower pressed
+/// toward its cam by a spring, would otherwise pass through a thin cam or
+/// plate, and a joint wound against a stiff stop would land deep in it.
 ///
 /// A load along a direction nothing resists, ever, is still
 /// [`codes::DYNAMICS_SINGULAR`]; no convergence is
@@ -427,6 +430,10 @@ pub fn static_equilibrium(
     let mut settling: Option<f64> = None;
     let mut settled = 0;
     let mut stalled: Option<MbdError> = None;
+    // The fine stiffness of a pose Newton has just found no step at, where
+    // settling starts: the next iteration's, at the same pose, which need
+    // not try Newton's step there again.
+    let mut failed_here: Option<Triplets> = None;
     // The finest imbalance the last stiffness lets the pose resolve.
     let mut resolution = 0.0;
     // The bodies the stiffness is differenced together (the problem is
@@ -464,7 +471,11 @@ pub fn static_equilibrium(
             });
         }
         let stiffness = |h: f64| tangent_stiffness(&problem, &coloring, &params, &lambda, &anchor, h);
-        let mut k = stiffness(if settling.is_some() { KINK_STEP } else { STIFFNESS_STEP })?;
+        let tried = failed_here.is_some();
+        let mut k = match failed_here.take() {
+            Some(k) => k,
+            None => stiffness(if settling.is_some() { KINK_STEP } else { STIFFNESS_STEP })?,
+        };
         resolution = force_resolution(&problem, &params, &k);
         let neg_phi: Vec<f64> = phi.iter().map(|v| -v).collect();
         let current = merit(&f, &phi);
@@ -484,7 +495,11 @@ pub fn static_equilibrium(
         // constraints scaled to it (`solve_static_saddle`). While settling,
         // the fine one alone: once what settles has come to rest on
         // something, Newton's step is good again, and settling stops.
-        let attempts: &[bool] = if settling.is_some() { &[true] } else { &[false, true] };
+        let attempts: &[bool] = match settling {
+            _ if tried => &[],
+            Some(_) => &[true],
+            None => &[false, true],
+        };
         for &fine in attempts {
             if fine && settling.is_none() {
                 k = stiffness(KINK_STEP)?;
@@ -505,7 +520,9 @@ pub fn static_equilibrium(
                 Err(e) => stalled = Some(e),
             }
             if next.is_some() {
+                // Newton steps again: whatever it stalled on before holds now.
                 settling = None;
+                stalled = None;
                 break;
             }
         }
@@ -520,6 +537,7 @@ pub fn static_equilibrium(
                         .map(|a| inf_norm(&a.x))
                         .unwrap_or(0.0);
                     settling = Some(if drift > 0.0 { SETTLE_FIRST / drift } else { SETTLE_FIRST * SETTLE_FIRST });
+                    failed_here = Some(k);
                     continue;
                 }
                 Some(h) => {
@@ -658,10 +676,10 @@ fn force_resolution(problem: &Problem, params: &[f64], k: &[(usize, usize, f64)]
 }
 
 /// A static step from `params` by its saddle solution, scaled down so that
-/// no body turns more than [`MAX_STEP_ROTATION`] and no contact point
-/// still clear of its contact goes more than [`TOUCH`] past first touch
-/// (to first order, as the integrator's contact events do), and the scale
-/// (1 when it was not).
+/// no body turns more than [`MAX_STEP_ROTATION`] and no contact point or
+/// joint coordinate still clear of its contact or stop goes more than
+/// [`TOUCH`] past it (to first order, as the integrator's events do), and
+/// the scale (1 when it was not).
 fn limit_step(
     problem: &Problem,
     params: &[f64],
@@ -676,9 +694,11 @@ fn limit_step(
     if biggest > MAX_STEP_ROTATION {
         s = MAX_STEP_ROTATION / biggest;
     }
-    // Each contact point still clear of its contact, and how much the
-    // whole step closes it.
-    for (depth, closing) in crate::contact::watched(problem, params, &problem.twists(&step))? {
+    // Each contact point and stop still clear, and how much the whole step
+    // closes it.
+    let motion = problem.twists(&step);
+    let stops = crate::limit::watched(problem, params, &motion);
+    for (depth, closing) in crate::contact::watched(problem, params, &motion)?.into_iter().chain(stops) {
         if depth < 0.0 && closing > 0.0 {
             s = s.min((TOUCH - depth) / closing);
         }

@@ -398,3 +398,31 @@ fn a_cad_pair_limit_is_one_call() {
     let again = sys.add_joint_limit(STOP, JointId(1), along, Some(-0.1), None, ok);
     assert_eq!(again.unwrap_err().code, codes::DUPLICATE_ID);
 }
+
+/// A static Newton step that would carry a joint well past a stiff stop it
+/// is still clear of lands just past the stop instead, where the stop's
+/// stiffness shows: a spring winding a hinge past an upper stop rests on
+/// it, `k_s·(q₀ − q) = k·(q − upper)`, in a handful of iterations.
+#[test]
+fn a_static_step_stops_at_a_joint_limit() {
+    let (k_spring, free, upper, k) = (10.0, 0.45, 0.3, 1.0e8);
+    let mut sys = pendulum(0.0);
+    sys.gravity = None;
+    sys.add_force(stop(DriverSlot::Rotation, None, Some(upper), linear(k, 0.0)))
+        .unwrap();
+    sys.add_force(ForceElement::JointSpringDamper {
+        id: ForceId(11),
+        name: "spring".into(),
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+        stiffness: k_spring,
+        damping: 0.0,
+        free_value: free,
+        preload: 0.0,
+    })
+    .unwrap();
+    let eq = static_equilibrium(&sys, 0.0, None).unwrap();
+    let q = (k_spring * free + k * upper) / (k_spring + k);
+    close(eq.state.joint_angle(JointId(1)).unwrap(), q, 1.0e-12, "resting on the stop");
+    assert!(eq.iterations <= 6, "{} iterations", eq.iterations);
+}

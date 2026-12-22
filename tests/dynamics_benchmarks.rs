@@ -1159,3 +1159,58 @@ fn runge_kutta_settings_are_validated() {
     let err = simulate_runge_kutta(&sys, &[1.0, 0.0], &RungeKuttaSettings::default()).unwrap_err();
     assert_eq!(err.code, codes::BAD_TIME_GRID);
 }
+
+/// A torque that overflows the accelerations half a second in (1e308 N·m
+/// on a near-massless wheel): both integrators fail the run there as
+/// [`codes::INTEGRATION_FAILED`]; neither carries on with a state that is
+/// no number.
+#[test]
+fn a_run_that_overflows_fails() {
+    let wheel = part(2, 1.0e-12, DVec3::ZERO, DVec3::splat(1.0e-12), DVec3::ZERO, DQuat::IDENTITY);
+    let mut sys = jointed("wheel", JointKind::Revolute, None, wheel, (DQuat::IDENTITY, DQuat::IDENTITY));
+    sys.add_force(ForceElement::Torque {
+        id: ForceId(1),
+        name: "blast".into(),
+        marker: MarkerId(2),
+        reference: None,
+        direction: DVec3::Z,
+        magnitude: Function::of_time(DriverProfile::Step5 {
+            t0: 0.5,
+            v0: 0.0,
+            t1: 0.6,
+            v1: 1.0e308,
+        }),
+    })
+    .unwrap();
+    let times = grid(1.0, 0.01);
+    let rk = simulate_runge_kutta(&sys, &times, &RungeKuttaSettings::default()).unwrap_err();
+    assert_eq!(rk.code, codes::INTEGRATION_FAILED, "{rk}");
+    let hht = simulate(&sys, &times, &HhtSettings::default()).unwrap_err();
+    assert_eq!(hht.code, codes::INTEGRATION_FAILED, "{hht}");
+}
+
+/// The step bounds hold for Dormand–Prince as for HHT-α. A pendulum
+/// swinging from near horizontal at a tolerance that steps of the 10 ms
+/// minimum meet at first, but not once it swings fast: the run fails
+/// there, rather than shrinking its steps below the minimum (it used to
+/// finish in 141 steps a second).
+#[test]
+fn runge_kutta_keeps_its_minimum_step() {
+    let sys = pendulum(1.5);
+    let times = grid(1.0, 0.05);
+    let settings = RungeKuttaSettings {
+        step: 1.0e-2,
+        error_tol: Some(1.0e-11),
+        min_step: 1.0e-2,
+        max_step: f64::INFINITY,
+    };
+    let err = simulate_runge_kutta(&sys, &times, &settings).unwrap_err();
+    assert_eq!(err.code, codes::INTEGRATION_FAILED, "{err}");
+    let hht = HhtSettings {
+        step: 1.0e-2,
+        error_tol: Some(1.0e-11),
+        min_step: 1.0e-2,
+        ..HhtSettings::default()
+    };
+    assert_eq!(simulate(&sys, &times, &hht).unwrap_err().code, codes::INTEGRATION_FAILED);
+}

@@ -449,6 +449,7 @@ pub fn measure(
     velocity: &BTreeMap<BodyId, Twist>,
     argument: &Argument,
 ) -> Result<f64, MbdError> {
+    sys.validate()?;
     check_state(sys, state)?;
     sys.check_reads(argument, "the measure reads")?;
     let problem = Problem::new(sys, time, &state.angles);

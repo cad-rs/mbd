@@ -396,3 +396,22 @@ fn measures_round_trip_and_gate() {
     .unwrap();
     assert_eq!(sys.validate().unwrap_err().code, codes::DANGLING_MARKER);
 }
+
+/// A frame of a system that has since lost a marker its joint holds: the
+/// reports, the energy and the measures say so as data
+/// ([`codes::DANGLING_MARKER`]) instead of failing on the missing marker.
+#[test]
+fn reports_on_a_broken_system_are_errors() {
+    let mut sys = pendulum(0.4);
+    let frame = dynamic_ic(&sys, 0.0).unwrap();
+    let rest = static_equilibrium(&sys, 0.0, None).unwrap();
+    sys.markers.remove(&MarkerId(2));
+    let dangling = |e: MbdError| assert_eq!(e.code, codes::DANGLING_MARKER, "{e}");
+    dangling(frame.contacts(&sys).unwrap_err());
+    dangling(frame.friction(&sys).unwrap_err());
+    dangling(frame.limits(&sys).unwrap_err());
+    dangling(rest.contacts(&sys).unwrap_err());
+    dangling(rest.limits(&sys).unwrap_err());
+    dangling(energy(&sys, &frame.state, &frame.velocity).unwrap_err());
+    dangling(measure(&sys, 0.0, &frame.state, &frame.velocity, &Argument::Time).unwrap_err());
+}

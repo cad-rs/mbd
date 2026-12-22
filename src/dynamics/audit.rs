@@ -79,6 +79,7 @@ pub fn energy(
     state: &KinematicState,
     velocity: &BTreeMap<BodyId, Twist>,
 ) -> Result<Energy, MbdError> {
+    sys.validate()?;
     check_state(sys, state)?;
     let problem = Problem::new(sys, 0.0, &state.angles);
     let vel = slot_twists(sys, velocity);

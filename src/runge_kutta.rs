@@ -143,7 +143,8 @@ fn dexp_inverse(theta: [f64; 3], w: [f64; 3]) -> [f64; 3] {
 
 /// One Dormand–Prince step from `from` to `t1`, `h` long: its end,
 /// projected onto the constraints, and its error estimate. `None` when the
-/// projection fails (the step is retried shorter). First same as last: the
+/// projection fails or the step does not stay finite (the step is retried
+/// shorter). First same as last: the
 /// first stage is `from`'s own acceleration, and the last is evaluated at
 /// the projected end, where the next step's first stage is (the
 /// fifth-order solution does not use it, `B[6] = 0`), so a step takes six
@@ -208,6 +209,11 @@ fn step(
     rates.push(rate_at(&problem, &dq, &v));
     accs.push(acc.clone());
     let error = inf_norm(&combine(&E, &rates)).max(h * inf_norm(&combine(&E, &accs)));
+    // The norm passes over a NaN, so the error alone would not show one.
+    let finite = |x: &[f64]| x.iter().all(|v| v.is_finite());
+    if !(finite(&params) && finite(&v) && finite(&acc) && error.is_finite()) {
+        return Ok(None);
+    }
     let mut state = from.state.clone();
     state.params = params;
     state.normalize_quaternions();
@@ -223,7 +229,8 @@ struct DormandPrince<'a> {
 
 impl Stepper for DormandPrince<'_> {
     type Point = Point;
-    const FAILURE: &'static str = "the Runge–Kutta step could not be projected onto the constraints";
+    const FAILURE: &'static str =
+        "the Runge–Kutta step could not be projected onto the constraints or did not stay finite";
 
     fn instant(point: &Point) -> (f64, &KinematicState, &[f64]) {
         (point.time, &point.state, &point.v)
@@ -253,7 +260,8 @@ impl Stepper for DormandPrince<'_> {
             None => Control::Accept(None),
             Some(tol) => {
                 let factor = SAFETY * (tol / error.max(f64::MIN_POSITIVE)).powf(0.2);
-                let proposal = (h * factor.clamp(MAX_SHRINK, MAX_GROWTH)).min(self.settings.max_step);
+                let proposal =
+                    (h * factor.clamp(MAX_SHRINK, MAX_GROWTH)).clamp(self.settings.min_step, self.settings.max_step);
                 if error > tol {
                     Control::Reject(proposal)
                 } else {

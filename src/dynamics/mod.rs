@@ -484,9 +484,10 @@ fn dynamic_frame(
 }
 
 impl DynamicFrame {
-    /// The problem at this frame (its state checked against `sys`) and
-    /// the per-slot velocity.
+    /// The problem at this frame (`sys` validated, the state checked
+    /// against it) and the per-slot velocity.
     fn instant<'a>(&self, sys: &'a System) -> Result<(Problem<'a>, Vec<Twist>), MbdError> {
+        sys.validate()?;
         check_state(sys, &self.state)?;
         let problem = Problem::new(sys, self.time, &self.state.angles);
         Ok((problem, slot_twists(sys, &self.velocity)))

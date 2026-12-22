@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### Fixes from the review
+
+Each fix comes with a test that fails without it.
+- **A run that stops being a number fails**:
+  - The trigger is an overflowing load, for example.
+  - Dormand–Prince took such a step: its error norm passes over a NaN.
+    It finished with frames of NaN.
+  - Now the step fails, as HHT-α's does, and the run ends as
+    `integration_failed` there.
+- **Dormand–Prince keeps its minimum step**:
+  - It proposed its next step without the lower bound HHT-α's controller
+    has.
+  - So it could shrink below `min_step` without failing. A pendulum at a
+    tolerance the minimum could not meet finished in 141 steps a second
+    on a 10 ms minimum.
+- **Static equilibrium reports the right failure**:
+  - Newton might find nothing resisting at first, settle, and then run
+    out of iterations while making progress.
+  - It used to report the stall it got past (`dynamics_singular`).
+  - It now reports `static_not_converged`.
+- **Static steps stop at joint limits, as at contacts**: a Newton step no
+  longer carries a joint coordinate deep into a stiff stop it was clear of.
+  A hinge wound against a stop now rests on it in a few iterations.
+- **Reports on a broken system are errors**:
+  - The affected calls are a frame's or an equilibrium's `contacts`,
+    `friction` and `limits`, and `energy` and `measure`.
+  - They now validate the system and return the error code, such as
+    `dangling_marker`. They used to panic on a marker the system had
+    lost.
+- **Settling starts without repeating itself**: the static solve no longer
+  re-runs, at the pose where settling starts, the Newton solve that has
+  just failed there. Its results are bit-identical.
+
 ### Code review and refactor
 
 No API change, and every result bit-identical except where noted: the

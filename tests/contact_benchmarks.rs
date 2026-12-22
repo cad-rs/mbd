@@ -1295,3 +1295,36 @@ fn a_bouncing_ball_keeps_its_apex_under_runge_kutta() {
         close(*apex, drop, 2.0e-3, "apex height");
     }
 }
+
+/// A static solve whose Newton found nothing resisting at first (a sphere
+/// hanging a millimetre above its plane), settled onto the plane, then
+/// runs out of iterations winding a spring far from its rest (300 half-
+/// radian steps): it reports that it did not converge, not the stall it
+/// got past.
+#[test]
+fn a_static_solve_past_its_stall_reports_no_convergence() {
+    let r = 0.05;
+    let mut sys = on_the_ground(true, DVec3::new(0.0, 0.0, r + 1.0e-3), DQuat::IDENTITY, DVec3::splat(0.01));
+    sys.add_force(contact(10, sphere(2, r), plane(), hertz(1.0e7), None))
+        .unwrap();
+    // A wheel on a hinge about world Z (gravity along its axis), wound
+    // toward 150 rad.
+    sys.add_body(part(3, M, DVec3::ZERO, DVec3::splat(0.01), DVec3::new(1.0, 0.0, 0.0), DQuat::IDENTITY))
+        .unwrap();
+    marker(&mut sys, 3, 1, DVec3::new(1.0, 0.0, 0.0), DQuat::IDENTITY);
+    marker(&mut sys, 4, 3, DVec3::ZERO, DQuat::IDENTITY);
+    joint(&mut sys, 1, JointKind::Revolute, 3, 4);
+    sys.add_force(ForceElement::JointSpringDamper {
+        id: ForceId(11),
+        name: "wound".into(),
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+        stiffness: 1.0,
+        damping: 0.0,
+        free_value: 150.0,
+        preload: 0.0,
+    })
+    .unwrap();
+    let err = static_equilibrium(&sys, 0.0, None).unwrap_err();
+    assert_eq!(err.code, codes::STATIC_NOT_CONVERGED, "{err}");
+}
