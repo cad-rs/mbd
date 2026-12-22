@@ -14,9 +14,10 @@
 //!
 //! This module is the profile's plane geometry: the outline oriented
 //! counter-clockwise, whether a point is inside it, and the contact
-//! candidates against a disc (a knife edge or a roller) and against a
-//! line (a flat face). Each candidate belongs to one feature of the
-//! outline: a segment's interior or a corner between two segments.
+//! candidates against a disc (a knife edge or a roller), against a line (a
+//! flat face) and against another profile. Each candidate belongs to one
+//! feature of the outline: a segment's interior or a corner between two
+//! segments.
 //! - **Inside**: a point is inside the material when it lies against the
 //!   outward normal at the outline's nearest point to it. At a corner that
 //!   normal is both segments' together, which tells a convex corner (the
@@ -32,6 +33,37 @@
 //!   segment's lowest point (a convex arc's or a curve's), and each carries
 //!   force where it is a lowest point of the outline along the face's
 //!   normal.
+//!
+//! - **Against another profile** in a parallel plane (a Geneva wheel and
+//!   its pin, a ratchet and its pawl, gear teeth), the other's outline is
+//!   carried into this one's plane, turned over where the two markers face
+//!   opposite ways. A small tilt between the planes, as a derivative's step
+//!   makes one, projects it there, which changes the contact to second
+//!   order. The candidates, in a fixed order:
+//!   - each corner of either outline against the other outline, pushed
+//!     out through the other's nearest point. A corner carries where it
+//!     faces the push: it is convex, and the push comes from between its
+//!     two pieces' outward normals. A convex corner between two lines
+//!     pressed on a line carries however its faces lie: two lines meet only
+//!     at corners, so a face pressed flat, or tipped into the other, is
+//!     carried by the corners at its ends. Where two corners meet, the first
+//!     outline's carries;
+//!   - each pair of pieces, one from each outline (but two lines, or two
+//!     concave arcs, which never face each other): where the two come
+//!     closest along a common normal, their outward normals opposite there.
+//!     Lines, arcs and circles meet in closed form; a curve is searched
+//!     over its places, as for its nearest point, and a curve against a
+//!     curve near its place lying deepest in the other. Pieces farther
+//!     apart than a piece's size are not searched, and carry nothing. A pair carries where both
+//!     points lie within their pieces, and, when they overlap, where each
+//!     point lies inside the other outline with the other piece its nearest
+//!     feature there: an outline pressed into another is pushed out through
+//!     the nearest side, never across it. A pair that does not carry
+//!     reports no overlap.
+//!
+//!   The integrator's contact-event control watches one depth for the
+//!   contact: the deepest of the corners and the carrying pairs, which is
+//!   continuous where one feature hands the contact on to the next.
 //!
 //! A candidate outside its region reports its geometric overlap without
 //! force (share 0), so every candidate's overlap stays continuous for the
@@ -53,6 +85,10 @@
 //!   face, a notch a roller sits in) as two segments;
 //! - an offset that turns back on itself (a curve bent tighter than its
 //!   distance) is not a cam's outline, and nothing here cuts its loop off.
+
+mod pair;
+
+pub(crate) use pair::Map2;
 
 use std::cell::RefCell;
 use std::f64::consts::TAU;
@@ -644,10 +680,14 @@ impl Piece {
     }
 }
 
-/// A profile's outline: its pieces end to end, counter-clockwise.
+/// A profile's outline: its pieces end to end, counter-clockwise; its
+/// corners (`Outline::corner`) and a circle round each piece, worked out
+/// once.
 #[derive(Debug, Clone)]
 pub(crate) struct Outline {
     pieces: Vec<Piece>,
+    corners: Vec<(DVec2, DVec2, DVec2)>,
+    bounds: Vec<(DVec2, f64)>,
 }
 
 /// One contact candidate in the profile's plane.
@@ -749,7 +789,7 @@ impl Outline {
         }
         match pieces.as_slice() {
             [] => return Err("a cam profile needs at least one segment"),
-            [Piece::Circle { .. }] => return Ok(Self { pieces }),
+            [Piece::Circle { .. }] => return Ok(Self::of(pieces)),
             [_] => {}
             many if many
                 .iter()
@@ -790,7 +830,27 @@ impl Outline {
         if area < 0.0 {
             pieces = pieces.into_iter().rev().map(Piece::reversed).collect();
         }
-        Ok(Self { pieces })
+        Ok(Self::of(pieces))
+    }
+
+    /// The outline of its oriented pieces.
+    fn of(pieces: Vec<Piece>) -> Self {
+        let n = pieces.len();
+        let corners = match pieces.as_slice() {
+            [Piece::Circle { .. }] | [Piece::Curve { closed: true, .. }] => Vec::new(),
+            _ => (0..n)
+                .map(|k| {
+                    let (before, after) = (&pieces[(k + n - 1) % n], &pieces[k]);
+                    (after.start(), -before.tangents().1, after.tangents().0)
+                })
+                .collect(),
+        };
+        let bounds = pieces.iter().map(Piece::bound).collect();
+        Self {
+            pieces,
+            corners,
+            bounds,
+        }
     }
 
     /// Candidates per outline: one per piece, then one per corner.
@@ -800,10 +860,7 @@ impl Outline {
 
     /// Its corners, one where each piece starts: none on one closed curve.
     fn corners(&self) -> usize {
-        match self.pieces.as_slice() {
-            [Piece::Circle { .. }] | [Piece::Curve { closed: true, .. }] => 0,
-            pieces => pieces.len(),
-        }
+        self.corners.len()
     }
 
     /// Whether `p` is inside the material (see the module notes).
@@ -834,9 +891,7 @@ impl Outline {
     /// leaving it along the piece before and the piece after. Its outward
     /// normal is the two pieces' together, `right(ahead − back)`.
     fn corner(&self, k: usize) -> (DVec2, DVec2, DVec2) {
-        let before = &self.pieces[(k + self.pieces.len() - 1) % self.pieces.len()];
-        let after = &self.pieces[k];
-        (after.start(), -before.tangents().1, after.tangents().0)
+        self.corners[k]
     }
 
     /// The candidates against a disc of `radius` centred at `p` (a knife

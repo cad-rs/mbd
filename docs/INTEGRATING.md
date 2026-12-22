@@ -387,9 +387,9 @@ face box-box (its face contact spreads over the clipped overlap).
     evaluation: a four-piece spline about 2–4 µs, its samples worked out
     once when the profile is first met.
   - A profile touches a point (a knife edge), a sphere (a roller, centred
-    in the cam's plane) or a plane (a flat-faced follower, its normal taken
-    in the cam's plane). A profile against a capsule, a box or another
-    profile is `contact_unsupported`. An outline that does not close, a
+    in the cam's plane), a plane (a flat-faced follower, its normal taken
+    in the cam's plane) or another profile (below). A profile against a
+    capsule or a box is `contact_unsupported`. An outline that does not close, a
     segment that is not one of those curves, a closed curve among others,
     or a spline whose knots do not fit its control points, is
     `bad_force_element`.
@@ -399,6 +399,35 @@ face box-box (its face contact spreads over the clipped overlap).
     sides. So a tangent join hands the contact on without counting it
     twice, a roller in a concave notch presses on both flanks, and a face
     rests on the outline's lowest points.
+  - **Profile against profile**: two outlines in parallel planes, as a
+    planar mechanism has them (Inventor's 2D contact, SolidWorks Motion's
+    curve-to-curve contact, Adams' curve-to-curve contact). It covers a
+    Geneva wheel and its pin, a ratchet and its pawl, gear teeth, and a
+    cam driving a profiled follower.
+    - The second profile is carried into the first's plane, turned over
+      where the markers' Z axes are opposite. The contact acts at the
+      height midway between the two markers.
+    - Candidates: every corner of either outline against the other
+      outline, and every pair of pieces along their common normal. Two
+      lines meet only at corners, so a face pressed flat on a face is
+      carried by the corners at its ends.
+    - A corner carries where it faces its push. A pair carries where both
+      of its points lie within their pieces, and, when they overlap, each
+      lies inside the other outline with the other piece the nearest
+      feature there. An outline pressed into another is pushed out through
+      the nearest side, never across it.
+    - Lines, arcs and circles meet in closed form. gcs's other curves are
+      searched over their samples as above. A curve against a curve is
+      searched near its sample lying deepest in the other, each probe a
+      nearest-point search on the other.
+    - Pieces whose circles lie farther apart than a piece's size are not
+      searched: a NURBS circle against a NURBS cam costs about 0.5 ms a
+      step, a NURBS pin in a Geneva wheel about 0.1 ms.
+    - A circle drawn as a profile rides a cam exactly as the sphere roller
+      of its radius does (to 1e-15 m).
+    - Planes more than 60° apart are `degenerate_force`. A smaller tilt
+      projects the second outline onto the first's plane: the derivative
+      steps of the static and modal solves make such tilts.
   - Friction, rolling and spin act as on any contact.
   - A static sweep follows the cam down as well as up. Where the cam
     falls away, the solve starts with the follower clear of it and

@@ -73,7 +73,7 @@ use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::body::MarkerId;
-use crate::cam::{Outline, ProfileSegment, Touch};
+use crate::cam::{Map2, Outline, ProfileSegment, Touch};
 use crate::dynamics::point_force;
 use crate::error::{codes, MbdError};
 use crate::force::{ForceElement, ForceId};
@@ -126,8 +126,13 @@ pub enum ContactGeometry {
     /// curves (lines, arcs, ellipse arcs, splines and offsets, or one closed
     /// curve: a circle, an ellipse, a closed spline) in the marker's XY plane,
     /// extruded along its Z without end, material inside. It touches a
-    /// point or a sphere (knife-edge and roller followers) and a plane (a
-    /// flat-faced follower, its normal taken in the profile's plane).
+    /// point or a sphere (knife-edge and roller followers), a plane (a
+    /// flat-faced follower, its normal taken in the profile's plane) and
+    /// another profile in a parallel plane (a profiled follower, a Geneva
+    /// wheel's pin, a ratchet's pawl, a gear's teeth; [`crate::cam`]). Two
+    /// profiles touch at the height midway between their markers, in a
+    /// planar mechanism: their markers' Z axes parallel or opposite
+    /// (within [`PARALLEL`]).
     Profile {
         marker: MarkerId,
         segments: Vec<ProfileSegment>,
@@ -977,9 +982,43 @@ fn swept_swept(
     })
 }
 
-/// Every candidate point of one contact element, in a stable order;
-/// `None` when two swept shapes' axes meet.
-fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
+/// How far from parallel two touching profiles' planes may lie: the
+/// cosine of the angle between their markers' Z axes, at least (60°).
+/// The planes of a planar mechanism are parallel; a small tilt, as a
+/// derivative's step makes one, projects the second outline onto the
+/// first's plane.
+pub const PARALLEL: f64 = 0.5;
+
+/// Why a contact's candidates are undefined.
+enum Degenerate {
+    /// Two swept shapes' axes meet: no normal.
+    AxesMeet,
+    /// Two profiles' planes are not parallel.
+    Tilted,
+}
+
+/// Two profiles in parallel planes: the second's outline carried into
+/// the first's plane, the candidates at the height midway between them.
+fn profile_profile(
+    (oa, aa, la): (DVec3, &[DVec3; 3], &Outline),
+    (ob, ab, lb): (DVec3, &[DVec3; 3], &Outline),
+) -> Result<Vec<Candidate>, Degenerate> {
+    let in_a = |v: DVec3| DVec2::new(v.dot(aa[0]), v.dot(aa[1]));
+    let map = Map2::new(in_a(ab[0]), in_a(ab[1]), in_a(ob - oa));
+    if map.determinant().abs() < PARALLEL {
+        return Err(Degenerate::Tilted);
+    }
+    let w = 0.5 * (ob - oa).dot(aa[2]);
+    Ok(la
+        .against_profile(lb, map)
+        .iter()
+        .map(|t| profile_candidate(oa, aa, w, t, 1.0))
+        .collect())
+}
+
+/// Every candidate point of one contact element, in a stable order, or
+/// why there is none.
+fn candidates(first: &Placed, second: &Placed) -> Result<Vec<Candidate>, Degenerate> {
     let flip = |mut c: Vec<Candidate>| {
         for candidate in &mut c {
             candidate.normal = -candidate.normal;
@@ -992,9 +1031,9 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
             if *a != *b {
                 out.push(sphere_plane(*b, *radius, *p, *n));
             }
-            Some(out)
+            Ok(out)
         }
-        (Placed::Box { center, axes, half }, Placed::Plane { p, n }) => Some(
+        (Placed::Box { center, axes, half }, Placed::Plane { p, n }) => Ok(
             corners(*center, axes, *half)
                 .iter()
                 .map(|c| sphere_plane(*c, 0.0, *p, *n))
@@ -1017,9 +1056,9 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
                 axes: *axes,
                 half: *half,
             };
-            Some(box_box(&cuboid(c1, a1, h1), &cuboid(c2, a2, h2)))
+            Ok(box_box(&cuboid(c1, a1, h1), &cuboid(c2, a2, h2)))
         }
-        (Placed::Swept { a, b, radius }, Placed::Box { center, axes, half }) => Some(if a == b {
+        (Placed::Swept { a, b, radius }, Placed::Box { center, axes, half }) => Ok(if a == b {
             vec![sphere_box(*a, *radius, *center, axes, *half)]
         } else {
             capsule_box(*a, *b, *radius, *center, axes, *half)
@@ -1028,7 +1067,7 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
             // A sphere or a point (the pairing gate admits no capsule):
             // the disc it cuts from the profile's plane.
             let (centre, w) = in_profile(*origin, axes, *a);
-            Some(
+            Ok(
                 outline
                     .against_disc(centre, *radius)
                     .iter()
@@ -1039,7 +1078,7 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
         (Placed::Profile { origin, axes, outline }, Placed::Plane { p, n }) => {
             let (o, w) = in_profile(*origin, axes, *p);
             let across = DVec2::new(n.dot(axes[0]), n.dot(axes[1]));
-            Some(if across.length() > 1e-12 {
+            Ok(if across.length() > 1e-12 {
                 outline
                     .against_face(o, across.normalize())
                     .iter()
@@ -1058,6 +1097,18 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
                     .collect()
             })
         }
+        (
+            Placed::Profile {
+                origin: oa,
+                axes: aa,
+                outline: la,
+            },
+            Placed::Profile {
+                origin: ob,
+                axes: ab,
+                outline: lb,
+            },
+        ) => profile_profile((*oa, aa, la), (*ob, ab, lb)),
         (Placed::Plane { .. }, Placed::Swept { .. } | Placed::Box { .. } | Placed::Profile { .. })
         | (Placed::Box { .. }, Placed::Swept { .. })
         | (Placed::Profile { .. }, Placed::Swept { .. }) => candidates(second, first).map(flip),
@@ -1072,7 +1123,9 @@ fn candidates(first: &Placed, second: &Placed) -> Option<Vec<Candidate>> {
                 b: b2,
                 radius: r2,
             },
-        ) => Some(vec![swept_swept((*a1, *b1, *r1), (*a2, *b2, *r2))?]),
+        ) => swept_swept((*a1, *b1, *r1), (*a2, *b2, *r2))
+            .map(|c| vec![c])
+            .ok_or(Degenerate::AxesMeet),
         _ => unreachable!("validation admits only the supported pairs"),
     }
 }
@@ -1088,7 +1141,10 @@ pub(crate) fn supported(
     let follower = |g: &ContactGeometry| {
         matches!(
             g,
-            ContactGeometry::Point { .. } | ContactGeometry::Sphere { .. } | ContactGeometry::Plane { .. }
+            ContactGeometry::Point { .. }
+                | ContactGeometry::Sphere { .. }
+                | ContactGeometry::Plane { .. }
+                | ContactGeometry::Profile { .. }
         )
     };
     match (first.class(), second.class()) {
@@ -1096,10 +1152,10 @@ pub(crate) fn supported(
             "two planes are unbounded half-spaces: unless parallel they overlap without bound, so there is no penetration to push back",
         ),
         (Profile, _) if !follower(second) => Err(
-            "a cam profile touches a point, a sphere or a plane (knife-edge, roller and flat-faced followers)",
+            "a cam profile touches a point, a sphere, a plane or another profile (knife-edge, roller, flat-faced and profiled followers)",
         ),
         (_, Profile) if !follower(first) => Err(
-            "a cam profile touches a point, a sphere or a plane (knife-edge, roller and flat-faced followers)",
+            "a cam profile touches a point, a sphere, a plane or another profile (knife-edge, roller, flat-faced and profiled followers)",
         ),
         _ => Ok(()),
     }
@@ -1125,15 +1181,23 @@ fn resolve(
         place(problem, params, vel, first),
         place(problem, params, vel, second),
     );
-    candidates(&placed.0, &placed.1).ok_or_else(|| {
-        MbdError::new(
+    candidates(&placed.0, &placed.1).map_err(|why| match why {
+        Degenerate::AxesMeet => MbdError::new(
             codes::DEGENERATE_FORCE,
             format!(
                 "contact {} ({name}): the two geometries' axes meet, so the contact normal is undefined",
                 id.0
             ),
             "separate the geometries, or lower the stiffness so they cannot pass through each other",
-        )
+        ),
+        Degenerate::Tilted => MbdError::new(
+            codes::DEGENERATE_FORCE,
+            format!(
+                "contact {} ({name}): the two cam profiles' planes are not parallel, so their outlines do not meet in one plane",
+                id.0
+            ),
+            "two profiles touch in a planar mechanism: keep their markers' Z axes parallel",
+        ),
     })
 }
 
@@ -1294,6 +1358,22 @@ pub(crate) fn watched(
                 .max_by(|a, b| a.depth.total_cmp(&b.depth))
                 .expect("a box pair has its slots");
             out.push(watch(deepest));
+        } else if let (ContactGeometry::Profile { segments: sa, .. }, ContactGeometry::Profile { segments: sb, .. }) =
+            (first, second)
+        {
+            // One depth: the deepest corner or carrying pair (`cam`'s
+            // notes); none only where no corner is and no pair can carry:
+            // two discs with one centre, the normal undefined.
+            let corners = Outline::shared(sa)
+                .and_then(|a| Outline::shared(sb).map(|b| a.corner_candidates(&b)))
+                .expect("validated profiles");
+            let deepest = points
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| *i < corners || c.share > 0.0)
+                .map(|(_, c)| c)
+                .max_by(|a, b| a.depth.total_cmp(&b.depth));
+            out.push(deepest.map_or((-1.0, 0.0), watch));
         } else {
             out.extend(points.iter().map(watch));
         }

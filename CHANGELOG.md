@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+### Profile against profile
+
+- **A cam profile touches another profile** in a parallel plane:
+  Inventor's 2D contact, and SolidWorks Motion's and Adams'
+  curve-to-curve contact. It covers a Geneva wheel and its pin, a ratchet
+  and its pawl, gear teeth, and a cam driving a profiled follower.
+  - The second outline is carried into the first's plane, turned over
+    where the markers face opposite ways. The contact acts midway between
+    the markers.
+  - Planes more than 60° apart are `degenerate_force`. A smaller tilt,
+    as the static and modal solves' derivative steps make, projects the
+    second outline onto the first's plane.
+- **Candidates**: every corner of either outline against the other
+  outline, and every pair of pieces along their common normal. Lines,
+  arcs and circles meet in closed form; gcs's other curves are searched
+  over their samples, a curve against a curve included.
+  - A corner carries where it faces its push. A corner between two lines
+    pressed on a line always carries: a face pressed flat is carried by
+    the corners at its ends.
+  - A pair carries where both points lie within their pieces and, when
+    they overlap, each lies inside the other outline with the other piece
+    the nearest feature there. So an outline pressed into another is
+    pushed out through the nearest side.
+- The contact-event control watches one depth per profile pair: the
+  deepest corner or carrying pair. It stays continuous where the contact
+  passes from one feature to the next.
+- Cost: pieces farther apart than a piece's size are not searched, and a
+  curve against a curve is searched near its sample lying deepest in the
+  other. A Geneva wheel against a circle pin runs 3 300 steps in 0.13 s,
+  against a NURBS pin in 0.4 s.
+  - Newton's steps on the two common-normal conditions were tried and
+    dropped: where the outlines overlap, the curves' crossings satisfy
+    both conditions too, and the steps slid there.
+- An outline's corners are worked out once, with the outline. Cams
+  against rollers and faces give the same numbers, bit for bit.
+- Fixed: the contact-event control could panic. It would clamp a step
+  between the minimum step and 0.9 of a step just above the minimum.
+- Tier A (`tests/profile_pair_benchmarks.rs`):
+  - a circle drawn as a profile rides a cam as the sphere roller does, to
+    1e-15 m: either first, its marker turned over; and to 3.4e-13 m on an
+    eccentric cam's closed form;
+  - a pin in a right-angled notch on both flanks, a square on a bench on
+    its two corners, a square on its point, a pin in a round seat;
+  - gcs's curves: a NURBS pin on a NURBS circle, in the seat and on the
+    bench, and an ellipse on the bench by its support;
+  - a Geneva wheel follows its kinematics to 6.2e-5 rad (a 1 µm clearance
+    and the contact's compliance), its peak rate `(√2 + 1)·ω` to 1e-3;
+  - the gates.
+- Tier C against Chrono, whose 2D contact is path against path:
+  - the roller cases again with the roller as a circle profile, and as a
+    NURBS against the NURBS cam: as close as the sphere roller;
+  - `geneva`, a Geneva drive: the wheel's angle agrees to 1.4e-8, its flat
+    peak rate to 6.3e-5.
+- Breaking, Rust only: none beyond the joint efforts'. A pair that was
+  `contact_unsupported` now has a model.
+
 ### Joint efforts
 
 - **`ForceElement::JointEffort { joint, slot, effort }`**: a torque or

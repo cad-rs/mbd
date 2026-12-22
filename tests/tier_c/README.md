@@ -34,8 +34,8 @@ micromamba create -r <root> -p <env> -c projectchrono -c conda-forge pychrono=10
 ```
 
 The export writes the Chrono scenes (`<case>.chrono.json`, listed in
-`chrono.txt`) next to the MJCF files; the twenty-two cases take about
-ten minutes, most of it the four cams.
+`chrono.txt`) next to the MJCF files; the twenty-three cases take about
+twelve minutes, most of it the four cams and the Geneva drive.
 
 ## What is compared
 
@@ -464,6 +464,40 @@ shifts a flat maximum. Getting under the 5e-6 tolerance takes 512 arcs,
 and with that many Chrono 10.0.0's Bullet path collision ran for 50
 minutes without finishing one case (each case with a few arcs takes two).
 Those curves rest on the closed forms of Tier A (`tests/cam_benchmarks.rs`).
+
+**Profile against profile.** In Chrono every one of these contacts is
+already two 2D paths, so two cams of this crate's on both sides go against
+the same references:
+- The two roller cases run again with the roller drawn as a circle
+  profile (`cases::with_profile_rollers`), so that a cam profile touches
+  a profile. Then they run once more with both circles as NURBS: the
+  eccentric case curve against curve, the tangent cam's lines and arcs
+  against a curve. Each agrees with Chrono as the sphere roller does:
+  ≤ 9.4e-7 on the eccentric cam and ≤ 1.3e-5 on the tangent cam.
+- `geneva` is a Geneva drive.
+  - A flywheel crank (2 kg, 0.01 kg·m²) turns freely from 2π rad/s about
+    a point `a·√2` from the wheel's axis, `a` = 50 mm. Its pin is a circle
+    of radius 5 mm at radius `a`.
+  - The pin enters a slot of a four-slot wheel (0.2 kg, 1e-4 kg·m², free
+    on its revolute). The slots are 50 µm wider than the pin, down to
+    radius 12 mm, with the rim of radius `a` between them. The pin turns
+    the wheel a quarter turn back.
+  - The contact is linear (1e6 N/m, damped at ζ = 0.2 for the wheel's
+    inertia at the pin) and frictionless.
+  - It runs again with the pin as a NURBS.
+
+  | quantity | Chrono 10.0.0 | as a NURBS |
+  |---|---|---|
+  | wheel angle at the pin's mid-travel | 1.4e-8 | 1.4e-8 |
+  | wheel angle at the pin's exit | 2.3e-9 | 2.3e-9 |
+  | the wheel's peak rate | 6.3e-5 | 1.7e-6 |
+  | the crank's turn after 0.5 s | 2.8e-7 | 2.8e-7 |
+
+  The tolerance is 2e-4. The peak rate comes while the pin crosses the
+  clearance to the slot's other flank, with the wheel coasting meanwhile.
+  The peak is flat, and small differences in how the pin lands on the
+  other flank move it. For the same reason, when the peak comes is not
+  compared.
 
 ## Modal analysis
 

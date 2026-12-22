@@ -681,6 +681,12 @@ fn tier_c_contact_matches_mujoco_macroscopically() {
 /// The eccentric cams run again with their circle drawn as a closed
 /// rational NURBS (`cases::with_nurbs_cams`), the same curve through gcs's
 /// general curve code, against the same Chrono references and tolerance.
+/// The rollers run again as circle profiles (`cases::with_profile_rollers`),
+/// a profile against a profile as Chrono has them, and then with both
+/// circles as NURBS. They agree as the sphere does. The Geneva drive
+/// (`cases::cam_cases`), a pin profile in a slotted wheel's profile, agrees
+/// to ≤ 6.3e-5: the wheel's angle to 1.4e-8 and its flat peak rate to
+/// 6.3e-5.
 #[test]
 fn tier_c_contact_matches_chrono_macroscopically() {
     let mut failures = Vec::new();
@@ -690,8 +696,12 @@ fn tier_c_contact_matches_chrono_macroscopically() {
         };
         let reference = load(&format!("chrono/{}", case.name));
         let nurbs = cases::with_nurbs_cams(&case.system);
+        let rollers = cases::with_profile_rollers(&case.system);
+        let both = rollers.as_ref().and_then(cases::with_nurbs_cams);
         let runs = std::iter::once((String::new(), case.system.clone()))
-            .chain(nurbs.map(|sys| (" (as a NURBS)".to_string(), sys)));
+            .chain(nurbs.map(|sys| (" (as a NURBS)".to_string(), sys)))
+            .chain(rollers.map(|sys| (" (roller as a profile)".to_string(), sys)))
+            .chain(both.map(|sys| (" (roller as a profile, both as NURBS)".to_string(), sys)));
         for (label, system) in runs {
             for (what, a, b) in measured_on(&system, &case, &reference) {
                 let relative = (a - b).abs() / b.abs();

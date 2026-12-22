@@ -981,7 +981,7 @@ pub fn simulate(
                 if let Some(located) = located {
                     stats.rejected += 1;
                     retried = true;
-                    h = located.clamp(settings.min_step, 0.9 * h_step);
+                    h = located.min(0.9 * h_step).max(settings.min_step);
                     continue;
                 }
                 match control(settings, &point, &next, h_step) {

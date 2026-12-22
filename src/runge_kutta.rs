@@ -281,7 +281,7 @@ pub fn simulate_runge_kutta(sys: &System, times: &[f64], settings: &RungeKuttaSe
                 if let Some(located) = located {
                     stats.rejected += 1;
                     retried = true;
-                    h = located.clamp(settings.min_step, 0.9 * h_step);
+                    h = located.min(0.9 * h_step).max(settings.min_step);
                     continue;
                 }
                 // The step the error asks for next (the fixed step without

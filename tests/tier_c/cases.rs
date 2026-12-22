@@ -1825,7 +1825,144 @@ pub fn cam_cases() -> Vec<ContactCase> {
         cam_case("cam_tangent_roller", tangent_cam(), 0.04, Roller, 5e-5),
         cam_case("cam_eccentric_flat", eccentric_cam(), 0.03, Flat, 5e-6),
         cam_case("cam_arc_flat", arc_cam(), 0.04, Flat, 5e-6),
+        geneva(),
     ]
+}
+
+/// A Geneva drive: a flywheel crank (body 2) turning freely about
+/// `(−C, 0)` carries a pin (a circle profile) at radius `a`, centres
+/// `C = a·√2` apart; the pin enters a slot of a four-slot wheel (body 3,
+/// free about the origin, slots 50 µm wider than the pin, its rim of
+/// radius `a` between them) and turns it a quarter turn back. Both are
+/// profiles, so it is two of Chrono's 2D paths against each other, as the
+/// cams are; the pin as a NURBS too (`with_nurbs_cams`).
+fn geneva() -> ContactCase {
+    use glam::DVec2;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    let (a, pin, k) = (0.05, 0.005, 1.0e6);
+    let centres = a * 2.0_f64.sqrt();
+    let mut sys = System::new("geneva");
+    ground(&mut sys);
+    link(&mut sys, 2, 2.0, DVec3::ZERO, DVec3::new(0.005, 0.005, 0.01), DVec3::new(-centres, 0.0, 0.0), DQuat::from_rotation_z(GENEVA_START));
+    sys.bodies.get_mut(&BodyId(2)).unwrap().angular_velocity = DVec3::new(0.0, 0.0, GENEVA_RATE);
+    link(&mut sys, 3, 0.2, DVec3::ZERO, DVec3::splat(1.0e-4), DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 1, 1, DVec3::new(-centres, 0.0, 0.0), DQuat::IDENTITY);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 3, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 4, 3, DVec3::ZERO, DQuat::IDENTITY);
+    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+    joint(&mut sys, 2, JointKind::Revolute, 3, 4);
+    // The wheel's slots, half-width `half`, down to radius 0.012; its rim
+    // between them.
+    let half = pin + 25.0e-6;
+    let reach = (a * a - half * half).sqrt();
+    let edge = (half / a).asin();
+    let mut wheel = Vec::new();
+    for s in 0..4 {
+        let theta = FRAC_PI_4 + s as f64 * FRAC_PI_2;
+        let u = DVec2::new(theta.cos(), theta.sin());
+        let v = DVec2::new(-u.y, u.x);
+        let (p1, p2, p3, p4) = (reach * u - half * v, 0.012 * u - half * v, 0.012 * u + half * v, reach * u + half * v);
+        wheel.push(ProfileSegment::line(p1, p2));
+        wheel.push(ProfileSegment::line(p2, p3));
+        wheel.push(ProfileSegment::line(p3, p4));
+        wheel.push(ProfileSegment::arc(DVec2::ZERO, a, theta + edge, theta + FRAC_PI_2 - edge));
+    }
+    // The wheel's inertia as a mass at the pin's mean radius from its axis.
+    let at_pin = 1.0e-4 / (0.03 * 0.03);
+    sys.add_force(ForceElement::Contact {
+        id: ForceId(10),
+        name: "pin in slot".into(),
+        first: ContactGeometry::Profile {
+            marker: MarkerId(2),
+            segments: vec![ProfileSegment::circle(DVec2::new(a, 0.0), pin)],
+        },
+        second: ContactGeometry::Profile {
+            marker: MarkerId(4),
+            segments: wheel,
+        },
+        impact: Impact {
+            stiffness: k,
+            exponent: 1.0,
+            damping: 2.0 * 0.2 * (k * at_pin).sqrt(),
+            damping_depth: 1.0e-9,
+        },
+        friction: None,
+    })
+    .unwrap();
+    ContactCase {
+        name: "geneva",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: geneva_index,
+        tolerance: 0.0,
+        linearize_at: None,
+        chrono: Some(2e-4),
+        same_law_only: &[],
+    }
+}
+
+/// The Geneva crank's angle at the start (the pin 0.2 rad short of its
+/// slot) and its turning speed (rad/s).
+const GENEVA_START: f64 = -std::f64::consts::FRAC_PI_4 - 0.2;
+const GENEVA_RATE: f64 = 2.0 * std::f64::consts::PI;
+
+/// The Geneva wheel's angle where the crank has turned to the middle of
+/// the pin's travel in the slot and to its exit, its highest rate (through
+/// the parabola on the samples about it), and the crank's own turn at the
+/// end (what the wheel took out of it and gave back). Not when the rate
+/// peaks: at mid-travel the pin crosses the slot's clearance to the other
+/// flank, the wheel coasting meanwhile, so the peak is flat.
+fn geneva_index(t: &Track) -> Vec<(&'static str, f64)> {
+    use std::f64::consts::FRAC_PI_4;
+    let turned = |body: u64| -> Vec<f64> {
+        let mut angle = 0.0;
+        std::iter::once(0.0)
+            .chain((1..t.times.len()).map(|k| {
+                angle += t.turn(body, k - 1, k).z;
+                angle
+            }))
+            .collect()
+    };
+    let (crank, wheel) = (turned(2), turned(3));
+    let at_crank = |target: f64| {
+        let k = crank.iter().position(|c| *c >= target).expect("the crank turns that far");
+        let s = (target - crank[k - 1]) / (crank[k] - crank[k - 1]);
+        wheel[k - 1] + s * (wheel[k] - wheel[k - 1])
+    };
+    let rate: Vec<f64> = (1..t.times.len()).map(|k| (wheel[k] - wheel[k - 1]) / (t.times[k] - t.times[k - 1])).collect();
+    let top = (1..rate.len() - 1).max_by(|&a, &b| rate[a].abs().total_cmp(&rate[b].abs())).unwrap();
+    let (r0, r1, r2) = (rate[top - 1].abs(), rate[top].abs(), rate[top + 1].abs());
+    let s = 0.5 * (r0 - r2) / (r0 - 2.0 * r1 + r2);
+    vec![
+        ("wheel at mid-travel", at_crank(-GENEVA_START)),
+        ("wheel at exit", at_crank(-GENEVA_START + FRAC_PI_4)),
+        ("peak wheel rate", r1 - 0.25 * (r0 - r2) * s),
+        ("crank turn", *crank.last().unwrap()),
+    ]
+}
+
+/// `sys` with each roller (a sphere on a cam profile) drawn as a circle
+/// profile of its radius on its marker; `None` if it has no roller.
+pub fn with_profile_rollers(sys: &System) -> Option<System> {
+    let mut out = sys.clone();
+    let mut any = false;
+    for force in out.forces.values_mut() {
+        if let ForceElement::Contact { first, second, .. } = force {
+            let cam = matches!(first, ContactGeometry::Profile { .. }) || matches!(second, ContactGeometry::Profile { .. });
+            for g in [first, second] {
+                if let (true, ContactGeometry::Sphere { marker, radius }) = (cam, &*g) {
+                    *g = ContactGeometry::Profile {
+                        marker: *marker,
+                        segments: vec![ProfileSegment::circle(glam::DVec2::ZERO, *radius)],
+                    };
+                    any = true;
+                }
+            }
+        }
+    }
+    any.then_some(out)
 }
 
 /// What rides on a cam case's cam: a roller of radius [`ROLLER`] centred
