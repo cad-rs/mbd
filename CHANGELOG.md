@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.20.0 (2026-12-23)
+
+Meshes in contact, faster small models, a fix.
+- **Meshes in contact.** The boundary moves: a mesh is numbers and in
+  scope, while B-rep and mesh files stay the consumer's.
+  - `ContactGeometry::Convex` is a point set's convex hull, as mesh
+    contact is in MuJoCo and Simscape Multibody.
+  - `ContactGeometry::Mesh` is a closed triangle mesh, convex or not. It
+    touches through its vertices under a pressure law, as node contact
+    does in RecurDyn and MotionSolve.
+  - Tier C against MuJoCo's mesh geoms and Chrono's convex hulls and
+    triangle meshes.
+- **Faster small models**: Dormand–Prince 1.6 to 2.5 times, HHT-α 1.1 to
+  1.8 times. The results are bit-identical.
+- **Fixed**: a run could hang when the contact events held the step at
+  its minimum.
+- **Measured**: the crate's linear algebra against faer
+  (`docs/PERFORMANCE.md`), which is not adopted.
+- **Every earlier result is unchanged to the bit.** For Rust only,
+  `ContactGeometry` has two more variants, so an exhaustive `match` on it
+  needs arms for them. Documents written by 0.19 read unchanged.
 
 ### The linear algebra measured against faer
 
