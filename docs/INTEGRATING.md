@@ -339,19 +339,47 @@ for a rotation, N for a translation. What an adapter needs to know:
 
 `ForceElement::Contact` is penalty contact between two geometries placed by
 markers (`ContactGeometry`): a point, a sphere, a capsule, a box, a
-convex polyhedron or a plane. Every pair is modelled except two planes.
-B-rep contact belongs in your code, which can map its geometry onto these:
-a ball to a sphere, a shaft to a capsule, a table to a plane, and any
-other part to a convex polyhedron.
+convex polyhedron, a closed triangle mesh or a plane. Every pair is
+modelled except two planes and a mesh against a point. B-rep contact
+belongs in your code, which can map its geometry onto these: a ball to a
+sphere, a shaft to a capsule, a table to a plane, and any other part to a
+mesh or its convex hull. Reading mesh files stays with you.
 - **A convex polyhedron** (`Convex { marker, vertices }`) is the convex
   hull of the points, in the marker's frame. Give it your tessellation's
   vertices: its hull is what touches, as mesh contact does in MuJoCo and
-  Simscape Multibody. A part with a hollow or a re-entrant corner (a
-  bracket, a U-channel) is several polyhedra, one contact element each.
-  Reading mesh files stays with you.
+  Simscape Multibody.
 - It rests on a plane on its corners, each a contact point with the full
   law, as a box on its eight; it meets a box or another polyhedron as two
   boxes meet. A box is the faster of the two for a box.
+- **A mesh** (`Mesh { marker, vertices, triangles }`) is a closed
+  triangle mesh, convex or not (a bracket, a U-channel, a groove): each
+  triangle three vertex indices, anticlockwise seen from outside, every
+  edge shared by two triangles (`bad_force_element` names what is not).
+  It touches through its vertices, node contact as in RecurDyn and
+  MotionSolve's node mode: each vertex pushed out of the other geometry,
+  and two meshes each other's vertices both ways.
+  - **Its law is a pressure**: `Impact`'s stiffness and damping per unit
+    area (N/m² per mᵉ, N·s/m³). Each vertex carries its area facing the
+    contact — a third of each triangle at it, projected onto the contact
+    normal — so a face pressed flat carries exactly its area however it
+    is triangulated, and a finer mesh converges rather than stiffening.
+    For a linear law, `k` is the foundation's modulus over its depth
+    (`E/h`); a ball of radius `R` pressed `δ` into it pushes back with
+    about `π·k·R·δ²`.
+  - **Make it finer than what it touches with.** Nothing between
+    vertices is sensed: a small sphere, an edge or a corner pressing into
+    the middle of a large triangle passes through. Tessellate with a
+    maximum edge length (most kernels take one) below the contact patch's
+    radius, uniform where contact happens; RecurDyn's and MotionSolve's
+    guides ask the same.
+  - A penetration deeper than half the thinnest wall pushes out through
+    the far side (the nearest surface is the way out).
+  - The share follows each vertex's facing, so the law is not quite a
+    potential: an undamped mesh tumbling onto a plane moved its energy by
+    0.1–0.3 % over three impacts. Give it damping, as any real contact.
+  - Cost grows with the vertices: a block of 290 vertices sliding on a
+    floor of 1 300 took 0.8 s for 0.1 s of motion. A box or a convex
+    polyhedron is much cheaper where it will do.
 - **Two planes** are refused (`contact_unsupported`): a plane is an
   unbounded half-space, and two of them overlap without bound unless they
   are parallel, so there is no penetration to push back. A flat part with

@@ -84,7 +84,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Result trajectories / energy / momentum audit | M2 | |
 | Joint friction | M5-1 **done** | Commercial staple but mathematically dirty (Stribeck); load-dependent, so after reactions |
 | Contact/impact | M5-2 **done**, M5-3 cross-check **done** | Penalty contact on primitives (kernel-neutral); B-rep contact and mesh files are the consumer's |
-| Mesh contact | convex polyhedra after M5 **done**; non-convex closed meshes planned | A mesh is numbers, so it is in scope (decided 2026-12-22): its convex hull against every geometry but a cam profile, as MuJoCo's and Simscape Multibody's mesh contact; next, a closed non-convex mesh's vertices against the other side's surface (RecurDyn's node contact, MotionSolve's semi-analytical contact). Not mesh-to-mesh intersection (Adams' faceted RAPID engine, MotionSolve's mesh-to-mesh): its patches come and go, and contact points here keep their slots |
+| Mesh contact | convex polyhedra and closed meshes after M5 **done** | A mesh is numbers, so it is in scope (decided 2026-12-22): its convex hull against every geometry but a cam profile, as MuJoCo's and Simscape Multibody's mesh contact; a closed mesh, convex or not, through its vertices pressed out of the other side (RecurDyn's node contact, MotionSolve's node mode) under a pressure law over each vertex's area, two meshes both ways. Not mesh-to-mesh intersection (Adams' faceted RAPID engine, MotionSolve's mesh-to-mesh): its patches come and go, and contact points here keep their slots. Tier C against Chrono's triangle meshes |
 | Cam contact | after M5 **done** | A closed outline of `gcs` sketch curves (lines, arcs, ellipse arcs, splines, offsets; a circle, an ellipse or a closed spline alone) against knife-edge, roller and flat-faced followers, and against another such outline in a parallel plane (Inventor's 2D contact, SolidWorks Motion's and Adams' curve-to-curve contact: Geneva wheels, ratchets, gear teeth): a force contact, per-feature regions, no curve constraint (Adams' `CVCV` / `PTCV` are constraints, which stay `gcs`'s); the general curves through gcs's public curve API; Tier C against Chrono's 2D paths |
 | Measures for functions, sensors and outputs (displacement, velocity, angle and angular velocity of one marker relative to another, along its axes) | after M5 **done** | Adams `DX`/`VX`/`AX`/`WX` (I, J, J), SolidWorks Motion's expressions over them: what a force function is of, a sensor watches and a linear plant outputs; `measure` evaluates one at a frame |
 | Sensors (stop a run when a measure crosses a value) | after M5 **done** | Adams `SENSOR`, SolidWorks Motion / Inventor sensors: a force function's `Argument` against a threshold, located in the dynamic step control and in the kinematic and static sweeps |
@@ -466,7 +466,12 @@ Kernel-neutral penalty contact between primitives, as
   sphere or a capsule as against a box; a box or another polyhedron by
   the separating-axis test between convex polyhedra (face normals, and
   the edge pairs whose Gauss-map arcs cross), the clipped face or one
-  edge-pair point. Only two planes have no model,
+  edge-pair point. A closed triangle mesh (added after M5-3, convex or
+  not): each vertex pressed out of the other geometry (a plane, a
+  sphere, a capsule, a box, a convex polyhedron), two meshes each other's
+  vertices both ways (nearest point through a bounding-volume tree, the
+  side from angle-weighted pseudo-normals), under a pressure law: a
+  vertex carries its area facing the contact. Only two planes have no model,
   by design: two unbounded half-spaces overlap without bound unless
   parallel (MuJoCo has no plane-plane pair either); the refusal names a
   box as the flat part with an extent.
@@ -548,7 +553,8 @@ src/
 ├── force.rs        // force elements (gravity/spring/damper/applied/friction)
 ├── friction.rs     // joint friction: load from the reaction, Stribeck curve (M5-1)
 ├── contact.rs      // penalty contact between primitives + Coulomb friction (M5-2)
-│   └── convex.rs   // convex polyhedra: the hull, the separating-axis test
+│   ├── convex.rs   // convex polyhedra: the hull, the separating-axis test
+│   └── mesh.rs     // closed triangle meshes: node contact, signed distance
 ├── system.rs       // System assembly + stable-order numbering + IC entry
 ├── jet.rs          // second-order jets: residual + Jacobian column + γ from one formulation
 ├── linalg.rs       // dense rank-revealing QR (redundant/conflicting rows, min-norm solves)

@@ -314,6 +314,21 @@ Three Chrono details the runner works around:
 | `house_on_slab` (two convex hulls) | slide distance; time to 90 % of it | 1.0e-4; 4.4e-4 | 1.5e-3 |
 | `sphere_wedge_edge` (a convex hull) | speed after; deflection | 1.9e-5; 2.2e-5 | 2e-4 |
 | `prism_slide` (a hexagonal prism's hull, Chrono only) | slide distance; time to 90 % of it | 1.3e-4; 5.2e-4 | 1.5e-3 |
+| `meshed_block_slide` (a closed triangle mesh, Chrono only) | slide distance; time to 90 % of it | 1.4e-5; 1.1e-4 | 5e-4 |
+
+**Meshes** (`cases::mesh_cases`, Chrono only: MuJoCo collides a mesh as
+its convex hull). A mesh is Chrono's `ChTriangleMeshConnected` in a
+`ChCollisionShapeTriangleMesh`: Bullet's BVH triangle mesh on a ground
+body, GImpact on a moving one, at the 1e-6 margin. This crate's mesh law
+is a pressure over the vertices' areas, Chrono's is points, so each case
+names the area a Chrono point stands for and the scene multiplies the
+pressure's stiffness and damping by it (`cases::chrono_scene_with`). For
+`meshed_block_slide` that is a quarter of the block's bottom, as if it
+rested on four corners; GImpact makes far more points than that, so the
+block sits 0.9 µm deep in Chrono against 25 µm here, which the slide does
+not feel. A ball rolling on a static meshed floor (a 0.5 mm lattice in a
+strip along its path, 50 000 vertices) needs Chrono about 12 minutes; it
+is not among the cases yet.
 | `hertz_impact` (Hertz as is) | restitution; peak penetration; contact duration | 2.1e-6; 1.4e-5; 3.3e-5 | 2e-4 |
 | `rolling_resistance` (NSC) | speed at the end; distance at 0.5 s | 7.9e-4; 7.4e-4 | 2e-3 |
 | `spinning_ball` (NSC) | angle turned; spin at the end | 1.3e-5; 1.5e-5 | 2e-4 |

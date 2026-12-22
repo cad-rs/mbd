@@ -414,6 +414,16 @@ def build(scene):
                 for p in g["vertices"]:
                     points.push_back(vec(p))
                 shape = chrono.ChCollisionShapeConvexHull(material, points)
+            elif g["shape"] == "mesh":
+                # A static mesh on a ground body (Bullet's BVH triangle
+                # mesh), a moving one on a free body (GImpact).
+                mesh = chrono.ChTriangleMeshConnected()
+                coords, indices = mesh.GetCoordsVertices(), mesh.GetIndicesVertices()
+                for p in g["vertices"]:
+                    coords.append(vec(p))
+                for t in g["triangles"]:
+                    indices.append(chrono.ChVector3i(*t))
+                shape = chrono.ChCollisionShapeTriangleMesh(material, mesh, g["body"] is None, False, 0.0)
             elif g["shape"] == "plane":
                 shape = chrono.ChCollisionShapeBox(
                     material, 2.0 * PLANE_HALF, 2.0 * PLANE_HALF, 2.0 * PLANE_THICKNESS
@@ -424,7 +434,7 @@ def build(scene):
             else:
                 raise ValueError(g["shape"])
             # A body's model takes the default margin when its first shape comes.
-            chrono.ChCollisionModel.SetDefaultSuggestedMargin(SHARP_MARGIN if g["shape"] in ("box", "convex") else MARGIN)
+            chrono.ChCollisionModel.SetDefaultSuggestedMargin(SHARP_MARGIN if g["shape"] in ("box", "convex", "mesh") else MARGIN)
             owner_body.AddCollisionShape(shape, shape_frame)
             owner_body.EnableCollision(True)
     if system_kind == "HHT":

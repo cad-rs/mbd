@@ -244,9 +244,13 @@ pub(crate) fn drive<S: Stepper>(
                     }
                     continue;
                 };
+                // Not at the minimum step: neither the step taken nor the
+                // one asked for, which the location clamps to it exactly
+                // (`h_step`, read back from the clock, may round a hair
+                // above it, and the same step was retried forever).
                 let located = events
                     .as_ref()
-                    .filter(|_| h_step > stepping.min_step)
+                    .filter(|_| h > stepping.min_step && h_step > stepping.min_step)
                     .and_then(|e| e.locate(&gaps, &next_gaps, h_step));
                 if let Some(located) = located {
                     stats.rejected += 1;

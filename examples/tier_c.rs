@@ -59,17 +59,22 @@ fn export(dir: &Path) -> Result<(), String> {
     let with_chrono = cases::all()
         .into_iter()
         .filter(|c| c.chrono)
-        .map(|c| (c.name, c.system, c.end, c.hout))
+        .map(|c| (c.name, c.system, c.end, c.hout, None))
         .chain(
             cases::contact_cases()
                 .into_iter()
                 .chain(cases::cam_cases())
                 .chain(cases::wide_face_cases())
                 .filter(|c| c.chrono.is_some())
-                .map(|c| (c.name, c.system, c.end, c.hout)),
+                .map(|c| (c.name, c.system, c.end, c.hout, None)),
+        )
+        .chain(
+            cases::mesh_cases()
+                .into_iter()
+                .map(|(c, area)| (c.name, c.system, c.end, c.hout, Some(area))),
         );
-    for (name, system, end, hout) in with_chrono {
-        let scene = cases::chrono_scene(&system).map_err(|e| format!("{name}: {e}"))?;
+    for (name, system, end, hout, area) in with_chrono {
+        let scene = cases::chrono_scene_with(&system, area).map_err(|e| format!("{name}: {e}"))?;
         let path = dir.join(format!("{name}.chrono.json"));
         std::fs::write(&path, scene).map_err(|e| e.to_string())?;
         chrono.push_str(&format!("{name} {end} {hout}\n"));

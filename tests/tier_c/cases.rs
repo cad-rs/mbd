@@ -1035,6 +1035,152 @@ const WEDGE: (f64, f64) = (1e-3, 2e-4);
 // Chrono: observed 1.3e-4 and 5.2e-4.
 const PRISM_SLIDE_CHRONO: f64 = 1.5e-3;
 
+// ── Meshes ──────────────────────────────────────────────────────────────
+
+/// Closed triangle meshes, against Chrono alone (MuJoCo collides a mesh as
+/// its convex hull): a moving one on the ground. A mesh's law here is a
+/// pressure
+/// (`ContactGeometry::Mesh`), Chrono's mesh contact is points: each case
+/// comes with the area a Chrono contact point stands for, which turns the
+/// pressure law's stiffness and damping into a point's
+/// ([`chrono_scene_with`]).
+pub fn mesh_cases() -> Vec<(ContactCase, f64)> {
+    vec![meshed_block_slide()]
+}
+
+/// The surface of the filled cells of the lattice whose planes lie at
+/// `xs`, `ys`, `zs` (ascending): a closed, outward mesh, every face cut
+/// into the lattice's rectangles (no two filled cells may share only an
+/// edge).
+fn lattice(xs: &[f64], ys: &[f64], zs: &[f64], filled: impl Fn(usize, usize, usize) -> bool) -> (Vec<DVec3>, Vec<[usize; 3]>) {
+    let dims = [xs.len() - 1, ys.len() - 1, zs.len() - 1];
+    let full = |i: isize, j: isize, k: isize| {
+        i >= 0
+            && j >= 0
+            && k >= 0
+            && (i as usize) < dims[0]
+            && (j as usize) < dims[1]
+            && (k as usize) < dims[2]
+            && filled(i as usize, j as usize, k as usize)
+    };
+    let mut index: BTreeMap<[usize; 3], usize> = BTreeMap::new();
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    let mut at = |p: [usize; 3]| {
+        *index.entry(p).or_insert_with(|| {
+            vertices.push(DVec3::new(xs[p[0]], ys[p[1]], zs[p[2]]));
+            vertices.len() - 1
+        })
+    };
+    for i in 0..dims[0] {
+        for j in 0..dims[1] {
+            for k in 0..dims[2] {
+                if !filled(i, j, k) {
+                    continue;
+                }
+                let (si, sj, sk) = (i as isize, j as isize, k as isize);
+                let faces: [(bool, [[usize; 3]; 4]); 6] = [
+                    (!full(si + 1, sj, sk), [[i + 1, j, k], [i + 1, j + 1, k], [i + 1, j + 1, k + 1], [i + 1, j, k + 1]]),
+                    (!full(si - 1, sj, sk), [[i, j, k], [i, j, k + 1], [i, j + 1, k + 1], [i, j + 1, k]]),
+                    (!full(si, sj + 1, sk), [[i, j + 1, k], [i, j + 1, k + 1], [i + 1, j + 1, k + 1], [i + 1, j + 1, k]]),
+                    (!full(si, sj - 1, sk), [[i, j, k], [i + 1, j, k], [i + 1, j, k + 1], [i, j, k + 1]]),
+                    (!full(si, sj, sk + 1), [[i, j, k + 1], [i + 1, j, k + 1], [i + 1, j + 1, k + 1], [i, j + 1, k + 1]]),
+                    (!full(si, sj, sk - 1), [[i, j, k], [i, j + 1, k], [i + 1, j + 1, k], [i + 1, j, k]]),
+                ];
+                for (open, quad) in faces {
+                    if open {
+                        let [a, b, c, d] = quad.map(&mut at);
+                        triangles.push([a, b, c]);
+                        triangles.push([a, c, d]);
+                    }
+                }
+            }
+        }
+    }
+    (vertices, triangles)
+}
+
+/// `n + 1` planes evenly from `from` to `to`.
+fn even(from: f64, to: f64, n: usize) -> Vec<f64> {
+    (0..=n).map(|k| from + (to - from) * k as f64 / n as f64).collect()
+}
+
+/// A contact under a linear pressure law: stiffness `k` (N/m³), damping
+/// `c` (N·s/m³), Coulomb friction μ = 0.3.
+fn pressed(sys: &mut System, first: ContactGeometry, second: ContactGeometry, k: f64, c: f64) {
+    sys.add_force(ForceElement::Contact {
+        id: ForceId(10),
+        name: "contact".into(),
+        first,
+        second,
+        impact: Impact {
+            stiffness: k,
+            exponent: 1.0,
+            damping: c,
+            damping_depth: DAMPING_DEPTH,
+        },
+        friction: Some(ContactFriction {
+            mu_static: 0.3,
+            mu_dynamic: 0.3,
+            stiction_velocity: 1.0e-3,
+            friction_velocity: 1.0e-3,
+            rolling: None,
+            spin: None,
+        }),
+    })
+    .unwrap();
+}
+
+/// A meshed block — 0.2 × 0.2 × 0.1 m cut into an 8 × 8 × 4 lattice —
+/// slides to rest on the ground from 1 m/s (μ = 0.3), as `sliding_box`:
+/// its 81 bottom vertices carry the pressure, `4·k/A` so the whole bottom
+/// is as stiff as the box's four corners; a Chrono point stands for a
+/// quarter of it.
+fn meshed_block_slide() -> (ContactCase, f64) {
+    let mut sys = System::new("meshed block slide");
+    gravity(&mut sys, -DVec3::Z);
+    floor(&mut sys);
+    let (h, m) = (DVec3::new(0.1, 0.1, 0.05), 1.0);
+    let inertia = DVec3::new(h.y * h.y + h.z * h.z, h.x * h.x + h.z * h.z, h.x * h.x + h.y * h.y) * m / 3.0;
+    let area = 4.0 * h.x * h.y;
+    let k = 4.0 * CONTACT_K / area;
+    let sag = m * STANDARD_GRAVITY / (k * area);
+    link(&mut sys, 2, m, DVec3::ZERO, inertia, DVec3::new(0.0, 0.0, h.z - sag), DQuat::IDENTITY);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(1.0, 0.0, 0.0);
+    marker(&mut sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+    let (vertices, triangles) = lattice(&even(-h.x, h.x, 8), &even(-h.y, h.y, 8), &even(-h.z, h.z, 4), |_, _, _| true);
+    // Half the critical damping of the four corners' worth, as `sliding_box`.
+    let corner = 0.5 * 2.0 * (CONTACT_K * m / 4.0).sqrt();
+    pressed(
+        &mut sys,
+        ContactGeometry::Mesh {
+            marker: MarkerId(2),
+            vertices,
+            triangles,
+        },
+        ContactGeometry::Plane { marker: MarkerId(1) },
+        k,
+        4.0 * corner / area,
+    );
+    let case = ContactCase {
+        name: "meshed_block_slide",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| slide(t, 2),
+        // Not compared with MuJoCo (`mesh_cases`).
+        tolerance: f64::NAN,
+        linearize_at: None,
+        chrono: Some(MESH_BLOCK_CHRONO),
+        same_law_only: &[],
+    };
+    (case, 0.25 * area)
+}
+
+// The mesh cases' tolerances against Chrono 10.0.0: observed 1.4e-5 and
+// 1.1e-4.
+const MESH_BLOCK_CHRONO: f64 = 5e-4;
+
 /// A ball rolling at 1 m/s against a rolling resistance of lever 2 mm: it
 /// decelerates at `e·g/(r·(1 + I/(m·r²)))`, still rolling. The sliding
 /// friction is high (μ = 2) because MuJoCo shares one elliptic friction cone
@@ -1700,6 +1846,12 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
                     let _ = writeln!(meshes, "    <mesh name=\"{name}\" vertex=\"{}\"/>", list.join(" "));
                     format!("type=\"mesh\" mesh=\"{name}\"")
                 }
+                ContactGeometry::Mesh { .. } => {
+                    return Err(format!(
+                        "contact {}: MuJoCo collides a mesh as its convex hull, not as the mesh",
+                        id.0
+                    ))
+                }
                 ContactGeometry::Point { .. } => {
                     return Err(format!("contact {}: a point has no MuJoCo geom", id.0))
                 }
@@ -1842,6 +1994,13 @@ fn single_joint(sys: &System) -> Result<Single, String> {
 /// and the other force elements — joint friction among them: Chrono has
 /// no joint friction, and a scripted torque would restate this crate's law.
 pub fn chrono_scene(sys: &System) -> Result<String, String> {
+    chrono_scene_with(sys, None)
+}
+
+/// [`chrono_scene`], a mesh's pressure law turned into a Chrono point's:
+/// its stiffness and damping times `area`, the area a point stands for
+/// ([`mesh_cases`]).
+pub fn chrono_scene_with(sys: &System, area: Option<f64>) -> Result<String, String> {
     use serde_json::{json, Value};
     let v = |v: DVec3| json!([v.x, v.y, v.z]);
     let q = |q: DQuat| json!([q.w, q.x, q.y, q.z]);
@@ -2010,6 +2169,13 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
                         ContactGeometry::Convex { vertices, .. } => {
                             json!({"shape": "convex", "vertices": vertices.iter().map(|p| v(*p)).collect::<Vec<_>>()})
                         }
+                        ContactGeometry::Mesh {
+                            vertices, triangles, ..
+                        } => json!({
+                            "shape": "mesh",
+                            "vertices": vertices.iter().map(|p| v(*p)).collect::<Vec<_>>(),
+                            "triangles": triangles,
+                        }),
                         ContactGeometry::Point { .. } => {
                             return Err(format!("contact {}: a point has no Chrono shape", id.0))
                         }
@@ -2022,11 +2188,19 @@ pub fn chrono_scene(sys: &System) -> Result<String, String> {
                     geometry["rotation"] = q(rotation);
                     geometries.push(geometry);
                 }
+                // A mesh's law is a pressure: a Chrono point's is it times
+                // the area the point stands for.
+                let meshed = [first, second].iter().any(|g| matches!(g, ContactGeometry::Mesh { .. }));
+                let scale = match (meshed, area) {
+                    (false, _) => 1.0,
+                    (true, Some(area)) => area,
+                    (true, None) => return Err(format!("contact {}: a mesh's pressure needs the area a Chrono point stands for", id.0)),
+                };
                 contacts.push(json!({
                     "geometries": geometries,
-                    "stiffness": impact.stiffness,
+                    "stiffness": impact.stiffness * scale,
                     "exponent": impact.exponent,
-                    "damping": impact.damping,
+                    "damping": impact.damping * scale,
                     "mu": friction.map(|f| f.mu_dynamic),
                     "rolling": friction.and_then(|f| f.rolling).map(|c| c.lever),
                     "spin": friction.and_then(|f| f.spin).map(|c| c.lever),

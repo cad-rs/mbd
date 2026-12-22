@@ -695,6 +695,10 @@ fn tier_c_contact_matches_mujoco_macroscopically() {
 /// (`cases::wide_face_cases`, against Chrono alone) a hexagonal prism
 /// sliding on its six bottom corners agree to ≤ 5.2e-4, the slides' times
 /// to 90 % the loosest.
+///
+/// A closed triangle mesh (`cases::mesh_cases`) is Chrono's triangle mesh:
+/// a meshed block sliding to rest on the ground agrees to 1.1e-4. Its
+/// pressure law becomes a Chrono point's by the area a point stands for.
 #[test]
 fn tier_c_contact_matches_chrono_macroscopically() {
     let mut failures = Vec::new();
@@ -702,6 +706,7 @@ fn tier_c_contact_matches_chrono_macroscopically() {
         .into_iter()
         .chain(cases::cam_cases())
         .chain(cases::wide_face_cases())
+        .chain(cases::mesh_cases().into_iter().map(|(case, _)| case))
     {
         let Some(tolerance) = case.chrono else {
             continue;

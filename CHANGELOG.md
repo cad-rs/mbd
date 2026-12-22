@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+### Closed triangle meshes in contact
+
+`ContactGeometry::Mesh { marker, vertices, triangles }` is a closed
+triangle mesh, convex or not, in the marker's frame. It touches through
+its vertices, node contact as in RecurDyn and MotionSolve's node mode.
+- **Where it touches**: each vertex is pushed out of the other geometry
+  (a plane, a sphere, a capsule, a box, a convex polyhedron). Two meshes
+  press each other's vertices both ways, each carrying half. A vertex
+  finds its nearest point on another mesh through a bounding-volume tree,
+  and its side from angle-weighted pseudo-normals, concave edges
+  included.
+- **The law is a pressure**: `Impact`'s stiffness and damping per unit
+  area. Each vertex carries its area facing the contact, a third of each
+  triangle at it projected onto the contact normal.
+  - A face pressed flat carries exactly its area, however it is
+    triangulated.
+  - A finer mesh converges rather than stiffening.
+  - The law is not quite a potential, since the shares follow the
+    vertices' facing: an undamped tumbling mesh moved its energy by
+    0.1–0.3 % over three impacts.
+- **Limits**, as in the commercial node contacts:
+  - nothing is sensed between vertices, so a mesh must be finer than the
+    patches it touches with;
+  - a penetration past half the thinnest wall pushes out the far side;
+  - a point has no area to press, so a mesh against a point is refused.
+- **Tier A** (`tests/mesh_benchmarks.rs`, unit tests):
+  - flat contact sinks to the foundation depth `m·g/(k·A)` on any
+    triangulation;
+  - a non-convex arch rests on its legs alone;
+  - a ball on a meshed slab converges to the elastic foundation's closed
+    form `2π·k·h²·(R·ln(R/h) − δ)` (error 2.9e-2 → 3.9e-5 over three
+    halvings);
+  - a ball settles in a meshed V-groove, each face's force along its
+    normal at the foundation force (4.6e-4);
+  - blocks rest on a meshed floor both ways;
+  - meshed blocks slide at the Coulomb rate on a plane and on a mesh;
+  - the signed distance of a non-convex mesh matches brute force;
+  - the data gates.
+- **Tier C**: a meshed block sliding to rest on the ground, against
+  Chrono's moving triangle mesh: 1.4e-5 and 1.1e-4 (MuJoCo collides a
+  mesh as its convex hull, so it is not compared).
+
+### Fixed
+
+- **A run could hang at its minimum step.** When the contact events held
+  the step at its minimum, the step read back from the clock could come
+  out a hair above it. The event location then asked for the same step
+  again, forever. Found by a meshed block's third impact. Every earlier
+  run is unchanged to the bit: the check now also tests the step asked
+  for, which only stops that endless retry.
+
 ### Convex polyhedra in contact
 
 `ContactGeometry::Convex { marker, vertices }` is the convex hull of a
