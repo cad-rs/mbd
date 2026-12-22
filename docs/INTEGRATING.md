@@ -50,6 +50,14 @@ rather than a non-penetration constraint.
 - **Velocities** are `Twist { linear, angular }`: the world-frame velocity
   of the body-frame *origin* and the world-frame angular velocity.
 - **Quaternions** are glam `DQuat` (serialized `[x, y, z, w]`).
+- **Vectors and rotations are glam 0.34's** (`DVec3`, `DQuat`, `DMat3`),
+  as gcs's are. From nalgebra, go through arrays, which both take and
+  give without a feature: `DVec3::from_array(v.into())` and
+  `Vector3::from(p.to_array())`; a rotation as
+  `DQuat::from_xyzw(q.i, q.j, q.k, q.w)` from a `UnitQuaternion`'s
+  coordinates, and back with `UnitQuaternion::from_quaternion(
+  Quaternion::new(r.w, r.x, r.y, r.z))`. (nalgebra's `convert-glam0xx`
+  features or the `mint` feature of both do the same with `.into()`.)
 - **Grounded** bodies are fixed in the world (mass may be 0); every free
   body needs a positive mass.
 - **Bodies have no scale.** A `Body` is placed by a rotation and a
