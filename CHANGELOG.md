@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.18.0 (2026-12-22)
+
+Marker measures.
+- **Displacement, velocity, angle and angular velocity** of one marker
+  relative to another, along one of its axes (Adams `DX`, `VX`, `AX`,
+  `WX`). A force function can be of them, a sensor can watch them, and a
+  linear plant can output them.
+- `measure()` evaluates any measure at a frame.
+- Breaking, Rust only: `Argument` has four new variants. Documents are
+  unchanged.
 
 ### Marker measures
 
