@@ -51,8 +51,8 @@ Each engine runs every case at several settings:
 Each case runs for 1 to 3 simulated seconds. The error is the largest
 distance of a body origin from a reference over the output times (every
 10 ms). The reference is this crate's Dormand–Prince at 1e-12; MuJoCo's
-RK4 at 0.1 ms agrees with it to 2.4e-11 m on the double pendulum and
-1.6e-12 m on the tumbler.
+RK4 at 0.1 ms agrees with it to 1.3e-12 m on the double pendulum and
+6.7e-13 m on the tumbler.
 
 Comparing engines at one fixed setting says little, because their errors
 at that setting differ by orders of magnitude. What matters is **the cost
@@ -64,35 +64,36 @@ milliseconds, with the setting.
 
 | case | multibody Dormand–Prince | multibody HHT-α | MuJoCo RK4 | Chrono HHT |
 |---|---|---|---|---|
-| double pendulum | 50 (tol 1e-6) | 427 (tol 1e-10) | 4.7 (dt 2 ms) | 305 (dt 0.2 ms) |
-| spatial chain | 149 (tol 1e-8) | not reached | 8.2 (dt 1 ms) | 1849 (dt 0.1 ms) |
-| tumbler | 20 (tol 1e-4) | 202 (tol 1e-10) | 3.3 (dt 5 ms) | 61 (dt 1 ms) |
-| cart pendulum | 132 (tol 1e-10) | 1412 (tol 1e-10) | 221 (dt 0.1 ms) | 1773 (dt 0.1 ms) |
-| four-bar | 49 (tol 1e-6) | 1677 (tol 1e-10) | 17 (dt 1 ms) | 668 (dt 0.2 ms) |
+| double pendulum | 50 (tol 1e-6) | 427 (tol 1e-10) | 1.8 (dt 5 ms) | 305 (dt 0.2 ms) |
+| spatial chain | 149 (tol 1e-8) | not reached | 1.7 (dt 5 ms) | 1849 (dt 0.1 ms) |
+| tumbler | 20 (tol 1e-4) | 202 (tol 1e-10) | 1.6 (dt 10 ms) | 61 (dt 1 ms) |
+| cart pendulum | 132 (tol 1e-10) | 1412 (tol 1e-10) | 163 (dt 0.1 ms) | 1773 (dt 0.1 ms) |
+| four-bar | 49 (tol 1e-6) | 1677 (tol 1e-10) | 15 (dt 1 ms) | 668 (dt 0.2 ms) |
 
 **Error ≤ 1e-8 m**
 
 | case | multibody Dormand–Prince | MuJoCo RK4 |
 |---|---|---|
-| double pendulum | 50 (tol 1e-6) | 17 (dt 0.5 ms) |
-| spatial chain | 306 (tol 1e-10) | 40 (dt 0.2 ms) |
-| tumbler | 20 (tol 1e-4) | 8.2 (dt 2 ms) |
+| double pendulum | 50 (tol 1e-6) | 4.4 (dt 2 ms) |
+| spatial chain | 306 (tol 1e-10) | 7.7 (dt 1 ms) |
+| tumbler | 20 (tol 1e-4) | 2.9 (dt 5 ms) |
 | cart pendulum | 132 (tol 1e-10) | not reached (1.8e-7 at 0.1 ms) |
-| four-bar | 72 (tol 1e-8) | 213 (dt 0.1 ms) |
+| four-bar | 72 (tol 1e-8) | 190 (dt 0.1 ms) |
 
 Neither HHT reaches 1e-8 on any case within its settings: this crate's
 best is 9.8e-8, Chrono's 1.2e-8. MuJoCo's default Euler does not reach
-1e-6 on any case: its errors at 0.1 ms range from 5e-5 m (the cart
+1e-6 on any case: its errors at 0.1 ms range from 4.7e-5 m (the cart
 pendulum) to 1.4e-2 m (the spatial chain).
 
 What the tables show:
-- **Small open trees**: MuJoCo's RK4 is 2 to 18 times faster than this
-  crate's Dormand–Prince at equal accuracy. Its step costs 4 to 21 µs,
+- **Small open trees**: MuJoCo's RK4 is 7 to 88 times faster than this
+  crate's Dormand–Prince at equal accuracy. Its step costs 4 to 19 µs,
   against 55 to 480 µs here, where every stage rebuilds the problem,
   factors the constraint saddle and projects onto the constraints.
-- **The closed loop and the stiff damper**: at 1e-8 this crate's
-  Dormand–Prince is three times faster on the four-bar, and MuJoCo's RK4
-  does not get there on the cart pendulum.
+- **The closed loop and the stiff damper**: MuJoCo's RK4 is three times
+  faster on the four-bar at 1e-6, but at 1e-8 this crate's Dormand–Prince
+  is 2.6 times faster there, and MuJoCo's RK4 does not get to 1e-8 on
+  the cart pendulum.
 - **Chrono's HHT**: this crate's Dormand–Prince reaches 1e-6 3 to 14
   times sooner. Its HHT-α is in the same range as Chrono's: from 1.3
   times faster (the cart pendulum) to 3.3 times slower (the tumbler).
@@ -158,76 +159,76 @@ What the tables show:
 
 | case | engine | setting | error (m) | wall (ms) | steps |
 |---|---|---|---|---|---|
-| double_pendulum | MuJoCo RK4 | dt 0.01 | 2.4e-05 | 1.41 | 200 |
-| double_pendulum | MuJoCo RK4 | dt 0.005 | 3.0e-06 | 2.34 | 400 |
-| double_pendulum | MuJoCo RK4 | dt 0.002 | 1.9e-07 | 4.68 | 1000 |
-| double_pendulum | MuJoCo RK4 | dt 0.001 | 2.3e-08 | 8.14 | 2000 |
-| double_pendulum | MuJoCo RK4 | dt 0.0005 | 2.9e-09 | 16.59 | 4000 |
-| double_pendulum | MuJoCo RK4 | dt 0.0002 | 1.9e-10 | 40.56 | 10000 |
-| double_pendulum | MuJoCo RK4 | dt 0.0001 | 2.4e-11 | 83.35 | 20000 |
-| double_pendulum | MuJoCo Euler | dt 0.01 | 1.5e-02 | 0.80 | 200 |
-| double_pendulum | MuJoCo Euler | dt 0.005 | 7.3e-03 | 1.01 | 400 |
-| double_pendulum | MuJoCo Euler | dt 0.002 | 2.9e-03 | 1.52 | 1000 |
-| double_pendulum | MuJoCo Euler | dt 0.001 | 1.5e-03 | 2.66 | 2000 |
-| double_pendulum | MuJoCo Euler | dt 0.0005 | 7.4e-04 | 4.49 | 4000 |
-| double_pendulum | MuJoCo Euler | dt 0.0002 | 3.0e-04 | 10.77 | 10000 |
-| double_pendulum | MuJoCo Euler | dt 0.0001 | 1.5e-04 | 21.31 | 20000 |
-| spatial_chain | MuJoCo RK4 | dt 0.01 | 2.2e-04 | 1.51 | 150 |
-| spatial_chain | MuJoCo RK4 | dt 0.005 | 2.6e-05 | 2.02 | 300 |
-| spatial_chain | MuJoCo RK4 | dt 0.002 | 1.7e-06 | 4.35 | 750 |
-| spatial_chain | MuJoCo RK4 | dt 0.001 | 2.1e-07 | 8.18 | 1500 |
-| spatial_chain | MuJoCo RK4 | dt 0.0005 | 2.6e-08 | 16.46 | 3000 |
-| spatial_chain | MuJoCo RK4 | dt 0.0002 | 1.7e-09 | 39.66 | 7500 |
-| spatial_chain | MuJoCo RK4 | dt 0.0001 | 2.1e-10 | 78.49 | 15000 |
-| spatial_chain | MuJoCo Euler | dt 0.01 | 8.3e-01 | 0.93 | 150 |
-| spatial_chain | MuJoCo Euler | dt 0.005 | 2.9e-01 | 1.12 | 300 |
-| spatial_chain | MuJoCo Euler | dt 0.002 | 8.0e-02 | 1.57 | 750 |
-| spatial_chain | MuJoCo Euler | dt 0.001 | 5.4e-02 | 2.68 | 1500 |
-| spatial_chain | MuJoCo Euler | dt 0.0005 | 5.8e-02 | 4.55 | 3000 |
-| spatial_chain | MuJoCo Euler | dt 0.0002 | 2.8e-02 | 10.68 | 7500 |
-| spatial_chain | MuJoCo Euler | dt 0.0001 | 1.4e-02 | 21.51 | 15000 |
-| tumbler | MuJoCo RK4 | dt 0.01 | 1.3e-06 | 1.90 | 300 |
-| tumbler | MuJoCo RK4 | dt 0.005 | 1.6e-07 | 3.31 | 600 |
-| tumbler | MuJoCo RK4 | dt 0.002 | 1.0e-08 | 8.17 | 1500 |
-| tumbler | MuJoCo RK4 | dt 0.001 | 1.3e-09 | 15.48 | 3000 |
-| tumbler | MuJoCo RK4 | dt 0.0005 | 1.6e-10 | 32.91 | 6000 |
-| tumbler | MuJoCo RK4 | dt 0.0002 | 1.0e-11 | 80.35 | 15000 |
-| tumbler | MuJoCo RK4 | dt 0.0001 | 1.6e-12 | 345.59 | 30000 |
-| tumbler | MuJoCo Euler | dt 0.01 | 5.7e-02 | 2.69 | 300 |
-| tumbler | MuJoCo Euler | dt 0.005 | 2.8e-02 | 3.39 | 600 |
-| tumbler | MuJoCo Euler | dt 0.002 | 1.1e-02 | 5.63 | 1500 |
-| tumbler | MuJoCo Euler | dt 0.001 | 5.6e-03 | 8.85 | 3000 |
-| tumbler | MuJoCo Euler | dt 0.0005 | 2.8e-03 | 21.57 | 6000 |
-| tumbler | MuJoCo Euler | dt 0.0002 | 1.1e-03 | 53.61 | 15000 |
-| tumbler | MuJoCo Euler | dt 0.0001 | 5.6e-04 | 71.53 | 30000 |
-| cart_pendulum | MuJoCo RK4 | dt 0.01 | 3.0e-04 | 3.98 | 200 |
-| cart_pendulum | MuJoCo RK4 | dt 0.005 | 4.7e-04 | 4.49 | 400 |
-| cart_pendulum | MuJoCo RK4 | dt 0.002 | 1.3e-04 | 8.65 | 1000 |
-| cart_pendulum | MuJoCo RK4 | dt 0.001 | 2.7e-05 | 20.71 | 2000 |
-| cart_pendulum | MuJoCo RK4 | dt 0.0005 | 3.8e-06 | 44.77 | 4000 |
-| cart_pendulum | MuJoCo RK4 | dt 0.0002 | 2.5e-06 | 99.14 | 10000 |
-| cart_pendulum | MuJoCo RK4 | dt 0.0001 | 1.8e-07 | 221.31 | 20000 |
-| cart_pendulum | MuJoCo Euler | dt 0.01 | 3.7e-03 | 2.11 | 200 |
-| cart_pendulum | MuJoCo Euler | dt 0.005 | 2.6e-03 | 2.63 | 400 |
-| cart_pendulum | MuJoCo Euler | dt 0.002 | 8.3e-04 | 3.68 | 1000 |
-| cart_pendulum | MuJoCo Euler | dt 0.001 | 5.3e-04 | 5.80 | 2000 |
-| cart_pendulum | MuJoCo Euler | dt 0.0005 | 3.1e-04 | 9.25 | 4000 |
-| cart_pendulum | MuJoCo Euler | dt 0.0002 | 1.2e-04 | 28.31 | 10000 |
-| cart_pendulum | MuJoCo Euler | dt 0.0001 | 5.0e-05 | 59.27 | 20000 |
-| four_bar | MuJoCo RK4 | dt 0.01 | 1.6e-04 | 5.22 | 100 |
-| four_bar | MuJoCo RK4 | dt 0.005 | 2.3e-05 | 6.96 | 200 |
-| four_bar | MuJoCo RK4 | dt 0.002 | 2.4e-06 | 11.83 | 500 |
-| four_bar | MuJoCo RK4 | dt 0.001 | 6.5e-07 | 17.37 | 1000 |
-| four_bar | MuJoCo RK4 | dt 0.0005 | 1.7e-07 | 40.08 | 2000 |
-| four_bar | MuJoCo RK4 | dt 0.0002 | 1.8e-08 | 109.72 | 5000 |
-| four_bar | MuJoCo RK4 | dt 0.0001 | 1.1e-09 | 213.22 | 10000 |
-| four_bar | MuJoCo Euler | dt 0.01 | 1.4e-02 | 1.87 | 100 |
-| four_bar | MuJoCo Euler | dt 0.005 | 1.3e-02 | 2.45 | 200 |
-| four_bar | MuJoCo Euler | dt 0.002 | 7.3e-03 | 3.66 | 500 |
-| four_bar | MuJoCo Euler | dt 0.001 | 3.9e-03 | 5.61 | 1000 |
-| four_bar | MuJoCo Euler | dt 0.0005 | 2.0e-03 | 9.63 | 2000 |
-| four_bar | MuJoCo Euler | dt 0.0002 | 8.3e-04 | 12.36 | 5000 |
-| four_bar | MuJoCo Euler | dt 0.0001 | 4.2e-04 | 28.99 | 10000 |
+| double_pendulum | MuJoCo RK4 | dt 0.01 | 1.1e-06 | 0.98 | 200 |
+| double_pendulum | MuJoCo RK4 | dt 0.005 | 7.7e-08 | 1.75 | 400 |
+| double_pendulum | MuJoCo RK4 | dt 0.002 | 2.1e-09 | 4.38 | 1000 |
+| double_pendulum | MuJoCo RK4 | dt 0.001 | 1.3e-10 | 8.17 | 2000 |
+| double_pendulum | MuJoCo RK4 | dt 0.0005 | 9.2e-12 | 17.69 | 4000 |
+| double_pendulum | MuJoCo RK4 | dt 0.0002 | 1.4e-12 | 44.52 | 10000 |
+| double_pendulum | MuJoCo RK4 | dt 0.0001 | 1.3e-12 | 81.47 | 20000 |
+| double_pendulum | MuJoCo Euler | dt 0.01 | 1.5e-02 | 0.35 | 200 |
+| double_pendulum | MuJoCo Euler | dt 0.005 | 7.7e-03 | 0.54 | 400 |
+| double_pendulum | MuJoCo Euler | dt 0.002 | 3.1e-03 | 1.20 | 1000 |
+| double_pendulum | MuJoCo Euler | dt 0.001 | 1.5e-03 | 2.29 | 2000 |
+| double_pendulum | MuJoCo Euler | dt 0.0005 | 7.7e-04 | 4.14 | 4000 |
+| double_pendulum | MuJoCo Euler | dt 0.0002 | 3.1e-04 | 10.55 | 10000 |
+| double_pendulum | MuJoCo Euler | dt 0.0001 | 1.5e-04 | 21.01 | 20000 |
+| spatial_chain | MuJoCo RK4 | dt 0.01 | 1.4e-05 | 0.88 | 150 |
+| spatial_chain | MuJoCo RK4 | dt 0.005 | 8.2e-07 | 1.69 | 300 |
+| spatial_chain | MuJoCo RK4 | dt 0.002 | 2.1e-08 | 3.81 | 750 |
+| spatial_chain | MuJoCo RK4 | dt 0.001 | 1.3e-09 | 7.69 | 1500 |
+| spatial_chain | MuJoCo RK4 | dt 0.0005 | 8.0e-11 | 15.09 | 3000 |
+| spatial_chain | MuJoCo RK4 | dt 0.0002 | 9.4e-12 | 37.22 | 7500 |
+| spatial_chain | MuJoCo RK4 | dt 0.0001 | 8.6e-12 | 75.76 | 15000 |
+| spatial_chain | MuJoCo Euler | dt 0.01 | 8.9e-01 | 0.32 | 150 |
+| spatial_chain | MuJoCo Euler | dt 0.005 | 3.0e-01 | 0.51 | 300 |
+| spatial_chain | MuJoCo Euler | dt 0.002 | 7.5e-02 | 1.26 | 750 |
+| spatial_chain | MuJoCo Euler | dt 0.001 | 5.2e-02 | 2.10 | 1500 |
+| spatial_chain | MuJoCo Euler | dt 0.0005 | 5.8e-02 | 4.30 | 3000 |
+| spatial_chain | MuJoCo Euler | dt 0.0002 | 2.8e-02 | 10.23 | 7500 |
+| spatial_chain | MuJoCo Euler | dt 0.0001 | 1.4e-02 | 19.63 | 15000 |
+| tumbler | MuJoCo RK4 | dt 0.01 | 7.3e-08 | 1.55 | 300 |
+| tumbler | MuJoCo RK4 | dt 0.005 | 4.5e-09 | 2.90 | 600 |
+| tumbler | MuJoCo RK4 | dt 0.002 | 1.2e-10 | 7.33 | 1500 |
+| tumbler | MuJoCo RK4 | dt 0.001 | 7.6e-12 | 14.27 | 3000 |
+| tumbler | MuJoCo RK4 | dt 0.0005 | 1.0e-12 | 27.30 | 6000 |
+| tumbler | MuJoCo RK4 | dt 0.0002 | 6.9e-13 | 72.22 | 15000 |
+| tumbler | MuJoCo RK4 | dt 0.0001 | 6.7e-13 | 142.22 | 30000 |
+| tumbler | MuJoCo Euler | dt 0.01 | 6.1e-02 | 0.59 | 300 |
+| tumbler | MuJoCo Euler | dt 0.005 | 3.0e-02 | 1.04 | 600 |
+| tumbler | MuJoCo Euler | dt 0.002 | 1.2e-02 | 2.18 | 1500 |
+| tumbler | MuJoCo Euler | dt 0.001 | 6.0e-03 | 3.67 | 3000 |
+| tumbler | MuJoCo Euler | dt 0.0005 | 3.0e-03 | 7.37 | 6000 |
+| tumbler | MuJoCo Euler | dt 0.0002 | 1.2e-03 | 19.00 | 15000 |
+| tumbler | MuJoCo Euler | dt 0.0001 | 5.9e-04 | 36.58 | 30000 |
+| cart_pendulum | MuJoCo RK4 | dt 0.01 | 3.0e-04 | 1.04 | 200 |
+| cart_pendulum | MuJoCo RK4 | dt 0.005 | 4.7e-04 | 1.86 | 400 |
+| cart_pendulum | MuJoCo RK4 | dt 0.002 | 1.3e-04 | 4.62 | 1000 |
+| cart_pendulum | MuJoCo RK4 | dt 0.001 | 2.7e-05 | 9.34 | 2000 |
+| cart_pendulum | MuJoCo RK4 | dt 0.0005 | 3.8e-06 | 34.40 | 4000 |
+| cart_pendulum | MuJoCo RK4 | dt 0.0002 | 2.5e-06 | 83.25 | 10000 |
+| cart_pendulum | MuJoCo RK4 | dt 0.0001 | 1.8e-07 | 162.52 | 20000 |
+| cart_pendulum | MuJoCo Euler | dt 0.01 | 4.8e-03 | 1.08 | 200 |
+| cart_pendulum | MuJoCo Euler | dt 0.005 | 2.4e-03 | 1.45 | 400 |
+| cart_pendulum | MuJoCo Euler | dt 0.002 | 9.4e-04 | 2.53 | 1000 |
+| cart_pendulum | MuJoCo Euler | dt 0.001 | 4.7e-04 | 4.35 | 2000 |
+| cart_pendulum | MuJoCo Euler | dt 0.0005 | 2.5e-04 | 12.15 | 4000 |
+| cart_pendulum | MuJoCo Euler | dt 0.0002 | 9.4e-05 | 21.88 | 10000 |
+| cart_pendulum | MuJoCo Euler | dt 0.0001 | 4.7e-05 | 48.97 | 20000 |
+| four_bar | MuJoCo RK4 | dt 0.01 | 2.0e-05 | 1.75 | 100 |
+| four_bar | MuJoCo RK4 | dt 0.005 | 1.1e-05 | 3.15 | 200 |
+| four_bar | MuJoCo RK4 | dt 0.002 | 2.4e-06 | 8.75 | 500 |
+| four_bar | MuJoCo RK4 | dt 0.001 | 6.5e-07 | 14.79 | 1000 |
+| four_bar | MuJoCo RK4 | dt 0.0005 | 1.7e-07 | 36.66 | 2000 |
+| four_bar | MuJoCo RK4 | dt 0.0002 | 1.8e-08 | 93.64 | 5000 |
+| four_bar | MuJoCo RK4 | dt 0.0001 | 1.1e-09 | 189.70 | 10000 |
+| four_bar | MuJoCo Euler | dt 0.01 | 7.8e-03 | 0.70 | 100 |
+| four_bar | MuJoCo Euler | dt 0.005 | 1.4e-02 | 1.06 | 200 |
+| four_bar | MuJoCo Euler | dt 0.002 | 7.4e-03 | 2.14 | 500 |
+| four_bar | MuJoCo Euler | dt 0.001 | 3.9e-03 | 3.92 | 1000 |
+| four_bar | MuJoCo Euler | dt 0.0005 | 2.0e-03 | 7.99 | 2000 |
+| four_bar | MuJoCo Euler | dt 0.0002 | 8.3e-04 | 22.76 | 5000 |
+| four_bar | MuJoCo Euler | dt 0.0001 | 4.1e-04 | 47.75 | 10000 |
 
 </details>
 
@@ -280,10 +281,10 @@ Wall time for one simulated second, in seconds:
 
 | links | multibody HHT-α, tol 1e-6 | multibody HHT-α, tol 1e-8 | MuJoCo RK4 | MuJoCo Euler | Chrono HHT |
 |---|---|---|---|---|---|
-| 10 | 0.15 | 0.36 | 0.18 | 0.05 | 14.4 |
-| 50 | 0.91 | 11.4 | 1.39 | 0.34 | 816 |
-| 100 | 4.4 | 14.6 | 5.3 | 1.37 | not run |
-| 200 | 36.5 | 27.4 | 31.1 | 8.2 | not run |
+| 10 | 0.15 | 0.36 | 0.16 | 0.04 | 14.4 |
+| 50 | 0.91 | 11.4 | 1.23 | 0.66 | 816 |
+| 100 | 4.4 | 14.6 | 4.8 | 1.19 | not run |
+| 200 | 36.5 | 27.4 | 27.3 | 6.8 | not run |
 
 Notes on the table:
 - **Chrono** solves each step with the runner's direct sparse QR, which
@@ -292,7 +293,7 @@ Notes on the table:
   models in general. At 50 links one simulated second took 14 minutes, so
   100 and 200 links were not run.
 - **MuJoCo** works in joint coordinates. A chain's mass matrix is full, so
-  its step grows faster than the link count: 18 µs at 10 links, 3.1 ms at
+  its step grows faster than the link count: 16 µs at 10 links, 2.7 ms at
   200.
 - **This crate**: the time per Newton iteration grows faster than the link
   count too: about 25 µs at 10 links, 1.4 ms at 200.
@@ -381,9 +382,10 @@ closing the loop), as an agent's tool would make it:
   A model's turn takes seconds, so the solver is not what an agent waits
   on.
 - **At equal accuracy**:
-  - MuJoCo is 2 to 18 times faster on small open trees.
-  - This crate's Dormand–Prince is faster on the closed four-bar at 1e-8,
-    and reaches accuracies on the stiff case that MuJoCo's RK4 does not.
+  - MuJoCo is 7 to 88 times faster on small open trees.
+  - This crate's Dormand–Prince is 2.6 times faster on the closed
+    four-bar at 1e-8, and reaches accuracies on the stiff case that
+    MuJoCo's RK4 does not.
   - Chrono's HHT is 3 to 14 times slower than this crate's
     Dormand–Prince.
   - MuJoCo's default Euler does not reach 1e-6 on any case.
@@ -395,5 +397,5 @@ closing the loop), as an agent's tool would make it:
   links. That is fine for batch work, not for interactive use. Two
   measured causes are left to fix: subnormal arithmetic (up to 3.5 times
   at 200 links) and the cost of one residual evaluation. That evaluation
-  takes 5 to 15 times as long as MuJoCo's on small models, and grows
+  takes 6 to 60 times as long as MuJoCo's on small models, and grows
   faster than the link count.

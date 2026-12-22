@@ -9,9 +9,9 @@
   Commercial tools are not measured.
   - The cost of reaching an accuracy on Tier C's five cases (the error
     against a Dormand–Prince 1e-12 reference, against wall time):
-    - MuJoCo's RK4 is 2 to 18 times faster than this crate's
+    - MuJoCo's RK4 is 7 to 88 times faster than this crate's
       Dormand–Prince on small open trees.
-    - Dormand–Prince is three times faster on the closed four-bar at
+    - Dormand–Prince is 2.6 times faster on the closed four-bar at
       1e-8, and reaches 1e-8 on the stiff cart pendulum, where MuJoCo's
       RK4 does not.
     - Chrono's HHT is 3 to 14 times slower than Dormand–Prince, and in
@@ -22,7 +22,7 @@
     on smooth motion and 180 times on the stiff case. `docs/INTEGRATING.md`
     says so now.
   - Chains of 10 to 200 links:
-    - one simulated second takes 0.15 to 39 s here, 0.18 to 31 s for
+    - one simulated second takes 0.15 to 39 s here, 0.16 to 27 s for
       MuJoCo's RK4 at 0.1 ms;
     - subnormal arithmetic slows some runs by up to 3.5 times;
     - the residual evaluation takes two-thirds of a large run.

@@ -4,7 +4,7 @@ time steps with RK4 and with MuJoCo's default (semi-implicit) Euler; the
 largest distance of a body origin from the reference
 (<dir>/<case>.reference.json, this crate's Dormand–Prince at 1e-12) over
 the output times, and the wall time of the stepping (the least of three
-runs, the model built outside the clock). Then the chains
+runs, the model built and the origins computed outside the clock). Then the chains
 (<dir>/chains.txt), one simulated second each.
 Usage: bench_mujoco.py <dir>."""
 
@@ -21,20 +21,29 @@ INTEGRATORS = {"RK4": mujoco.mjtIntegrator.mjINT_RK4, "Euler": mujoco.mjtIntegra
 
 
 def run(model, end, hout, names):
-    """The body origins at the output times, and the stepping's wall time."""
+    """The body origins at the output times, and the stepping's wall time.
+    After mj_step, data.xpos still holds the poses of the step's last
+    stage, not of its result: the clock keeps the coordinates, and the
+    origins come from them afterwards."""
     data = mujoco.MjData(model)
     if model.nkey:
         mujoco.mj_resetDataKeyframe(model, data, 0)
     mujoco.mj_forward(model, data)
     steps = round(hout / model.opt.timestep)
     count = round(end / hout)
-    out = {n: [list(data.body(n).xpos)] for n in names}
+    kept = [data.qpos.copy()]
     clock = time.perf_counter()
     for _ in range(count):
         mujoco.mj_step(model, data, nstep=steps)
+        kept.append(data.qpos.copy())
+    wall = time.perf_counter() - clock
+    out = {n: [] for n in names}
+    for qpos in kept:
+        data.qpos[:] = qpos
+        mujoco.mj_kinematics(model, data)
         for n in names:
             out[n].append(list(data.body(n).xpos))
-    return out, time.perf_counter() - clock
+    return out, wall
 
 
 def deviation(ours, reference):
@@ -57,20 +66,18 @@ def main() -> None:
         name, end, hout = line.split()
         end, hout = float(end), float(hout)
         reference = json.loads((src / f"{name}.reference.json").read_text())
+        names = list(reference["bodies"])
+        model = mujoco.MjModel.from_xml_path(str(src / f"{name}.xml"))
         for label, integrator in INTEGRATORS.items():
             for dt in STEPS:
-                model = mujoco.MjModel.from_xml_path(str(src / f"{name}.xml"))
                 model.opt.integrator = integrator
                 model.opt.timestep = dt
-                names = list(reference["bodies"])
                 best, error = math.inf, math.inf
                 for _ in range(3):
-                    with_nan = False
                     out, wall = run(model, end, hout, names)
                     best = min(best, wall)
                     error = deviation(out, reference)
-                    with_nan = not math.isfinite(error)
-                    if with_nan:
+                    if not math.isfinite(error):
                         break
                 shown = "diverged" if not math.isfinite(error) else f"{error:.1e}"
                 print(f"| {name} | MuJoCo {label} | dt {dt:g} | {shown} | {best * 1e3:.2f} | {round(end / dt)} |")
@@ -81,11 +88,11 @@ def main() -> None:
         print("|---|---|---|---|---|---|")
         for line in chains.read_text().splitlines():
             name, end, hout = line.split()
+            model = mujoco.MjModel.from_xml_path(str(src / f"{name}.xml"))
+            names = [model.body(i).name for i in range(1, model.nbody)]
             for label, integrator in INTEGRATORS.items():
-                model = mujoco.MjModel.from_xml_path(str(src / f"{name}.xml"))
                 model.opt.integrator = integrator
                 model.opt.timestep = 1e-4
-                names = [model.body(i).name for i in range(1, model.nbody)]
                 best = min(run(model, float(end), float(hout), names)[1] for _ in range(3))
                 steps = round(float(end) / model.opt.timestep)
                 links = name.removeprefix("chain")
