@@ -41,6 +41,7 @@ pub fn all() -> Vec<Case> {
         cart_pendulum(),
         four_bar(),
         rubbing_pendulum(),
+        motor_on_arm(),
     ]
 }
 
@@ -421,6 +422,78 @@ fn rubbing_pendulum() -> Case {
         limits: (1e-6, 1e-2),
         energy_limit: 2e-3,
         // Chrono has no joint friction to compare.
+        chrono: false,
+    }
+}
+
+/// A DC motor on a swinging arm: the arm hangs from a hinge held by a
+/// return torque affine in the hinge angle, and the motor at its tip spins
+/// an unbalanced rotor up along its torque–speed line, turning the arm back
+/// as it does (`JointEffort`, MuJoCo's affine actuator bias). The arm's
+/// hinge has the arm holding marker 1, so its coordinate runs against
+/// MuJoCo's.
+fn motor_on_arm() -> Case {
+    let mut sys = System::new("motor on arm");
+    gravity(&mut sys, -DVec3::Y);
+    ground(&mut sys);
+    let arm = DQuat::from_rotation_z(0.8);
+    link(
+        &mut sys,
+        2,
+        1.5,
+        DVec3::new(0.0, -0.25, 0.0),
+        DVec3::new(0.03, 0.003, 0.03),
+        DVec3::ZERO,
+        arm,
+    );
+    link(
+        &mut sys,
+        3,
+        0.6,
+        DVec3::new(0.02, 0.0, 0.0),
+        DVec3::new(0.002, 0.002, 0.004),
+        arm * DVec3::new(0.0, -0.5, 0.0),
+        arm,
+    );
+    marker(&mut sys, 1, 2, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 2, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 3, 2, DVec3::new(0.0, -0.5, 0.0), DQuat::IDENTITY);
+    marker(&mut sys, 4, 3, DVec3::ZERO, DQuat::IDENTITY);
+    joint(&mut sys, 1, JointKind::Revolute, 1, 2);
+    joint(&mut sys, 2, JointKind::Revolute, 3, 4);
+    let coordinate = |joint: u64| Argument::JointCoordinate {
+        joint: JointId(joint),
+        slot: DriverSlot::Rotation,
+    };
+    let rate = |joint: u64| Argument::JointRate {
+        joint: JointId(joint),
+        slot: DriverSlot::Rotation,
+    };
+    sys.add_force(ForceElement::JointEffort {
+        id: ForceId(1),
+        name: "return torque".into(),
+        joint: JointId(1),
+        slot: DriverSlot::Rotation,
+        effort: Function::linear(coordinate(1), 0.5, -2.0),
+    })
+    .unwrap();
+    let (stall, no_load) = (0.3, 40.0);
+    sys.add_force(ForceElement::JointEffort {
+        id: ForceId(2),
+        name: "motor".into(),
+        joint: JointId(2),
+        slot: DriverSlot::Rotation,
+        effort: Function::linear(rate(2), stall, -stall / no_load),
+    })
+    .unwrap();
+    Case {
+        name: "motor_on_arm",
+        system: sys,
+        end: 2.0,
+        hout: 0.01,
+        limits: (1e-6, 5e-6),
+        energy_limit: ENERGY_LIMIT,
+        // The Chrono scene carries no joint efforts.
         chrono: false,
     }
 }

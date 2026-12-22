@@ -127,8 +127,23 @@ STEP5 (`DriverProfile`).
 **Forces**: gravity on `System`; `ForceElement` covers spring-dampers
 (with preload), joint spring-dampers, bushings, constant and function
 forces / torques (`Function` = a curve of time or of a joint / distance
-measure), follower loads (a direction in a body marker's frame) and line
-forces.
+measure), follower loads (a direction in a body marker's frame), line
+forces and joint efforts.
+
+**Joint efforts** (`ForceElement::JointEffort { joint, slot, effort }`)
+are a torque or force along a joint coordinate, given by a `Function`:
+Inventor's joint torque, SolidWorks Motion's action-and-reaction torque,
+Creo's force motor. The effort drives the coordinate up and loads both
+of the joint's bodies, equal and opposite, so a motor on a moving frame
+turns the frame back. `Force` and `Torque` act on one body only, with
+the reaction going to the ground.
+- **A motor with a torque–speed curve**: a function of the joint's own
+  rate. A DC motor is the line from its stall torque to its no-load speed,
+  `Function::linear(Argument::JointRate { joint, slot }, stall, −stall /
+  no_load)`; a measured curve is a `Spline` of the rate.
+- **A load history**: a function of time.
+- **A motor that imposes a motion** is a `Driver` (its effort is the
+  driver's reaction), not a joint effort.
 
 ## 4. Running
 
@@ -731,7 +746,8 @@ exact float round trips through JSON.
    SI about the center of mass, in the part axes.
 2. Two markers per mate at the mate frame, each in its own body's frame;
    pick the `JointKind` per §3.
-3. Motors → `Driver`s; gears, belts, rack-and-pinion and screws →
+3. Motors → `Driver`s, or `JointEffort`s where the motor gives a torque
+   rather than a motion (§3); gears, belts, rack-and-pinion and screws →
    `Coupler`s (§3); springs, loads, gravity → force elements (a spring on
    a mate's own motion → `JointSpringDamper`); bearing friction →
    `JointFriction` (§5a); contact → `Contact` (§5b); a pair's limits →

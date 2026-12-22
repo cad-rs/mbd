@@ -128,8 +128,8 @@ impl System {
 
     /// One force element's own checks (what [`System::validate`] asks of
     /// each, but for joint friction's one-per-joint rule): its markers and
-    /// the joint coordinate it measures are there, its data is usable, and
-    /// a contact pair has a model.
+    /// the joint coordinates it measures and loads are there, its data is
+    /// usable, and a contact pair has a model.
     fn check_force(&self, force: &ForceElement) -> Result<(), MbdError> {
         for marker in force.markers() {
             if !self.markers.contains_key(&marker) {
@@ -147,22 +147,23 @@ impl System {
                 "give finite parameters, a non-zero direction and a valid curve",
             ));
         }
-        if let Some((joint, slot)) = force.measured_joint() {
+        let measured = force.measured_joint().map(|c| (c, "measures"));
+        for ((joint, slot), verb) in measured.into_iter().chain(force.loaded_joint().map(|c| (c, "loads"))) {
             let Some(j) = self.joints.get(&joint) else {
                 return Err(MbdError::new(
                     codes::DANGLING_JOINT,
-                    format!("force element {} measures missing joint {}", force.id().0, joint.0),
-                    "add the joint before measuring it",
+                    format!("force element {} {verb} missing joint {}", force.id().0, joint.0),
+                    "add the joint before the force element",
                 ));
             };
             if !j.kind.drives(slot) {
                 return Err(MbdError::new(
                     codes::SLOT_UNSUPPORTED,
                     format!(
-                        "force element {} measures {slot:?}, not a coordinate of {:?} joint {}",
+                        "force element {} {verb} {slot:?}, not a coordinate of {:?} joint {}",
                         force.id().0, j.kind, joint.0
                     ),
-                    "measure a rotation (revolute, cylindrical, planar) or translation (prismatic, cylindrical) coordinate",
+                    "use a rotation (revolute, cylindrical, planar) or translation (prismatic, cylindrical) coordinate",
                 ));
             }
         }

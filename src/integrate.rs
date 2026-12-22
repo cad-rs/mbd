@@ -320,7 +320,8 @@ impl Coloring {
 }
 
 /// The body slots a force element's loads depend on and act on (ascending):
-/// its markers' bodies, and the bodies of the joint it measures or rubs.
+/// its markers' bodies, and the bodies of the joints it measures, loads or
+/// rubs.
 pub(crate) fn element_slots(problem: &Problem, element: &ForceElement) -> Vec<usize> {
     let sys = problem.sys;
     let mut slots: Vec<usize> = element
@@ -328,7 +329,7 @@ pub(crate) fn element_slots(problem: &Problem, element: &ForceElement) -> Vec<us
         .iter()
         .map(|m| problem.slot_of[&sys.markers[m].body])
         .collect();
-    if let Some((joint, _)) = element.measured_joint() {
+    for (joint, _) in element.measured_joint().into_iter().chain(element.loaded_joint()) {
         slots.extend(joint_slots(sys, &problem.slot_of, joint));
     }
     if let Some(joint) = element.friction_joint() {

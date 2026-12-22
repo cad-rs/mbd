@@ -207,6 +207,24 @@ pub enum ForceElement {
         #[serde(default, skip_serializing_if = "is_zero")]
         preload: f64,
     },
+    /// A generalized force along a joint coordinate, given by a function
+    /// (Inventor's joint torque and joint force, SolidWorks Motion's
+    /// action-and-reaction torque, Adams' rotational or translational
+    /// `SFORCE` across a joint, Creo's force motor). `effort` drives the
+    /// coordinate up: a torque for rotation (N·m), a force for translation
+    /// (N). It loads the joint's two bodies equal and opposite, so a motor
+    /// on a moving frame turns the frame back.
+    ///
+    /// A function of the joint's own rate is a motor's torque–speed curve:
+    /// `Function::linear(JointRate { .. }, stall, −stall / no_load_speed)`
+    /// for a DC motor. A function of time is a load history.
+    JointEffort {
+        id: ForceId,
+        name: String,
+        joint: JointId,
+        slot: DriverSlot,
+        effort: Function,
+    },
     /// End stops on a joint coordinate (Adams `BISTOP`; the joint limits
     /// of Inventor, SolidWorks Motion and RecurDyn). Between `lower` and
     /// `upper` the joint is free. Past either end, the overshoot `d` meets
@@ -398,6 +416,7 @@ impl ForceElement {
             | ForceElement::Torque { id, .. }
             | ForceElement::LineForce { id, .. }
             | ForceElement::JointSpringDamper { id, .. }
+            | ForceElement::JointEffort { id, .. }
             | ForceElement::JointLimit { id, .. }
             | ForceElement::JointFriction { id, .. }
             | ForceElement::Contact { id, .. }
@@ -414,6 +433,7 @@ impl ForceElement {
             | ForceElement::Torque { name, .. }
             | ForceElement::LineForce { name, .. }
             | ForceElement::JointSpringDamper { name, .. }
+            | ForceElement::JointEffort { name, .. }
             | ForceElement::JointLimit { name, .. }
             | ForceElement::JointFriction { name, .. }
             | ForceElement::Contact { name, .. }
@@ -433,6 +453,7 @@ impl ForceElement {
             ForceElement::JointSpringDamper { .. }
             | ForceElement::JointLimit { .. }
             | ForceElement::JointFriction { .. } => Vec::new(),
+            ForceElement::JointEffort { effort, .. } => effort.markers(),
             ForceElement::Contact { first, second, .. } => {
                 vec![first.marker(), second.marker()]
             }
@@ -470,12 +491,26 @@ impl ForceElement {
         }
     }
 
-    /// The joint coordinate a function measures, if any (for validation).
+    /// The joint coordinate the element measures, if any (for validation):
+    /// a joint spring's or limit's own, or the one its function reads.
     pub fn measured_joint(&self) -> Option<(JointId, DriverSlot)> {
         if let ForceElement::JointSpringDamper { joint, slot, .. } | ForceElement::JointLimit { joint, slot, .. } = self {
             return Some((*joint, *slot));
         }
         self.function().and_then(Function::joint)
+    }
+
+    /// The joint coordinate the element pushes along, if any: a joint
+    /// spring's, a joint limit's or a joint effort's (for validation and for
+    /// the solver's coupling graph). A joint effort may measure another
+    /// coordinate than the one it loads ([`Self::measured_joint`]).
+    pub fn loaded_joint(&self) -> Option<(JointId, DriverSlot)> {
+        match self {
+            ForceElement::JointSpringDamper { joint, slot, .. }
+            | ForceElement::JointLimit { joint, slot, .. }
+            | ForceElement::JointEffort { joint, slot, .. } => Some((*joint, *slot)),
+            _ => None,
+        }
     }
 
     /// The contact geometry pair, if this element is a contact (for the
@@ -527,6 +562,7 @@ impl ForceElement {
                 Some(magnitude)
             }
             ForceElement::LineForce { tension, .. } => Some(tension),
+            ForceElement::JointEffort { effort, .. } => Some(effort),
             _ => None,
         }
     }
@@ -560,7 +596,7 @@ impl ForceElement {
                     return Err("the direction must be a finite non-zero vector");
                 }
             }
-            ForceElement::LineForce { .. } => {}
+            ForceElement::LineForce { .. } | ForceElement::JointEffort { .. } => {}
             ForceElement::JointSpringDamper {
                 stiffness,
                 damping,

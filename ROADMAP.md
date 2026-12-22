@@ -78,6 +78,7 @@ Simulation (same Adams lineage). Capability → milestone mapping:
 | Drivers (displacement/velocity/acceleration curves, constant/piecewise-linear/function) | M1 | `MotorProfile` semantics folded in |
 | Kinematic output: position/velocity/acceleration | M1 | = OndselSolver's `runKINEMATIC` tier |
 | Gravity / spring / damper / applied force-torque | M3 | |
+| Joint efforts (a torque or force along a joint by a function, on both of its bodies) | after M5 **done** | Inventor's joint torque, SolidWorks Motion's action-and-reaction torque, Adams' `SFORCE` across a joint, Creo's force motor: a motor's torque–speed curve as a function of the joint rate (`JointEffort`); Tier C against MuJoCo's affine actuator |
 | **Dynamic simulation + time integration** (index-3 HHT-α, variable step, error control; Dormand–Prince 5(4) for smooth non-stiff motion) | M2, 0.11.0 | Adams HHT tier; Dormand–Prince for Adams' non-stiff `RKF45` / `ABAM` |
 | **Joint reactions** (bearing loads — the commercial headline feature) | M2 | λ recovery |
 | Result trajectories / energy / momentum audit | M2 | |

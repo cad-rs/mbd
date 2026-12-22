@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Joint efforts
+
+- **`ForceElement::JointEffort { joint, slot, effort }`**: a torque or
+  force along a joint coordinate, given by a `Function`. It drives the
+  coordinate up and loads both of the joint's bodies, equal and opposite.
+  These are Inventor's joint torque, SolidWorks Motion's
+  action-and-reaction torque, Adams' `SFORCE` across a joint and Creo's
+  force motor.
+  - A function of the joint's own rate is a motor's torque–speed curve;
+    a function of time is a load history.
+  - `Force` and `Torque` load one body and react on the ground, and the
+    joint spring-damper is linear. A motor on a moving frame had no
+    element.
+- `ForceElement::loaded_joint()`: the joint coordinate an element pushes
+  along (a joint spring's, a limit's, an effort's). Validation checks it
+  as it checks the coordinate an element measures. A joint effort may
+  measure another joint than the one it loads.
+- The MJCF export writes a joint effort that is constant, or affine in its
+  own coordinate or rate, as a `general` actuator with an affine bias.
+- Tier A (`tests/effort_benchmarks.rs`):
+  - a DC motor spins a rotor up exponentially;
+  - a motor on a free frame turns the frame back, and a ram pushes its
+    carriage back;
+  - a constant torque holds a pendulum out, the hinge carrying none of it;
+  - efforts affine in the coordinate and rate are the joint spring-damper,
+    in equilibrium, modes and motion;
+  - an effort on one slide that reads another's coordinate gives the modes
+    of the non-symmetric stiffness, `det(K − ω²·M) = 0`. Without the
+    loaded joint in the solvers' coupling graph, the coloured stiffness
+    misses the coupling and this test fails.
+- Tier C: `motor_on_arm` against MuJoCo, a motor at the tip of a swinging
+  arm. HHT-α agrees to 8.1e-8 m and 3.9e-7 rad, Dormand–Prince to 1.3e-11 m.
+- Breaking, Rust only: `ForceElement` has a new variant. Documents are
+  unchanged.
+
 ## 0.16.2 (2026-12-22)
 
 Linear plants of large models, assembled faster and more exactly.

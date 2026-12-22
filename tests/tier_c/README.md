@@ -59,6 +59,17 @@ checked against closed forms in `tests/friction_benchmarks.rs`, which is
 where its accuracy claims live. Its case limits in `cases.rs` are set
 from the observed deviation, not from integration error.
 
+## The joint-effort case
+
+`motor_on_arm` exports `JointEffort` as MuJoCo `general` actuators with
+an affine bias and no control. The arm hangs from its hinge on a return
+torque affine in the hinge angle. The arm holds that hinge's marker 1, so
+the coordinate's sign and zero both differ from MuJoCo's. The motor at the
+arm's tip spins an unbalanced rotor up along a DC motor's torque–speed
+line and turns the arm back as it does. Neither effort is a potential: the
+motor's 4.3 J of work over the two seconds shows in both engines' energy
+alike.
+
 ## Observed
 
 MuJoCo 4.0.1 (RK4, 0.1 ms) against this crate at a 1e-10 local tolerance:
@@ -81,6 +92,7 @@ limits). Fifth order lands far closer to MuJoCo:
 | `cart_pendulum` | 1.9e-7 m, 7.9e-7 rad | 2.6e-7 m, 1.4e-6 rad | 630 (3 835) |
 | `four_bar` | 1.2e-9 m, 1.2e-8 rad | 4.4e-7 m, 4.4e-6 rad | 302 (1 813) |
 | `rubbing_pendulum` | 3.6e-3 rad | 3.6e-3 rad | 170 (1 081) |
+| `motor_on_arm` | 1.3e-11 m, 4.8e-10 rad | 8.1e-8 m, 3.9e-7 rad | 754 (4 573) |
 
 The rubbing pendulum's figure is the friction models' difference (above).
 The cart pendulum's is closer to MuJoCo's own: its stiff damper takes
@@ -88,9 +100,10 @@ MuJoCo's RK4 at 0.1 ms near its limit.
 
 ## Against Chrono
 
-`tier_c_matches_chrono` runs the same cases, `rubbing_pendulum` aside,
-against Project Chrono 10.0.0, to the same limits. Chrono has no joint
-friction, and a scripted torque would only restate this crate's law.
+`tier_c_matches_chrono` runs the same cases, `rubbing_pendulum` and
+`motor_on_arm` aside, against Project Chrono 10.0.0, to the same limits.
+Chrono has no joint friction, the scenes here carry no joint efforts, and
+a scripted torque would only restate this crate's law.
 Chrono is a third formulation: maximal coordinates like this crate's, but
 its own index-3 HHT integrator (α = −0.2, 50 µs, a sparse QR solve) and its
 own joint and spring elements.

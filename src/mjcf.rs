@@ -18,7 +18,9 @@
 //!   `JointSpringDamper` (zero preload) on a tree joint as the MuJoCo
 //!   joint's `stiffness` / `damping` / `springref` (`springref` in MuJoCo's
 //!   coordinate: zero at the exported pose, against this crate's when the
-//!   child holds marker 1);
+//!   child holds marker 1); `JointEffort` on a tree joint, constant or
+//!   affine in its own coordinate or rate, as a `general` actuator with
+//!   an affine bias and no control (a DC motor's torque–speed line);
 //! - no drivers, couplers or other force elements. Contacts are disabled
 //!   and the energy computation enabled; RK4 at a 0.1 ms step (the Tier C
 //!   references are pinned to it).
@@ -32,9 +34,9 @@ use std::fmt::Write as _;
 use glam::{DMat3, DQuat, DVec3};
 
 use crate::body::{Body, BodyId};
-use crate::driver::DriverSlot;
+use crate::driver::{DriverProfile, DriverSlot};
 use crate::error::{codes, MbdError};
-use crate::force::ForceElement;
+use crate::force::{Argument, ForceElement, Function};
 use crate::friction::constant_loss;
 use crate::joint::{Joint, JointId, JointKind};
 use crate::kinematics::{position_ic, KinematicState};
@@ -187,6 +189,31 @@ fn exported_coordinate(sys: &System, state: &KinematicState, j: &Joint, slot: Dr
             let ((p1, r1), (p2, _)) = (world(j.marker1), world(j.marker2));
             (p2 - p1).dot(r1 * DVec3::Z)
         }
+    }
+}
+
+/// A joint effort as `a + b·q + c·q̇` in its own coordinate, when its
+/// function is constant or affine in that coordinate or in its rate: the
+/// MuJoCo actuator's affine bias.
+fn affine_effort(joint: JointId, slot: DriverSlot, effort: &Function) -> Option<[f64; 3]> {
+    let DriverProfile::Constant { start, rate } = effort.curve else {
+        return None;
+    };
+    match effort.argument {
+        Argument::Time if rate == 0.0 => Some([start, 0.0, 0.0]),
+        Argument::JointCoordinate { joint: j, slot: s } if (j, s) == (joint, slot) => Some([start, rate, 0.0]),
+        Argument::JointRate { joint: j, slot: s } if (j, s) == (joint, slot) => Some([start, 0.0, rate]),
+        _ => None,
+    }
+}
+
+/// The MuJoCo joint carrying a tree joint's coordinate: `j{id}`, with `r` /
+/// `t` for a cylindrical joint's rotation / translation.
+fn mj_joint(j: &Joint, slot: DriverSlot) -> String {
+    match (j.kind, slot) {
+        (JointKind::Cylindrical, DriverSlot::Rotation) => format!("j{}r", j.id.0),
+        (JointKind::Cylindrical, DriverSlot::Translation) => format!("j{}t", j.id.0),
+        _ => format!("j{}", j.id.0),
     }
 }
 
@@ -343,8 +370,23 @@ pub fn write_mjcf(sys: &System) -> Result<String, MbdError> {
     let mut joint_spring = BTreeMap::new();
     let mut friction_loss: BTreeMap<(JointId, DriverSlot), f64> = BTreeMap::new();
     let mut tendons = Vec::new();
+    let mut efforts = Vec::new();
     for f in sys.forces.values() {
         match f {
+            // A suppressed joint carries no effort here, nor a MuJoCo joint.
+            ForceElement::JointEffort { joint, .. } if sys.joints[joint].suppressed => {}
+            ForceElement::JointEffort {
+                id,
+                joint,
+                slot,
+                effort,
+                ..
+            } if !tree.loops.contains(joint) => {
+                let Some(affine) = affine_effort(*joint, *slot, effort) else {
+                    return Err(no_counterpart(f));
+                };
+                efforts.push((*id, *joint, *slot, affine));
+            }
             ForceElement::JointSpringDamper {
                 joint,
                 slot,
@@ -496,6 +538,31 @@ pub fn write_mjcf(sys: &System) -> Result<String, MbdError> {
             let _ = writeln!(w, "    </spatial>");
         }
         let _ = writeln!(w, "  </tendon>");
+    }
+    if !efforts.is_empty() {
+        let _ = writeln!(w, "  <actuator>");
+        for (id, joint, slot, [a, b, c]) in &efforts {
+            let j = &sys.joints[joint];
+            // MuJoCo's coordinate is this crate's less its exported value,
+            // turned round when the child holds marker 1 (as for the
+            // springs): q = q_e + s·q_mj, and the force along q_mj is
+            // s·effort = s·(a + b·q_e) + b·q_mj + c·q̇_mj.
+            let child = tree
+                .parent
+                .iter()
+                .find(|(_, (_, via))| *via == Some(*joint))
+                .map(|(body, _)| *body)
+                .expect("a tree joint reaches a body");
+            let s = if sys.markers[&j.marker2].body == child { 1.0 } else { -1.0 };
+            let b0 = s * (a + b * exported_coordinate(sys, &state, j, *slot));
+            let _ = writeln!(
+                w,
+                "    <general name=\"e{}\" joint=\"{}\" biastype=\"affine\" biasprm=\"{b0} {b} {c}\"/>",
+                id.0,
+                mj_joint(j, *slot)
+            );
+        }
+        let _ = writeln!(w, "  </actuator>");
     }
     // Only free bodies contribute non-zero velocities.
     if qvel.iter().any(|x| *x != 0.0) {

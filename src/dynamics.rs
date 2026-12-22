@@ -379,6 +379,16 @@ pub(crate) fn loads_by_source(
     Ok(out)
 }
 
+/// A generalized force `f` along a joint coordinate, added to the per-slot
+/// loads `q`: a torque about the joint axis for rotation, a force along it
+/// for translation, on both of the joint's bodies.
+fn push_along(problem: &Problem, params: &[f64], joint: JointId, slot: DriverSlot, f: f64, q: &mut [Twist]) {
+    for (s, grad) in coordinate_gradient(problem, params, joint, slot) {
+        q[s].linear += f * grad.linear;
+        q[s].angular += f * grad.angular;
+    }
+}
+
 /// One force element's loads at a pose and velocity, added to the per-slot
 /// loads `q` (see [`applied_forces`]).
 fn apply_element(
@@ -501,10 +511,19 @@ fn apply_element(
             }
             let c = problem.coordinate(params, vel, *joint, *slot);
             let f = -stiffness * (c.v - free_value) - damping * c.d + preload;
-            for (s, grad) in coordinate_gradient(problem, params, *joint, *slot) {
-                q[s].linear += f * grad.linear;
-                q[s].angular += f * grad.angular;
+            push_along(problem, params, *joint, *slot, f, q);
+        }
+        ForceElement::JointEffort {
+            joint,
+            slot,
+            effort,
+            ..
+        } => {
+            if sys.joints[joint].suppressed {
+                return Ok(());
             }
+            let f = evaluate(problem, params, vel, effort)?;
+            push_along(problem, params, *joint, *slot, f, q);
         }
         ForceElement::JointLimit {
             joint,
@@ -520,10 +539,7 @@ fn apply_element(
             let c = problem.coordinate(params, vel, *joint, *slot);
             let (_, f) = crate::limit::load(*lower, *upper, impact, c.v, c.d);
             if f != 0.0 {
-                for (s, grad) in coordinate_gradient(problem, params, *joint, *slot) {
-                    q[s].linear += f * grad.linear;
-                    q[s].angular += f * grad.angular;
-                }
+                push_along(problem, params, *joint, *slot, f, q);
             }
         }
         ForceElement::Bushing {
