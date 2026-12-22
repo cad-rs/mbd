@@ -52,6 +52,7 @@ its vertices, node contact as in RecurDyn and MotionSolve's node mode.
     halvings);
   - a ball settles in a meshed V-groove, each face's force along its
     normal at the foundation force (4.6e-4);
+  - a ball rolls on a meshed floor at the closed form (6.4e-4);
   - blocks rest on a meshed floor both ways;
   - meshed blocks slide at the Coulomb rate on a plane and on a mesh;
   - the signed distance of a non-convex mesh matches brute force;
@@ -59,6 +60,14 @@ its vertices, node contact as in RecurDyn and MotionSolve's node mode.
 - **Tier C**: a meshed block sliding to rest on the ground, against
   Chrono's moving triangle mesh: 1.4e-5 and 1.1e-4 (MuJoCo collides a
   mesh as its convex hull, so it is not compared).
+- **A ball rolling on a meshed floor**, measured once against Chrono and
+  recorded in `tests/tier_c/README.md`, not run in the suite (66 minutes
+  for Chrono):
+  - this crate's undamped mesh rolls at the closed form to 2e-5, and a
+    coarser floor pins it in Tier A;
+  - damped as a point contact, it rolls 5.7 % slower, which is the
+    rolling resistance of a damped foundation;
+  - Chrono's triangle mesh loses 1.4 % against its own plane.
 
 ### Fixed
 

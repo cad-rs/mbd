@@ -377,6 +377,12 @@ mesh or its convex hull. Reading mesh files stays with you.
   - The share follows each vertex's facing, so the law is not quite a
     potential: an undamped mesh tumbling onto a plane moved its energy by
     0.1–0.3 % over three impacts. Give it damping, as any real contact.
+  - **Damping rolls slower.** A pressure law's damping pushes harder at
+    the front of a rolling patch, where the surface is being pressed,
+    than at the back, where it is let go: rolling resistance, as a
+    viscoelastic foundation has. A ball given a point contact's damping
+    rolled 5.7 % slower on a meshed floor than undamped, which rolls at
+    the closed form. Use the damping the material has.
   - Cost grows with the vertices: a block of 290 vertices sliding on a
     floor of 1 300 took 0.8 s for 0.1 s of motion. A box or a convex
     polyhedron is much cheaper where it will do.

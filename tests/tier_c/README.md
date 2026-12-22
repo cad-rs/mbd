@@ -326,9 +326,34 @@ pressure's stiffness and damping by it (`cases::chrono_scene_with`). For
 `meshed_block_slide` that is a quarter of the block's bottom, as if it
 rested on four corners; GImpact makes far more points than that, so the
 block sits 0.9 µm deep in Chrono against 25 µm here, which the slide does
-not feel. A ball rolling on a static meshed floor (a 0.5 mm lattice in a
-strip along its path, 50 000 vertices) needs Chrono about 12 minutes; it
-is not among the cases yet.
+not feel.
+
+A ball rolling on a static meshed floor was run once and is not among the
+cases: it measures each engine's mesh rather than the two against each
+other, and it is slow. The ball is `rolling_sphere`'s, launched at 1 m/s
+without spin (μ = 0.3) on a plate whose top is a 0.5 mm lattice in a
+1.2 cm strip along its path (14 000 vertices). Chrono took 66 minutes
+for its 0.3 s and this crate 3 minutes.
+
+| rolling speed (m/s) | |
+|---|---|
+| closed form `5/7·v₀`, on `R − δ/2` | 0.71389 |
+| Chrono, the ball on a plane (`rolling_sphere`) | 0.71432 |
+| Chrono, the ball on the meshed plate | 0.70464 |
+| this crate, the meshed plate, undamped | 0.71387 |
+| this crate, the meshed plate, damped as `rolling_sphere` | 0.67334 |
+
+- **Chrono's triangle mesh** loses 1.4 % of the rolling speed against its
+  own plane: the ball meets its many small triangles as points that come
+  and go.
+- **This crate's mesh, undamped**, rolls at the closed form to 2e-5
+  (`tests/mesh_benchmarks.rs` pins it on a coarser floor).
+- **Damped, it rolls 5.7 % slower.** A pressure law's damping pushes
+  harder where the floor is being pressed, at the front of the patch,
+  than where it is let go, at the back. That is rolling resistance, as a
+  viscoelastic foundation has. A point contact on a plane stays at one
+  depth and has none. Give a mesh the damping its material has, not a
+  point contact's.
 | `hertz_impact` (Hertz as is) | restitution; peak penetration; contact duration | 2.1e-6; 1.4e-5; 3.3e-5 | 2e-4 |
 | `rolling_resistance` (NSC) | speed at the end; distance at 0.5 s | 7.9e-4; 7.4e-4 | 2e-3 |
 | `spinning_ball` (NSC) | angle turned; spin at the end | 1.3e-5; 1.5e-5 | 2e-4 |

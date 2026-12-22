@@ -3,7 +3,8 @@
 //! foundation depth `m·g/(k·A)` however it is triangulated; a non-convex
 //! arch rests on its legs alone; a ball pressed into a meshed slab
 //! converges to the elastic foundation's closed form as the mesh refines;
-//! a ball settles in a meshed V-groove on both faces; a block on a meshed
+//! a ball settles in a meshed V-groove on both faces, and rolls on a meshed
+//! floor at the closed form; a block on a meshed
 //! block (both ways) and a box on a meshed floor rest at the foundation
 //! depth; a meshed block slides at the Coulomb rate; the data gates and
 //! the document form.
@@ -13,7 +14,7 @@ mod common;
 use std::collections::HashMap;
 
 use common::*;
-use glam::{DQuat, DVec2, DVec3};
+use glam::{DMat3, DQuat, DVec2, DVec3};
 use multibody::*;
 
 type Triangles = Vec<[usize; 3]>;
@@ -450,4 +451,91 @@ fn a_meshed_block_slides_on_a_meshed_floor() {
     let run = simulate(&sys, &grid(0.1, 0.005), &settings).unwrap();
     let v = run.frames.last().unwrap().velocity[&BodyId(2)].linear.x;
     close(v, 0.5 - 0.3 * G * 0.1, 2.0e-3, "speed after 0.1 s");
+}
+
+/// A plate from `z = −thickness` to `z = 0`, its top cut into the lattice
+/// of `xs` × `ys` (ascending), its walls and bottom into a few large
+/// triangles: a closed, outward mesh fine only where it is touched.
+fn plate(xs: &[f64], ys: &[f64], thickness: f64) -> (Vec<DVec3>, Triangles) {
+    let (nx, ny) = (xs.len(), ys.len());
+    let mut vertices: Vec<DVec3> = Vec::with_capacity(nx * ny + 4);
+    for &y in ys {
+        for &x in xs {
+            vertices.push(DVec3::new(x, y, 0.0));
+        }
+    }
+    let top = |i: usize, j: usize| j * nx + i;
+    let (x0, x1, y0, y1) = (xs[0], xs[nx - 1], ys[0], ys[ny - 1]);
+    let base = vertices.len();
+    vertices.extend([
+        DVec3::new(x0, y0, -thickness),
+        DVec3::new(x1, y0, -thickness),
+        DVec3::new(x1, y1, -thickness),
+        DVec3::new(x0, y1, -thickness),
+    ]);
+    let (b00, b10, b11, b01) = (base, base + 1, base + 2, base + 3);
+    // Each face a convex polygon, anticlockwise seen from outside, cut
+    // into a fan from its first corner.
+    let mut faces: Vec<Vec<usize>> = Vec::new();
+    for j in 0..ny - 1 {
+        for i in 0..nx - 1 {
+            faces.push(vec![top(i, j), top(i + 1, j), top(i + 1, j + 1), top(i, j + 1)]);
+        }
+    }
+    faces.push(vec![b00, b01, b11, b10]);
+    faces.push([b00, b10].into_iter().chain((0..nx).rev().map(|i| top(i, 0))).collect());
+    faces.push([b01].into_iter().chain((0..nx).map(|i| top(i, ny - 1))).chain([b11]).collect());
+    faces.push([b00].into_iter().chain((0..ny).map(|j| top(0, j))).chain([b01]).collect());
+    faces.push([b10, b11].into_iter().chain((0..ny).rev().map(|j| top(nx - 1, j))).collect());
+    let triangles = faces
+        .iter()
+        .flat_map(|f| (1..f.len() - 1).map(move |k| [f[0], f[k], f[k + 1]]))
+        .collect();
+    (vertices, triangles)
+}
+
+/// A solid ball launched along a meshed floor at 1 m/s without spin
+/// (μ = 0.3), the pressure undamped: it slides, spins up and rolls on at
+/// `v₀/(1 + I/(m·ρ²))`, `ρ = R − δ/2` — the closed form a ball on a plane
+/// rolls at, its force point the middle of the overlap — over a 2 mm
+/// lattice under a contact patch 2.8 cm across. (Damped, a pressure law
+/// pushes harder at the front of the patch, being pressed, than at the
+/// back, being let go: rolling resistance, as a viscoelastic foundation
+/// has; `tests/tier_c/README.md`.)
+#[test]
+fn a_ball_rolls_on_a_meshed_floor() {
+    let (r, delta) = (0.05, 2.0e-3);
+    let h = r - delta;
+    let k = M * G / foundation(1.0, r, delta);
+    let mut sys = rig(true, DVec3::new(0.0, 0.0, h), DVec3::ZERO);
+    let body = sys.bodies.get_mut(&BodyId(2)).unwrap();
+    body.inertia_com = DMat3::from_diagonal(DVec3::splat(0.4 * M * r * r));
+    body.velocity = DVec3::new(1.0, 0.0, 0.0);
+    let xs: Vec<f64> = [-0.05].into_iter().chain(even(-0.02, 0.2, 110)).chain([0.3]).collect();
+    let ys: Vec<f64> = [-0.05].into_iter().chain(even(-0.016, 0.016, 16)).chain([0.05]).collect();
+    let ball = ContactGeometry::Sphere {
+        marker: MarkerId(2),
+        radius: r,
+    };
+    let friction = ContactFriction {
+        mu_static: 0.3,
+        mu_dynamic: 0.3,
+        stiction_velocity: 1.0e-4,
+        friction_velocity: 1.0e-4,
+        rolling: None,
+        spin: None,
+    };
+    sys.add_force(contact(ball, mesh(3, plate(&xs, &ys, 0.05)), pressure(k), Some(friction))).unwrap();
+    let settings = HhtSettings {
+        error_tol: Some(1.0e-7),
+        ..HhtSettings::default()
+    };
+    let run = simulate(&sys, &grid(0.2, 0.01), &settings).unwrap();
+    let at = |t: f64| run.frames.iter().find(|f| (f.time - t).abs() < 1e-9).unwrap().state.body_pose(BodyId(2)).unwrap().0.x;
+    let rolling = (at(0.2) - at(0.15)) / 0.05;
+    let rho = r - 0.5 * delta;
+    let expected = 1.0 / (1.0 + 0.4 * r * r / (rho * rho));
+    // Observed 6.4e-4: a patch this deep (δ = 4 % of R) has its lever a
+    // little off `R − δ/2`; on a 0.5 mm lattice at δ = 0.2 % it is 2e-5.
+    close(rolling, expected, 2.0e-3, "rolling speed");
 }
