@@ -402,6 +402,62 @@ Dormand–Prince runs 1.6 to 2.5 times faster on every case. HHT-α runs
 1.1 to 1.8 times faster: the most at loose tolerances, where output
 frames are a larger share.
 
+## Against a linear algebra library (faer)
+
+The crate's linear algebra is its own: the sparse LDLᵀ of the saddle
+`[A Jᵀ; J 0]` with its constrained minimum-degree ordering, Francis QR for
+the eigenvalues of modal analysis and linear plants, and cyclic Jacobi for
+the small symmetric problems of modal truncation. faer 0.24.4, the Rust
+library that matches LAPACK and Eigen in its own benchmarks, was measured
+against them on the same matrices, pinned, the least of repeated runs (a
+throwaway harness inside the crate; faer was not added). The saddle
+matrices are an N-link chain's at its initial pose; faer factors them by
+its supernodal or simplicial LDLᵀ with dynamic regularization, signed `+`
+on the bodies and `−` on the constraints.
+
+| saddle, N links (size) | this crate: factor / refined solve (µs) | faer: assemble + factor / refined solve (µs) | residual, ours / faer |
+|---|---|---|---|
+| 10 (110) | 23 / 5.2 | 3.4 + 3.2 / 4.2 | 4.1e-15 / 7.2e-15 |
+| 50 (550) | 133 / 22 | 14 + 15 / 19 | 4.0e-13 / 2.4e-13 |
+| 200 (2 200) | 670 / 95 | 68 + 85 / 77 | 7.5e-11 / 6.3e-11 |
+
+- **Ordering decides faer's accuracy.** With its own AMD ordering it
+  pivots on a constraint row's zero diagonal before that row's bodies,
+  and the regularization covers the zero: residuals 6e-5 to 5e-2. With
+  this crate's constrained ordering handed in, its solutions agree with
+  this crate's to 6e-16.
+- **Speed.** faer factors 3 to 5 times faster, assembly included. It
+  splits the symbolic analysis (once per pattern, 20 to 120 µs) from the
+  numeric factor; this crate keeps only the ordering from one factor to
+  the next and redoes the symbolic work and the sorted assembly each
+  time. The refined solves are within 1.3 times of each other.
+- A random right side of a 1 000-link chain does not refine below this
+  crate's 1e-10 acceptance and would go to the dense path; physical ones
+  do, and a 600-link chain's forward dynamics take 12 ms.
+
+| dense eigenproblem, size | this crate (ms) | faer (ms) | eigenvalues agree to |
+|---|---|---|---|
+| non-symmetric, 20 | 0.031 | 0.075 | 1.8e-15 |
+| non-symmetric, 100 | 1.8 | 2.1 | 1.6e-14 |
+| non-symmetric, 200 | 12.8 | 9.8 | 8.6e-14 |
+| non-symmetric, 400 | 115 | 40 | 1.8e-13 |
+| symmetric, 10 | 0.041 | 0.007 | 1.4e-15 |
+| symmetric, 60 | 4.6 | 0.25 | 1.3e-14 |
+| symmetric, 120 | 33 | 1.1 | 2.7e-14 |
+
+- **Francis QR holds its own** where this crate uses it: faster than
+  faer up to 100, 1.3 and 2.9 times slower at 200 and 400 (faer blocks
+  its reduction).
+- **Cyclic Jacobi is the weak spot**: 6 to 30 times slower than faer's
+  tridiagonal method. Modal truncation calls it on its Lanczos and
+  residual blocks.
+- **Not adopted.** faer brings about 66 crates (its gemm family, SIMD
+  dispatch, proc macros) and a two-minute first build to a crate that
+  depends on four, and every result would move in its last bits. The
+  gains it shows are within reach here: the symbolic factorization kept
+  with the ordering, a cheaper assembly, and a tridiagonal symmetric
+  eigensolver in place of Jacobi.
+
 ## One call, as an agent makes it
 
 One call each on Tier C's four-bar (gravity, four revolutes, one of them

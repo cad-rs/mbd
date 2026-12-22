@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### The linear algebra measured against faer
+
+`docs/PERFORMANCE.md` measures the crate's own linear algebra against
+faer 0.24.4 on the same matrices, pinned. faer is not adopted: about 66
+crates for a crate that depends on four, and every result would move in
+its last bits.
+- **Saddle LDLᵀ**: with this crate's constrained ordering handed in, faer
+  is as accurate and factors 3 to 5 times faster, because it keeps the
+  symbolic analysis and assembles more cheaply. Its own AMD ordering
+  pivots on the constraints' zero diagonal (residuals up to 5e-2). The
+  refined solves are within 1.3 times.
+- **Francis QR** (modal analysis, linear plants) is faster than faer up
+  to size 100, and 1.3 and 2.9 times slower at 200 and 400.
+- **Cyclic Jacobi** (modal truncation's small symmetric problems) is 6 to
+  30 times slower than faer's tridiagonal method: the place to improve.
+
 ### Closed triangle meshes in contact
 
 `ContactGeometry::Mesh { marker, vertices, triangles }` is a closed
