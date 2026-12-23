@@ -409,6 +409,11 @@ def build(scene):
             elif g["shape"] == "box":
                 h = g["half_extents"]
                 shape = chrono.ChCollisionShapeBox(material, 2.0 * h[0], 2.0 * h[1], 2.0 * h[2])
+            elif g["shape"] == "cylinder":
+                # Along its shape frame's Z, as this crate's (unlike the
+                # capsule): turned, cylinder_roll would slide and
+                # cylinder_slide roll.
+                shape = chrono.ChCollisionShapeCylinder(material, g["radius"], 2.0 * g["half_length"])
             elif g["shape"] == "convex":
                 points = chrono.vector_ChVector3d()
                 for p in g["vertices"]:
@@ -434,7 +439,7 @@ def build(scene):
             else:
                 raise ValueError(g["shape"])
             # A body's model takes the default margin when its first shape comes.
-            chrono.ChCollisionModel.SetDefaultSuggestedMargin(SHARP_MARGIN if g["shape"] in ("box", "convex", "mesh") else MARGIN)
+            chrono.ChCollisionModel.SetDefaultSuggestedMargin(SHARP_MARGIN if g["shape"] in ("box", "cylinder", "convex", "mesh") else MARGIN)
             owner_body.AddCollisionShape(shape, shape_frame)
             owner_body.EnableCollision(True)
     if system_kind == "HHT":

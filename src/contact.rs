@@ -2,13 +2,13 @@
 //! geometries — the Adams `CONTACT` / `IMPACT` tier, kernel-neutral.
 //!
 //! This crate consumes numbers, not B-rep, so contact is offered on
-//! geometries attached to markers: a point, a sphere, a capsule, a box, a
-//! plane, a convex polyhedron (the hull of a point set), a closed triangle
-//! mesh, convex or not, and a cam profile of gcs sketch curves
-//! ([`crate::cam`]). B-rep contact belongs to the consumer, which
+//! geometries attached to markers: a point, a sphere, a capsule, a
+//! cylinder, a box, a plane, a convex polyhedron (the hull of a point set),
+//! a closed triangle mesh, convex or not, and a cam profile of gcs sketch
+//! curves ([`crate::cam`]). B-rep contact belongs to the consumer, which
 //! tessellates its geometry (a part to a mesh, or to its hull) or maps it
-//! onto the primitives (a bearing ball to a sphere, a shaft to a capsule,
-//! a table to a plane).
+//! onto the primitives (a bearing ball to a sphere, a shaft to a capsule, a
+//! roller or a disc to a cylinder, a table to a plane).
 //!
 //! **Normal force** (Adams `IMPACT`), per contact point of penetration
 //! depth `d` closing at rate `ḋ`:
@@ -65,7 +65,12 @@
 //! (a slot each), meets a point, a sphere or a capsule as a box does, and
 //! a box or another polyhedron as two boxes do: the separating-axis test
 //! between convex polyhedra, its slots as many as the two widest faces
-//! have corners (`convex`). A mesh gives one slot per vertex — two
+//! have corners (`convex`). A cylinder rests on a plane on six slots,
+//! three on each end's rim (the deepest point and a third of a turn
+//! either side: standing, it rests on its lower end's three; lying, on the
+//! deepest point of each rim), meets a point, a sphere or a capsule
+//! exactly, as a box does, and a box, a polyhedron or another cylinder as
+//! a prism of 64 sides (`cylinder`). A mesh gives one slot per vertex — two
 //! meshes, both sets — each pressed out of the other geometry under a
 //! pressure law over the vertex's area (`mesh`). A cam profile against a point, a sphere or a plane
 //! gives one slot per segment and one per corner. Each carries force in
@@ -89,9 +94,11 @@ use crate::friction::{check_curve, smooth_step, stribeck, SLIP_EPS};
 use crate::kinematics::{read_pose, Problem, Twist};
 
 mod convex;
+mod cylinder;
 mod mesh;
 
 use convex::{Hull, Posed};
+use cylinder::Cylinder;
 use mesh::{Mesh, PosedMesh};
 
 /// Below this distance two swept shapes have no line of action.
@@ -121,6 +128,18 @@ pub enum ContactGeometry {
     /// A capsule along the marker's Z axis: the segment from `−half_length`
     /// to `+half_length` swept by `radius`.
     Capsule {
+        marker: MarkerId,
+        radius: f64,
+        half_length: f64,
+    },
+    /// A cylinder along the marker's Z axis, flat at its ends: the disc of
+    /// `radius` swept from `−half_length` to `+half_length`. Exact against a
+    /// plane (it stands on an end's rim or lies on both rims, and rolls on
+    /// them), a point, a sphere, a capsule and a mesh; against a box, a
+    /// convex polyhedron or another cylinder it is taken as a prism of 64
+    /// sides (`cylinder` in the module notes). It touches every geometry but
+    /// a cam profile.
+    Cylinder {
         marker: MarkerId,
         radius: f64,
         half_length: f64,
@@ -188,6 +207,7 @@ impl ContactGeometry {
             ContactGeometry::Point { marker }
             | ContactGeometry::Sphere { marker, .. }
             | ContactGeometry::Capsule { marker, .. }
+            | ContactGeometry::Cylinder { marker, .. }
             | ContactGeometry::Box { marker, .. }
             | ContactGeometry::Convex { marker, .. }
             | ContactGeometry::Mesh { marker, .. }
@@ -213,6 +233,11 @@ impl ContactGeometry {
                 radius,
                 half_length,
                 ..
+            }
+            | ContactGeometry::Cylinder {
+                radius,
+                half_length,
+                ..
             } => {
                 radius.is_finite() && *radius > 0.0 && half_length.is_finite() && *half_length > 0.0
             }
@@ -232,6 +257,7 @@ impl ContactGeometry {
             | ContactGeometry::Sphere { .. }
             | ContactGeometry::Capsule { .. } => Class::Swept,
             ContactGeometry::Box { .. } => Class::Box,
+            ContactGeometry::Cylinder { .. } => Class::Cylinder,
             ContactGeometry::Convex { .. } => Class::Convex,
             ContactGeometry::Mesh { .. } => Class::Mesh,
             ContactGeometry::Plane { .. } => Class::Plane,
@@ -247,6 +273,7 @@ enum Class {
     Swept,
     Plane,
     Box,
+    Cylinder,
     Convex,
     Mesh,
     Profile,
@@ -501,6 +528,8 @@ enum Placed {
         axes: [DVec3; 3],
         half: DVec3,
     },
+    /// A cylinder.
+    Cylinder(Cylinder),
     /// A convex polyhedron.
     Convex(Posed),
     /// A closed triangle mesh.
@@ -572,6 +601,16 @@ fn place(problem: &Problem, params: &[f64], vel: &[Twist], g: &ContactGeometry) 
             axes: [x, y, z],
             half: *half_extents,
         },
+        ContactGeometry::Cylinder {
+            radius,
+            half_length,
+            ..
+        } => Placed::Cylinder(Cylinder {
+            center: p,
+            axes: [x, y, z],
+            radius: *radius,
+            half: *half_length,
+        }),
         ContactGeometry::Convex { vertices, .. } => Placed::Convex(Posed::new(
             Hull::shared(vertices).expect("validated convex geometry"),
             p,
@@ -1177,6 +1216,27 @@ fn candidates(first: &Placed, second: &Placed) -> Result<Vec<Candidate>, Degener
             (c.depth, c.normal)
         })),
         (Placed::Mesh(a), Placed::Mesh(b)) => Ok(mesh::meshes(a, b)),
+        (Placed::Mesh(m), Placed::Cylinder(c)) => Ok(m.vertices_against(1.0, |_, v| {
+            let (distance, _, normal) = c.surface(v);
+            (-distance, normal)
+        })),
+        // A cylinder: exact on a plane and against swept shapes, as a prism
+        // against the solids.
+        (Placed::Cylinder(c), Placed::Plane { p, n }) => Ok(c.against_plane(*p, *n)),
+        (Placed::Swept { a, b, radius }, Placed::Cylinder(c)) => Ok(if a == b {
+            vec![convex::sphere_against(*a, *radius, c.surface(*a))]
+        } else {
+            convex::capsule_against(*a, *b, *radius, |x| c.surface(x))
+        }),
+        (Placed::Cylinder(c), Placed::Cylinder(d)) => Ok(convex::polytopes(&c.prism(), &d.prism())),
+        (Placed::Cylinder(c), Placed::Convex(d)) => Ok(convex::polytopes(&c.prism(), d)),
+        (Placed::Convex(d), Placed::Cylinder(c)) => Ok(convex::polytopes(d, &c.prism())),
+        (Placed::Cylinder(c), Placed::Box { center, axes, half }) => {
+            Ok(convex::polytopes(&c.prism(), &Posed::cuboid(*center, axes, *half)))
+        }
+        (Placed::Box { center, axes, half }, Placed::Cylinder(c)) => {
+            Ok(convex::polytopes(&Posed::cuboid(*center, axes, *half), &c.prism()))
+        }
         (Placed::Swept { a, radius, .. }, Placed::Profile { origin, axes, outline }) => {
             // A sphere or a point (the pairing gate admits no capsule):
             // the disc it cuts from the profile's plane.
@@ -1225,10 +1285,18 @@ fn candidates(first: &Placed, second: &Placed) -> Result<Vec<Candidate>, Degener
         ) => profile_profile((*oa, aa, la), (*ob, ab, lb)),
         (
             Placed::Plane { .. },
-            Placed::Swept { .. } | Placed::Box { .. } | Placed::Convex(_) | Placed::Mesh(_) | Placed::Profile { .. },
+            Placed::Swept { .. }
+            | Placed::Box { .. }
+            | Placed::Cylinder(_)
+            | Placed::Convex(_)
+            | Placed::Mesh(_)
+            | Placed::Profile { .. },
         )
-        | (Placed::Box { .. } | Placed::Convex(_) | Placed::Profile { .. }, Placed::Swept { .. })
-        | (Placed::Swept { .. } | Placed::Box { .. } | Placed::Convex(_), Placed::Mesh(_)) => {
+        | (
+            Placed::Box { .. } | Placed::Cylinder(_) | Placed::Convex(_) | Placed::Profile { .. },
+            Placed::Swept { .. },
+        )
+        | (Placed::Swept { .. } | Placed::Box { .. } | Placed::Cylinder(_) | Placed::Convex(_), Placed::Mesh(_)) => {
             candidates(second, first).map(flip)
         }
         (
@@ -1476,7 +1544,7 @@ pub(crate) fn watched(
         let points = resolve(problem, params, vel, (*id, name), first, second)?;
         let markers = (first.marker(), second.marker());
         let watch = |c: &Candidate| (c.depth + c.beyond, closing_at(problem, params, vel, markers, c));
-        let solid = |c: Class| matches!(c, Class::Box | Class::Convex);
+        let solid = |c: Class| matches!(c, Class::Box | Class::Cylinder | Class::Convex);
         let meshed = matches!(first.class(), Class::Mesh) || matches!(second.class(), Class::Mesh);
         if meshed || (solid(first.class()) && solid(second.class())) {
             let deepest = points

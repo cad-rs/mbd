@@ -471,7 +471,11 @@ Kernel-neutral penalty contact between primitives, as
   sphere, a capsule, a box, a convex polyhedron), two meshes each other's
   vertices both ways (nearest point through a bounding-volume tree, the
   side from angle-weighted pseudo-normals), under a pressure law: a
-  vertex carries its area facing the contact. Only two planes have no model,
+  vertex carries its area facing the contact. A cylinder (added after
+  M5-3): exact against a plane (three points on each end's rim, so it
+  stands on three and lies and rolls on both rims), a point, a sphere, a
+  capsule and a mesh; a prism of 64 sides against a box, a polyhedron or
+  another cylinder. Only two planes have no model,
   by design: two unbounded half-spaces overlap without bound unless
   parallel (MuJoCo has no plane-plane pair either); the refusal names a
   box as the flat part with an extent.

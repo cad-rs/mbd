@@ -576,6 +576,8 @@ pub fn contact_cases() -> Vec<ContactCase> {
         house_slide(),
         house_on_slab(),
         sphere_wedge_edge(),
+        cylinder_roll(),
+        cylinder_slide(),
         hertz_impact(),
         slider_stop(),
         hinge_stop(),
@@ -1024,6 +1026,92 @@ fn sphere_wedge_edge() -> ContactCase {
         same_law_only: &[],
     }
 }
+
+/// A solid cylinder (1 kg, r = 5 cm, 20 cm long) of mass `m` as body 2 at
+/// `at` turned by `rotation`, its axis along its body Z, sliding along X at
+/// 1 m/s; marker 2 at its centre.
+fn sliding_cylinder(sys: &mut System, at: DVec3, rotation: DQuat) {
+    let (r, hl, m) = (CYLINDER.0, CYLINDER.1, 1.0);
+    let across = m * (3.0 * r * r + 4.0 * hl * hl) / 12.0;
+    link(sys, 2, m, DVec3::ZERO, DVec3::new(across, across, 0.5 * m * r * r), at, rotation);
+    sys.bodies.get_mut(&BodyId(2)).unwrap().velocity = DVec3::new(1.0, 0.0, 0.0);
+    marker(sys, 2, 2, DVec3::ZERO, DQuat::IDENTITY);
+}
+
+/// The cylinder of the cylinder cases: radius and half-length.
+const CYLINDER: (f64, f64) = (0.05, 0.1);
+
+fn cylinder(marker: u64) -> ContactGeometry {
+    ContactGeometry::Cylinder {
+        marker: MarkerId(marker),
+        radius: CYLINDER.0,
+        half_length: CYLINDER.1,
+    }
+}
+
+/// A solid cylinder lying on the ground, its axis across the way it goes,
+/// launched at 1 m/s without spin (μ = 0.3): it slides, spins up and rolls
+/// on its two rims at about 2/3 of the launch speed.
+fn cylinder_roll() -> ContactCase {
+    let mut sys = System::new("cylinder roll");
+    gravity(&mut sys, -DVec3::Z);
+    floor(&mut sys);
+    // Two rim points share the weight at rest; the axis along world Y.
+    let sag = STANDARD_GRAVITY / (2.0 * CONTACT_K);
+    sliding_cylinder(&mut sys, DVec3::new(0.0, 0.0, CYLINDER.0 - sag), DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2));
+    let critical = 2.0 * (CONTACT_K / 2.0).sqrt();
+    contact(&mut sys, cylinder(2), ContactGeometry::Plane { marker: MarkerId(1) }, 0.5 * critical, Some(0.3), None);
+    ContactCase {
+        name: "cylinder_roll",
+        system: sys,
+        end: 0.3,
+        hout: 1.0e-3,
+        measure: |t| {
+            let n = t.times.len();
+            let p = &t.bodies[&2];
+            vec![
+                ("rolling speed (m/s)", t.rate(2, n - 101, n - 1).x),
+                ("distance at 0.3 s (m)", p[n - 1].x - p[0].x),
+            ]
+        },
+        tolerance: CYLINDER_ROLL.0,
+        linearize_at: None,
+        chrono: Some(CYLINDER_ROLL.1),
+        same_law_only: &[],
+    }
+}
+
+/// A cylinder standing on an end slides to rest from 1 m/s (μ = 0.3), on
+/// three points of that end's rim.
+fn cylinder_slide() -> ContactCase {
+    let mut sys = System::new("cylinder slide");
+    gravity(&mut sys, -DVec3::Z);
+    floor(&mut sys);
+    let sag = STANDARD_GRAVITY / (3.0 * CONTACT_K);
+    sliding_cylinder(&mut sys, DVec3::new(0.0, 0.0, CYLINDER.1 - sag), DQuat::IDENTITY);
+    let critical = 2.0 * (CONTACT_K / 3.0).sqrt();
+    contact(&mut sys, cylinder(2), ContactGeometry::Plane { marker: MarkerId(1) }, 0.5 * critical, Some(0.3), None);
+    ContactCase {
+        name: "cylinder_slide",
+        system: sys,
+        end: 0.5,
+        hout: 1.0e-3,
+        measure: |t| slide(t, 2),
+        tolerance: CYLINDER_SLIDE.0,
+        linearize_at: None,
+        chrono: Some(CYLINDER_SLIDE.1),
+        same_law_only: &[],
+    }
+}
+
+// The cylinder cases' tolerances against MuJoCo 4.0.1 and Chrono 10.0.0
+// (`tests/tier_c/README.md` on each).
+// MuJoCo: observed 2.9e-4 and 2.3e-4. Chrono: 1.9e-3 and 7.7e-4 (it rolls
+// faster than a rigid cylinder can).
+const CYLINDER_ROLL: (f64, f64) = (1e-3, 5e-3);
+// MuJoCo: observed 5.0e-3 and 1.1e-2 (it slides 0.45 % beyond v0²/(2μg)).
+// Chrono: 4.6e-4 and 7.3e-4 (this crate's cylinder tilts on three points).
+const CYLINDER_SLIDE: (f64, f64) = (2.5e-2, 2e-3);
 
 // The convex cases' tolerances against MuJoCo 4.0.1 and Chrono 10.0.0.
 // MuJoCo: observed 3.2e-4 and 7.7e-4. Chrono: 2.2e-5 and 1.2e-4.
@@ -1839,6 +1927,11 @@ pub fn mjcf(sys: &System, linearize_at: Option<f64>) -> Result<String, String> {
                 ContactGeometry::Box { half_extents: e, .. } => {
                     format!("type=\"box\" size=\"{} {} {}\"", e.x, e.y, e.z)
                 }
+                ContactGeometry::Cylinder {
+                    radius,
+                    half_length,
+                    ..
+                } => format!("type=\"cylinder\" size=\"{radius} {half_length}\""),
                 ContactGeometry::Plane { .. } => "type=\"plane\" size=\"0 0 1\"".to_string(),
                 // MuJoCo collides a mesh as its convex hull.
                 ContactGeometry::Convex { vertices, .. } => {
@@ -2165,6 +2258,11 @@ pub fn chrono_scene_with(sys: &System, area: Option<f64>) -> Result<String, Stri
                         ContactGeometry::Box { half_extents, .. } => {
                             json!({"shape": "box", "half_extents": v(*half_extents)})
                         }
+                        ContactGeometry::Cylinder {
+                            radius,
+                            half_length,
+                            ..
+                        } => json!({"shape": "cylinder", "radius": radius, "half_length": half_length}),
                         ContactGeometry::Plane { .. } => json!({"shape": "plane"}),
                         ContactGeometry::Convex { vertices, .. } => {
                             json!({"shape": "convex", "vertices": vertices.iter().map(|p| v(*p)).collect::<Vec<_>>()})

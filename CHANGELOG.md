@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Cylinder contact
+
+`ContactGeometry::Cylinder { marker, radius, half_length }`: a cylinder
+along the marker's Z, flat at its ends (a roller, a wheel, a disc, a pin
+on its end).
+- **Exact against a plane, a point, a sphere, a capsule and a mesh.** On a
+  plane it has six contact points, three on each end's rim (the deepest
+  and two a third of a turn either side). Standing on an end it rests on
+  three at a third of the weight each; lying on its side it rests on both
+  rims and rolls on them at the closed form (`2/3` of the launch speed
+  after sliding, on `r − δ/2`, to 1e-4). A point or a sphere meets its
+  nearest face, a capsule its ends and its axis's deepest point, a mesh's
+  vertices are pressed out of it.
+- **A prism of 64 sides** against a box, a convex polyhedron or another
+  cylinder, met as convex polyhedra meet: rolling over a face it rides
+  over the edges by up to 0.12 % of the radius.
+- A cam profile has no model against it (`contact_unsupported`).
+- Tier C: rolling and sliding against MuJoCo (2.9e-4 and 5.0e-3) and
+  Chrono (1.9e-3 and 4.6e-4). The larger deviations are traced in
+  `tests/tier_c/README.md`: MuJoCo's cylinder slides 0.45 % beyond
+  `v₀²/(2μg)`, Chrono's rolls faster than a rigid cylinder can, and this
+  crate's tilts more on its three points than Chrono's.
+
 ### The saddle factorization keeps its symbolic analysis
 
 The sparse LDLᵀ of `[A Jᵀ; J 0]` now keeps, per laid-out pattern, the

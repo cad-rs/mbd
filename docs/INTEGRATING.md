@@ -346,12 +346,12 @@ for a rotation, N for a translation. What an adapter needs to know:
 ## 5b. Contact and impact
 
 `ForceElement::Contact` is penalty contact between two geometries placed by
-markers (`ContactGeometry`): a point, a sphere, a capsule, a box, a
-convex polyhedron, a closed triangle mesh or a plane. Every pair is
+markers (`ContactGeometry`): a point, a sphere, a capsule, a cylinder, a
+box, a convex polyhedron, a closed triangle mesh or a plane. Every pair is
 modelled except two planes and a mesh against a point. B-rep contact
 belongs in your code, which can map its geometry onto these: a ball to a
-sphere, a shaft to a capsule, a table to a plane, and any other part to a
-mesh or its convex hull. Reading mesh files stays with you.
+sphere, a shaft to a capsule, a roller, a wheel or a disc to a cylinder, a
+table to a plane, and any other part to a mesh or its convex hull. Reading mesh files stays with you.
 - **A convex polyhedron** (`Convex { marker, vertices }`) is the convex
   hull of the points, in the marker's frame. Give it your tessellation's
   vertices: its hull is what touches, as mesh contact does in MuJoCo and
@@ -359,6 +359,24 @@ mesh or its convex hull. Reading mesh files stays with you.
 - It rests on a plane on its corners, each a contact point with the full
   law, as a box on its eight; it meets a box or another polyhedron as two
   boxes meet. A box is the faster of the two for a box.
+- **A cylinder** (`Cylinder { marker, radius, half_length }`) lies along
+  the marker's Z, flat at its ends.
+  - **Exact** against a plane, a point, a sphere, a capsule and a mesh.
+    On a plane it has six contact points, three on each end's rim: the
+    deepest and two a third of a turn either side of it. Standing on an
+    end it rests on that end's three, at the penetration a third of the
+    weight gives; lying on its side, on the deepest point of each rim (a
+    line contact through its two ends, as a capsule rests on its end
+    spheres), and it rolls on them at the closed form. A point or a
+    sphere meets its nearest face; a capsule its ends and its axis's
+    deepest point, as against a box.
+  - **Faceted** against a box, a convex polyhedron or another cylinder: a
+    prism of 64 sides, its corners on the circle, met as two polyhedra
+    meet. Rolling over a face it rides over the prism's edges by up to
+    0.12 % of the radius.
+  - Three points take less rotational stiffness than a face: under a
+    sideways load a standing cylinder tilts more than a box of the same
+    stiffness on four corners (`tests/tier_c/README.md`, "Cylinders").
 - **A mesh** (`Mesh { marker, vertices, triangles }`) is a closed
   triangle mesh, convex or not (a bracket, a U-channel, a groove): each
   triangle three vertex indices, anticlockwise seen from outside, every
@@ -421,10 +439,11 @@ mesh or its convex hull. Reading mesh files stays with you.
 - **Contact points per pair are fixed**: one for two swept shapes (their
   closest pair), one for a sphere or point against a plane, two for a
   capsule against a plane (its end spheres — a capsule lying flat rests on
-  both), eight for a box against a plane (its corners), one for a sphere
-  or point against a box (the box's closest point), three for a capsule
-  against a box (its ends and its axis's deepest point, which carries only
-  the penetration beyond the ends). Points carrying nothing are reported
+  both), six for a cylinder against a plane (three on each end's rim),
+  eight for a box against a plane (its corners), one for a sphere or point
+  against a box or a cylinder (its closest point), three for a capsule
+  against a box or a cylinder (its ends and its axis's deepest point,
+  which carries only the penetration beyond the ends). Points carrying nothing are reported
   too, so an element's indices mean the same thing in every frame. A box
   against a box is the exception: eight slots holding the corners of the
   other box's face clipped against the reference face of the
@@ -463,7 +482,7 @@ mesh or its convex hull. Reading mesh files stays with you.
   - A profile touches a point (a knife edge), a sphere (a roller, centred
     in the cam's plane), a plane (a flat-faced follower, its normal taken
     in the cam's plane) or another profile (below). A profile against a
-    capsule or a box is `contact_unsupported`. An outline that does not close, a
+    capsule, a cylinder or a box is `contact_unsupported`. An outline that does not close, a
     segment that is not one of those curves, a closed curve among others,
     or a spline whose knots do not fit its control points, is
     `bad_force_element`.

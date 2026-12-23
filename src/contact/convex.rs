@@ -547,62 +547,62 @@ impl Posed {
         let distance = best.0.sqrt();
         (distance, best.1, (x - best.1) / distance)
     }
-
-    /// The parameter in `[0, 1]` of the point of segment `a`..`b` deepest
-    /// in the hull: the signed distance is convex along the segment, so a
-    /// golden-section search finds its least value, and of a flat bottom
-    /// (a segment parallel to a face) the middle is taken, so the answer
-    /// is deterministic — as a box's [`super::deepest_on_segment`].
-    fn deepest_on_segment(&self, a: DVec3, b: DVec3) -> f64 {
-        let f = |t: f64| self.surface(a + t * (b - a)).0;
-        let g = 0.5 * (5.0_f64.sqrt() - 1.0);
-        let (mut lo, mut hi) = (0.0, 1.0);
-        let (mut x1, mut x2) = (1.0 - g, g);
-        let (mut f1, mut f2) = (f(x1), f(x2));
-        for _ in 0..GOLDEN_STEPS {
-            if f1 <= f2 {
-                (hi, x2, f2) = (x2, x1, f1);
-                x1 = hi - g * (hi - lo);
-                f1 = f(x1);
-            } else {
-                (lo, x1, f1) = (x1, x2, f2);
-                x2 = lo + g * (hi - lo);
-                f2 = f(x2);
-            }
-        }
-        let (mut t, mut best) = if f1 <= f2 { (x1, f1) } else { (x2, f2) };
-        for end in [0.0, 1.0] {
-            let v = f(end);
-            if v < best {
-                (t, best) = (end, v);
-            }
-        }
-        let floor = best + FLAT_TOL * (1.0 + (b - a).length());
-        // A convex function is at most `floor` on an interval about `t`.
-        let reach = |mut inside: f64, mut outside: f64| {
-            if f(outside) <= floor {
-                return outside;
-            }
-            for _ in 0..BISECTIONS {
-                let mid = 0.5 * (inside + outside);
-                if f(mid) <= floor {
-                    inside = mid;
-                } else {
-                    outside = mid;
-                }
-            }
-            inside
-        };
-        0.5 * (reach(t, 0.0) + reach(t, 1.0))
-    }
 }
 
-/// A sphere of `radius` at `center` against a convex polyhedron: as
-/// against a box ([`super::sphere_box`]), the hull point nearest the
-/// centre and the normal from it to the centre; a centre inside leaves
-/// through the nearest face. The force point is the middle of the overlap.
-pub(super) fn sphere_convex(center: DVec3, radius: f64, hull: &Posed) -> Candidate {
-    let (distance, surface, normal) = hull.surface(center);
+/// The parameter in `[0, 1]` of the point of segment `a`..`b` deepest in a
+/// convex solid of signed distance `depth_of` (negative inside): the signed
+/// distance is convex along the segment, so a golden-section search finds
+/// its least value, and of a flat bottom (a segment parallel to a face) the
+/// middle is taken, so the answer is deterministic — as a box's
+/// [`super::deepest_on_segment`].
+pub(super) fn deepest_along(a: DVec3, b: DVec3, depth_of: impl Fn(DVec3) -> f64) -> f64 {
+    let f = |t: f64| depth_of(a + t * (b - a));
+    let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let (mut lo, mut hi) = (0.0, 1.0);
+    let (mut x1, mut x2) = (1.0 - g, g);
+    let (mut f1, mut f2) = (f(x1), f(x2));
+    for _ in 0..GOLDEN_STEPS {
+        if f1 <= f2 {
+            (hi, x2, f2) = (x2, x1, f1);
+            x1 = hi - g * (hi - lo);
+            f1 = f(x1);
+        } else {
+            (lo, x1, f1) = (x1, x2, f2);
+            x2 = lo + g * (hi - lo);
+            f2 = f(x2);
+        }
+    }
+    let (mut t, mut best) = if f1 <= f2 { (x1, f1) } else { (x2, f2) };
+    for end in [0.0, 1.0] {
+        let v = f(end);
+        if v < best {
+            (t, best) = (end, v);
+        }
+    }
+    let floor = best + FLAT_TOL * (1.0 + (b - a).length());
+    // A convex function is at most `floor` on an interval about `t`.
+    let reach = |mut inside: f64, mut outside: f64| {
+        if f(outside) <= floor {
+            return outside;
+        }
+        for _ in 0..BISECTIONS {
+            let mid = 0.5 * (inside + outside);
+            if f(mid) <= floor {
+                inside = mid;
+            } else {
+                outside = mid;
+            }
+        }
+        inside
+    };
+    0.5 * (reach(t, 0.0) + reach(t, 1.0))
+}
+
+/// A sphere of `radius` at `center` against a convex solid whose
+/// `surface` (signed distance, nearest surface point, unit normal toward
+/// the centre — from inside, out through the nearest face) the centre has:
+/// the force point is the middle of the overlap.
+pub(super) fn sphere_against(center: DVec3, radius: f64, (distance, surface, normal): (f64, DVec3, DVec3)) -> Candidate {
     Candidate {
         point: 0.5 * ((center - normal * radius) + surface),
         normal,
@@ -612,17 +612,33 @@ pub(super) fn sphere_convex(center: DVec3, radius: f64, hull: &Posed) -> Candida
     }
 }
 
-/// A capsule against a convex polyhedron: as against a box
-/// ([`super::capsule_box`]), its two end spheres and its axis's deepest
-/// point, which carries only the penetration beyond the ends.
-pub(super) fn capsule_convex(a: DVec3, b: DVec3, radius: f64, hull: &Posed) -> Vec<Candidate> {
-    let ends = [sphere_convex(a, radius, hull), sphere_convex(b, radius, hull)];
-    let t = hull.deepest_on_segment(a, b);
-    let mut middle = sphere_convex(a + t * (b - a), radius, hull);
+/// A capsule (`a`..`b` swept by `radius`) against a convex solid of
+/// `surface` ([`sphere_against`]): its two end spheres, and its axis's
+/// deepest point, which carries only the penetration beyond the ends.
+pub(super) fn capsule_against(a: DVec3, b: DVec3, radius: f64, surface: impl Fn(DVec3) -> (f64, DVec3, DVec3)) -> Vec<Candidate> {
+    let ends = [sphere_against(a, radius, surface(a)), sphere_against(b, radius, surface(b))];
+    let t = deepest_along(a, b, |x| surface(x).0);
+    let at = a + t * (b - a);
+    let mut middle = sphere_against(at, radius, surface(at));
     middle.beyond = ends[0].depth.max(ends[1].depth).max(0.0);
     middle.depth -= middle.beyond;
     let [first, second] = ends;
     vec![first, second, middle]
+}
+
+/// A sphere of `radius` at `center` against a convex polyhedron: as
+/// against a box ([`super::sphere_box`]), the hull point nearest the
+/// centre and the normal from it to the centre; a centre inside leaves
+/// through the nearest face. The force point is the middle of the overlap.
+pub(super) fn sphere_convex(center: DVec3, radius: f64, hull: &Posed) -> Candidate {
+    sphere_against(center, radius, hull.surface(center))
+}
+
+/// A capsule against a convex polyhedron: as against a box
+/// ([`super::capsule_box`]), its two end spheres and its axis's deepest
+/// point, which carries only the penetration beyond the ends.
+pub(super) fn capsule_convex(a: DVec3, b: DVec3, radius: f64, hull: &Posed) -> Vec<Candidate> {
+    capsule_against(a, b, radius, |x| hull.surface(x))
 }
 
 /// Whether the arc `a`..`b` and the arc `c`..`d` of the unit sphere cross
