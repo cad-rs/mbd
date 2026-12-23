@@ -428,9 +428,17 @@ on the bodies and `−` on the constraints.
   this crate's to 6e-16.
 - **Speed.** faer factors 3 to 5 times faster, assembly included. It
   splits the symbolic analysis (once per pattern, 20 to 120 µs) from the
-  numeric factor; this crate keeps only the ordering from one factor to
-  the next and redoes the symbolic work and the sorted assembly each
+  numeric factor; this crate kept only the ordering from one factor to
+  the next and redid the symbolic work and the sorted assembly each
   time. The refined solves are within 1.3 times of each other.
+- **Since then** this crate keeps, per laid-out pattern, the order its
+  entries are summed in, the compressed pattern and the symbolic analysis,
+  and a factorization sums and factors the numbers alone, with the same
+  operations in the same order, so every result is bit-identical. The
+  factor now takes 6, 29 and 110 µs at 10, 50 and 200 links (it took
+  15–24, 86–91 and 490–630), level with faer's assembly and factor
+  together. Dormand–Prince, which factors at every stage, runs 1.2 to 1.5
+  times faster on the Tier C trees.
 - A random right side of a 1 000-link chain does not refine below this
   crate's 1e-10 acceptance and would go to the dense path; physical ones
   do, and a 600-link chain's forward dynamics take 12 ms.
@@ -460,7 +468,7 @@ on the bodies and `−` on the constraints.
   depends on four, and every result would move in its last bits. The
   gains it shows are within reach here: the symbolic factorization kept
   with the ordering, a cheaper assembly, and a tridiagonal symmetric
-  eigensolver in place of Jacobi (done).
+  eigensolver in place of Jacobi (all three done since).
 
 ## One call, as an agent makes it
 

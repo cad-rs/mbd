@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### The saddle factorization keeps its symbolic analysis
+
+The sparse LDLᵀ of `[A Jᵀ; J 0]` now keeps, per laid-out pattern, the
+order its entries are summed in, the compressed pattern and the symbolic
+analysis (ordering, elimination tree, column counts). A factorization then
+sums the values in that order and runs the numeric factorization alone.
+The operations and their order are unchanged, so every result is
+bit-identical.
+- **The factor is 2.5 to 5 times faster**: 6, 29 and 110 µs at 10, 50 and
+  200 links, against 15–24, 86–91 and 490–630. That is level with faer's
+  assembly and factor together (`docs/PERFORMANCE.md`).
+- **Dormand–Prince**, which factors at every stage, runs 1.2 to 1.5 times
+  faster on the Tier C trees. HHT-α reuses its factor across steps and
+  barely changes. A kinematic sweep is about 15 % faster.
+- **The analysis is kept by the summed pattern too.** A static solve's
+  stiffness comes with a dozen laid-out patterns that sum to fewer, so it
+  still finds its analysis made.
+
 ### A faster symmetric eigensolver
 
 Modal truncation's small symmetric problems (its Lanczos and residual

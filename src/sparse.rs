@@ -28,6 +28,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// Relative regularization of the body block.
 const DELTA_A: f64 = 1.0e-13;
@@ -195,45 +196,6 @@ struct Csc {
 }
 
 impl Csc {
-    /// From entries (duplicates summed; the diagonal always present).
-    fn from_entries(n: usize, mut entries: Vec<(usize, usize, f64)>) -> Self {
-        entries.extend((0..n).map(|i| (i, i, 0.0)));
-        entries.sort_unstable_by_key(|&(i, j, _)| (j, i));
-        let mut colp = vec![0; n + 1];
-        let mut rowi = Vec::with_capacity(entries.len());
-        let mut vals: Vec<f64> = Vec::with_capacity(entries.len());
-        let mut last: Option<(usize, usize)> = None;
-        for (i, j, v) in entries {
-            if last == Some((i, j)) {
-                *vals.last_mut().expect("entry") += v;
-            } else {
-                rowi.push(i);
-                vals.push(v);
-                colp[j + 1] += 1;
-                last = Some((i, j));
-            }
-        }
-        for j in 0..n {
-            colp[j + 1] += colp[j];
-        }
-        Self {
-            n,
-            colp,
-            rowi,
-            vals,
-        }
-    }
-
-    /// Add `shift` to the first `upto` diagonal entries.
-    fn shift_diagonal(&mut self, upto: usize, shift: f64) {
-        for j in 0..upto {
-            let p = (self.colp[j]..self.colp[j + 1])
-                .find(|&p| self.rowi[p] == j)
-                .expect("diagonal stored");
-            self.vals[p] += shift;
-        }
-    }
-
     fn mul(&self, x: &[f64]) -> Vec<f64> {
         let mut y = vec![0.0; self.n];
         for (j, xj) in x.iter().enumerate() {
@@ -245,48 +207,236 @@ impl Csc {
     }
 }
 
-/// A sparsity pattern and its ordering ([`ordering`]).
-struct Ordered {
+/// What a saddle matrix's pattern alone decides, worked out once for a run
+/// of matrices with that pattern: the entries in the order [`SaddleFactor`]
+/// lays them out (`A`'s, symmetrized; `J`'s both ways; a zero on every
+/// diagonal) and the order they are summed in, the compressed-column
+/// pattern, and its [`Symbolic`] analysis. A factorization then sums the
+/// values in that order and runs the numeric factorization alone, the same
+/// operations in the same order as assembling and analysing afresh.
+struct Plan {
+    /// The pattern it is for: `n`, `A`'s entries' positions, `J`'s rows'
+    /// columns.
+    n: usize,
+    a_keys: Vec<(usize, usize)>,
+    j_cols: Vec<Vec<usize>>,
+    /// The laid-out entries in summing order: entry `sum[t]` goes to slot
+    /// `slot[t]`, which it starts when `starts[t]`.
+    sum: Vec<usize>,
+    slot: Vec<usize>,
+    starts: Vec<bool>,
+    pattern: Csc,
+    /// Each diagonal entry's slot.
+    diag: Vec<usize>,
+    symbolic: Rc<Symbolic>,
+}
+
+/// What a compressed-column pattern decides for the factor: the elimination
+/// order ([`ordering`]) and its inverse, the elimination tree, and where
+/// each column of `L` starts. Several laid-out patterns sum to one (a static
+/// solve's stiffness comes with entries that cancel or repeat), so it is
+/// kept on its own, by the summed pattern.
+struct Symbolic {
     first_body_end: usize,
     colp: Vec<usize>,
     rowi: Vec<usize>,
-    order: Vec<usize>,
+    perm: Vec<usize>,
+    pinv: Vec<usize>,
+    parent: Vec<usize>,
+    lp: Vec<usize>,
+}
+
+/// No parent in the elimination tree.
+const NONE: usize = usize::MAX;
+
+impl Plan {
+    fn new(n: usize, a: &[(usize, usize, f64)], j: &SparseRows) -> Self {
+        let size = n + j.len();
+        let mut keys: Vec<(usize, usize)> = Vec::with_capacity(2 * a.len() + 4 * j.len() * 12 + size);
+        for &(r, c, _) in a {
+            keys.push((r, c));
+            if r != c {
+                keys.push((c, r));
+            }
+        }
+        for (k, row) in j.rows.iter().enumerate() {
+            for &(c, _) in row {
+                keys.push((n + k, c));
+                keys.push((c, n + k));
+            }
+        }
+        keys.extend((0..size).map(|i| (i, i)));
+        // By column, then row: the order the summed matrix takes them in.
+        let mut sorted: Vec<(usize, usize, usize)> = keys.iter().enumerate().map(|(e, &(i, j))| (i, j, e)).collect();
+        sorted.sort_unstable_by_key(|&(i, j, _)| (j, i));
+        let mut colp = vec![0; size + 1];
+        let mut rowi = Vec::with_capacity(sorted.len());
+        let (mut sum, mut slot, mut starts) = (Vec::new(), Vec::new(), Vec::new());
+        let mut last: Option<(usize, usize)> = None;
+        for &(i, jj, e) in &sorted {
+            let fresh = last != Some((i, jj));
+            if fresh {
+                rowi.push(i);
+                colp[jj + 1] += 1;
+                last = Some((i, jj));
+            }
+            sum.push(e);
+            slot.push(rowi.len() - 1);
+            starts.push(fresh);
+        }
+        for c in 0..size {
+            colp[c + 1] += colp[c];
+        }
+        let pattern = Csc {
+            n: size,
+            colp,
+            rowi,
+            vals: Vec::new(),
+        };
+        let diag = (0..size)
+            .map(|c| {
+                (pattern.colp[c]..pattern.colp[c + 1])
+                    .find(|&q| pattern.rowi[q] == c)
+                    .expect("diagonal stored")
+            })
+            .collect();
+        let symbolic = Symbolic::of(&pattern, n);
+        Self {
+            n,
+            a_keys: a.iter().map(|&(r, c, _)| (r, c)).collect(),
+            j_cols: j.rows.iter().map(|row| row.iter().map(|&(c, _)| c).collect()).collect(),
+            sum,
+            slot,
+            starts,
+            pattern,
+            diag,
+            symbolic,
+        }
+    }
+
+    /// Whether this plan is for the pattern of `n`, `a` and `j`.
+    fn fits(&self, n: usize, a: &[(usize, usize, f64)], j: &SparseRows) -> bool {
+        self.n == n
+            && self.a_keys.len() == a.len()
+            && self.j_cols.len() == j.rows.len()
+            && a.iter().zip(&self.a_keys).all(|(&(r, c, _), &key)| (r, c) == key)
+            && j
+                .rows
+                .iter()
+                .zip(&self.j_cols)
+                .all(|(row, cols)| row.len() == cols.len() && row.iter().zip(cols).all(|(&(c, _), &k)| c == k))
+    }
+
+    /// The plan for the pattern of `n`, `a` and `j`, from [`PLANS`] when
+    /// one was worked out before.
+    fn of(n: usize, a: &[(usize, usize, f64)], j: &SparseRows) -> Rc<Self> {
+        PLANS.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let plan = match cache.iter().position(|p| p.fits(n, a, j)) {
+                Some(k) => cache.remove(k),
+                None => Rc::new(Self::new(n, a, j)),
+            };
+            cache.insert(0, plan.clone());
+            cache.truncate(KEPT_PLANS);
+            plan
+        })
+    }
+
+    /// The summed values of the laid-out entries `values` (in their order).
+    fn assemble(&self, values: &[f64]) -> Vec<f64> {
+        let mut vals = vec![0.0; self.pattern.rowi.len()];
+        for ((&e, &q), &fresh) in self.sum.iter().zip(&self.slot).zip(&self.starts) {
+            if fresh {
+                vals[q] = values[e];
+            } else {
+                vals[q] += values[e];
+            }
+        }
+        vals
+    }
+}
+
+impl Symbolic {
+    fn new(pattern: &Csc, first_body_end: usize) -> Self {
+        let size = pattern.n;
+        let perm = ordering(pattern, first_body_end);
+        let mut pinv = vec![0; size];
+        for (k, &q) in perm.iter().enumerate() {
+            pinv[q] = k;
+        }
+        // Davis' LDL, symbolic: the elimination tree and column counts.
+        let mut parent = vec![NONE; size];
+        let mut flag = vec![0; size];
+        let mut lnz = vec![0; size];
+        for k in 0..size {
+            flag[k] = k;
+            let kk = perm[k];
+            for q in pattern.colp[kk]..pattern.colp[kk + 1] {
+                let mut i = pinv[pattern.rowi[q]];
+                if i < k {
+                    while flag[i] != k {
+                        if parent[i] == NONE {
+                            parent[i] = k;
+                        }
+                        lnz[i] += 1;
+                        flag[i] = k;
+                        i = parent[i];
+                    }
+                }
+            }
+        }
+        let mut lp = vec![0; size + 1];
+        for k in 0..size {
+            lp[k + 1] = lp[k] + lnz[k];
+        }
+        Self {
+            first_body_end,
+            colp: pattern.colp.clone(),
+            rowi: pattern.rowi.clone(),
+            perm,
+            pinv,
+            parent,
+            lp,
+        }
+    }
+
+    /// The analysis of `pattern`, from [`SYMBOLIC`] when it was analysed
+    /// before: it is a function of the pattern alone.
+    fn of(pattern: &Csc, first_body_end: usize) -> Rc<Self> {
+        SYMBOLIC.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let found = cache.iter().position(|o| {
+                o.first_body_end == first_body_end && o.colp == pattern.colp && o.rowi == pattern.rowi
+            });
+            let symbolic = match found {
+                Some(k) => cache.remove(k),
+                None => Rc::new(Self::new(pattern, first_body_end)),
+            };
+            cache.insert(0, symbolic.clone());
+            cache.truncate(KEPT);
+            symbolic
+        })
+    }
 }
 
 thread_local! {
-    /// The patterns last ordered on this thread, the newest first: a run
-    /// factors matrices of the same few patterns again and again (the
-    /// values change, the structure rarely), and the ordering costs more
-    /// than the numeric factorization of a small model.
-    static ORDERED: RefCell<Vec<Ordered>> = const { RefCell::new(Vec::new()) };
+    /// The laid-out patterns last planned on this thread, the newest
+    /// first: a run factors matrices of the same few patterns again and
+    /// again (the values change, the structure rarely), and sorting a
+    /// pattern costs more than the numeric factorization of a small model.
+    static PLANS: RefCell<Vec<Rc<Plan>>> = const { RefCell::new(Vec::new()) };
+
+    /// The summed patterns last analysed on this thread, the newest first:
+    /// ordering and analysing one costs more again.
+    static SYMBOLIC: RefCell<Vec<Rc<Symbolic>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// How many patterns [`ORDERED`] keeps.
+/// How many plans [`PLANS`] keeps: a static solve goes through a dozen
+/// laid-out patterns in turn.
+const KEPT_PLANS: usize = 16;
+
+/// How many analyses [`SYMBOLIC`] keeps.
 const KEPT: usize = 8;
-
-/// [`ordering`], from [`ORDERED`] when `a` has a pattern ordered before:
-/// the ordering is a function of the pattern alone.
-fn cached_ordering(a: &Csc, first_body_end: usize) -> Vec<usize> {
-    ORDERED.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let found = cache
-            .iter()
-            .position(|o| o.first_body_end == first_body_end && o.colp == a.colp && o.rowi == a.rowi);
-        let entry = match found {
-            Some(k) => cache.remove(k),
-            None => Ordered {
-                first_body_end,
-                colp: a.colp.clone(),
-                rowi: a.rowi.clone(),
-                order: ordering(a, first_body_end),
-            },
-        };
-        let order = entry.order.clone();
-        cache.insert(0, entry);
-        cache.truncate(KEPT);
-        order
-    })
-}
 
 /// Constrained minimum degree: body coordinates (`0..first_body_end`) are
 /// always eligible, a constraint row only once every body coordinate it
@@ -374,55 +524,35 @@ fn ordering(a: &Csc, first_body_end: usize) -> Vec<usize> {
     order
 }
 
-/// `P·K·Pᵀ = L·D·Lᵀ` (unit lower `L` in compressed columns).
+/// `P·K·Pᵀ = L·D·Lᵀ` (unit lower `L` in compressed columns, its pattern
+/// and ordering the plan's).
 struct Ldl {
-    perm: Vec<usize>,
-    lp: Vec<usize>,
+    plan: Rc<Plan>,
     li: Vec<usize>,
     lx: Vec<f64>,
     d: Vec<f64>,
 }
 
 impl Ldl {
-    /// Davis' LDL: symbolic (elimination tree, column counts), then the
-    /// up-looking numeric factorization. `None` on a zero pivot.
+    /// Davis' up-looking LDL on the plan's elimination tree, of the matrix
+    /// whose values are `vals` in the plan's pattern. `None` on a zero
+    /// pivot.
     ///
     /// `drop_below[i]` > 0 marks original index `i` droppable: a pivot of
     /// magnitude below it is replaced by a huge negative one, which removes
     /// that equation (multiplier 0) instead of dividing by it — a
     /// redundant row met at a rounding-size pivot would otherwise amplify
     /// the rounding into every later pivot. The dropped indices are returned.
-    fn factor(a: &Csc, perm: Vec<usize>, drop_below: &[f64]) -> Option<(Self, Vec<usize>)> {
-        let n = a.n;
-        let mut pinv = vec![0; n];
-        for (k, &p) in perm.iter().enumerate() {
-            pinv[p] = k;
-        }
-        const NONE: usize = usize::MAX;
-        let mut parent = vec![NONE; n];
+    fn factor(plan: Rc<Plan>, vals: &[f64], drop_below: &[f64]) -> Option<(Self, Vec<usize>)> {
+        let n = plan.pattern.n;
+        // Slices, not the plan's vectors: behind the `Rc` a vector's pointer
+        // and length are read again after every store in the loops below.
+        let (colp, rowi): (&[usize], &[usize]) = (&plan.pattern.colp, &plan.pattern.rowi);
+        let symbolic = &plan.symbolic;
+        let (perm, pinv, parent, lp): (&[usize], &[usize], &[usize], &[usize]) =
+            (&symbolic.perm, &symbolic.pinv, &symbolic.parent, &symbolic.lp);
         let mut flag = vec![0; n];
         let mut lnz = vec![0; n];
-        for k in 0..n {
-            flag[k] = k;
-            let kk = perm[k];
-            for p in a.colp[kk]..a.colp[kk + 1] {
-                let mut i = pinv[a.rowi[p]];
-                if i < k {
-                    while flag[i] != k {
-                        if parent[i] == NONE {
-                            parent[i] = k;
-                        }
-                        lnz[i] += 1;
-                        flag[i] = k;
-                        i = parent[i];
-                    }
-                }
-            }
-        }
-        let mut lp = vec![0; n + 1];
-        for k in 0..n {
-            lp[k + 1] = lp[k] + lnz[k];
-        }
         let nnz = lp[n];
         let mut li = vec![0; nnz];
         let mut lx = vec![0.0; nnz];
@@ -430,15 +560,14 @@ impl Ldl {
         let mut y = vec![0.0; n];
         let mut pattern = vec![0; n];
         let mut dropped = Vec::new();
-        lnz.iter_mut().for_each(|c| *c = 0);
         for k in 0..n {
             let mut top = n;
             flag[k] = k;
             let kk = perm[k];
-            for p in a.colp[kk]..a.colp[kk + 1] {
-                let mut i = pinv[a.rowi[p]];
+            for p in colp[kk]..colp[kk + 1] {
+                let mut i = pinv[rowi[p]];
                 if i <= k {
-                    y[i] += a.vals[p];
+                    y[i] += vals[p];
                     let mut len = 0;
                     while flag[i] != k {
                         pattern[len] = i;
@@ -477,36 +606,30 @@ impl Ldl {
                 return None;
             }
         }
-        Some((
-            Self {
-                perm,
-                lp,
-                li,
-                lx,
-                d,
-            },
-            dropped,
-        ))
+        Some((Self { plan, li, lx, d }, dropped))
     }
 
     fn solve(&self, b: &[f64]) -> Vec<f64> {
         let n = self.d.len();
-        let mut x: Vec<f64> = self.perm.iter().map(|&p| b[p]).collect();
+        // Slices (see `factor`).
+        let (perm, lp): (&[usize], &[usize]) = (&self.plan.symbolic.perm, &self.plan.symbolic.lp);
+        let (li, lx): (&[usize], &[f64]) = (&self.li, &self.lx);
+        let mut x: Vec<f64> = perm.iter().map(|&p| b[p]).collect();
         for j in 0..n {
-            for p in self.lp[j]..self.lp[j + 1] {
-                x[self.li[p]] -= self.lx[p] * x[j];
+            for p in lp[j]..lp[j + 1] {
+                x[li[p]] -= lx[p] * x[j];
             }
         }
         for (xj, dj) in x.iter_mut().zip(&self.d) {
             *xj /= dj;
         }
         for j in (0..n).rev() {
-            for p in self.lp[j]..self.lp[j + 1] {
-                x[j] -= self.lx[p] * x[self.li[p]];
+            for p in lp[j]..lp[j + 1] {
+                x[j] -= lx[p] * x[li[p]];
             }
         }
         let mut out = vec![0.0; n];
-        for (k, &p) in self.perm.iter().enumerate() {
+        for (k, &p) in perm.iter().enumerate() {
             out[p] = x[k];
         }
         out
@@ -545,23 +668,26 @@ impl SaddleFactor {
     fn build(n: usize, a: &[(usize, usize, f64)], j: &SparseRows, definite: bool) -> Option<Self> {
         let m = j.len();
         let mut diag = vec![0.0; n];
-        let mut entries: Vec<(usize, usize, f64)> = Vec::with_capacity(2 * a.len() + 4 * m * 12);
+        let plan = Plan::of(n, a, j);
+        // The entries' values in the plan's layout.
+        let mut values: Vec<f64> = Vec::with_capacity(plan.sum.len());
         for &(r, c, v) in a {
             if r == c {
                 diag[r] += v;
-                entries.push((r, c, v));
+                values.push(v);
             } else {
-                entries.push((r, c, 0.5 * v));
-                entries.push((c, r, 0.5 * v));
+                values.push(0.5 * v);
+                values.push(0.5 * v);
             }
         }
-        for (k, row) in j.rows.iter().enumerate() {
-            for &(c, v) in row {
-                entries.push((n + k, c, v));
-                entries.push((c, n + k, v));
+        for row in &j.rows {
+            for &(_, v) in row {
+                values.push(v);
+                values.push(v);
             }
         }
-        let k = Csc::from_entries(n + m, entries);
+        values.resize(plan.sum.len(), 0.0);
+        let vals = plan.assemble(&values);
         // Regularization scales: the body diagonal, and per constraint row
         // the diagonal estimate of J·A⁻¹·Jᵀ.
         let a_max = diag.iter().fold(0.0_f64, |s, v| s.max(v.abs()));
@@ -577,9 +703,11 @@ impl SaddleFactor {
                     .sum::<f64>()
             })
             .collect();
-        let mut k_reg = k.clone();
+        let mut reg = vals.clone();
         if !definite {
-            k_reg.shift_diagonal(n, DELTA_A * a_max);
+            for &q in &plan.diag[..n] {
+                reg[q] += DELTA_A * a_max;
+            }
         }
         let drop_below: Vec<f64> = (0..n + m)
             .map(|i| {
@@ -590,8 +718,14 @@ impl SaddleFactor {
                 }
             })
             .collect();
-        let (ldl, dropped) = Ldl::factor(&k_reg, cached_ordering(&k_reg, n), &drop_below)?;
-        for (pos, &p) in ldl.perm.iter().enumerate() {
+        let k = Csc {
+            n: n + m,
+            colp: plan.pattern.colp.clone(),
+            rowi: plan.pattern.rowi.clone(),
+            vals,
+        };
+        let (ldl, dropped) = Ldl::factor(plan.clone(), &reg, &drop_below)?;
+        for (pos, &p) in plan.symbolic.perm.iter().enumerate() {
             let dk = ldl.d[pos];
             if p < n && dk <= if definite { DEFINITE_PIVOT * diag[p].abs() } else { 0.0 } {
                 return None;
