@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::body::MarkerId;
 use crate::driver::DriverSlot;
-use crate::jet::{FrameJet, Jet};
+use crate::jet::{FrameJet, Jet, RowVector};
 
 /// Stable joint identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -135,9 +135,9 @@ pub struct Joint {
 /// commercial solvers): the axis and orientation rows are also satisfied by
 /// the 180°-flipped configurations, so a seed far from the authored pose may
 /// converge to a flipped assembly.
-pub(crate) fn joint_rows(kind: JointKind, f1: &FrameJet, f2: &FrameJet, out: &mut Vec<Jet>) {
+pub(crate) fn joint_rows<T: RowVector>(kind: JointKind, f1: &FrameJet<T>, f2: &FrameJet<T>, out: &mut Vec<T::Scalar>) {
     let dp = f2.p - f1.p;
-    let rows: &[Jet] = match kind {
+    let rows: &[T::Scalar] = match kind {
         JointKind::Revolute => &[
             dp.x(),
             dp.y(),

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### A joint's Jacobian in one pass
+
+A profile of HHT-α found most of its time in building the constraint
+Jacobian, inside every residual it evaluates.
+- **One pass per joint**: a joint's rows were evaluated twelve times, once
+  per unit motion of its two bodies, each time with their values and with
+  second derivatives that are zero along a unit motion. They are now
+  evaluated once with the twelve first derivatives as lanes, each lane the
+  arithmetic of the jet it replaces: the same Jacobian to the bit.
+- **The step's last evaluation** reads the converged pose and velocities
+  from the Newmark update and checks the constraint residual alone, where
+  it made a full residual (Jacobian, loads, inertias) only for that.
+- **Every result is bit-identical**: the full test suite's output is
+  unchanged line for line.
+- **HHT-α 1.3 to 1.6 times faster** on the chains of 10 to 200 links (50
+  links at 1e-8: 1.03 s to 0.63 s for one simulated second) and 1.15 to
+  1.35 times on the Tier C trees; Dormand–Prince 1.07 to 1.15 times
+  (`docs/PERFORMANCE.md`).
+
 ### Cylinder rollers on cams
 
 A cam profile now touches a cylinder: a roller follower, its axis along

@@ -363,6 +363,48 @@ one simulated second; steps, Newton iterations and rebuilds unchanged):
 The small cases above gained too, by up to 1.8 times for HHT-α (the
 four-bar at 1e-10). Their errors and steps are unchanged.
 
+**Later: where HHT-α's time went, and the joint Jacobian in one pass.**
+A profile of the 10- and 50-link chains split each run:
+- **Building `J`** was still most of every residual evaluation: 36 of 43
+  ms at 10 links (1e-6), 532 of 600 ms at 50 links (1e-8), the Newton
+  iterations' residuals and the iteration matrix's finite-difference
+  columns alike. Each joint evaluated its rows twelve times, once per unit
+  motion of its two bodies, each time with their values and with second
+  derivatives that are zero along a unit motion. It now carries the
+  twelve first derivatives as lanes of one evaluation: the values once,
+  each lane the arithmetic of the jet it replaces, so every column is the
+  same to the bit.
+- **The step's last evaluation**, a full residual made only to read back
+  the converged pose and velocities and check the constraint residual,
+  was 8 to 14 % of a run. The pose and velocities are the Newmark update's
+  and the residual is the constraints' alone; the Jacobian, loads and
+  inertias are no longer made for it.
+- The iteration matrix's rebuilds (its coloured finite-difference columns
+  and their factorization) were 20 to 30 % at 1e-6. They are cheaper by
+  the faster `J`. Two other changes were tried and dropped: keeping the
+  finite differences' exact zeros (a fixed pattern, so the plan cache
+  always hits) made the factor denser and the solves two to three times
+  slower; dropping rounding-level entries instead changes the results.
+
+Every result is the same to the bit (the full test suite's output
+unchanged, line for line). Pinned, seconds for one simulated second of
+the chain, before and after:
+
+| links | tolerance | before | after |
+|---|---|---|---|
+| 10 | 1e-6 | 0.063 | 0.047 |
+| 10 | 1e-8 | 0.182 | 0.131 |
+| 50 | 1e-6 | 0.291 | 0.191 |
+| 50 | 1e-8 | 1.03 | 0.629 |
+| 100 | 1e-6 | 0.615 | 0.443 |
+| 100 | 1e-8 | 2.30 | 1.49 |
+| 200 | 1e-6 | 1.69 | 1.27 |
+| 200 | 1e-8 | 5.12 | 3.43 |
+
+On the Tier C trees HHT-α runs 1.15 to 1.35 times faster (the tumbler, one
+free body and no joint, unchanged) and Dormand–Prince, which builds `J`
+at every stage, 1.07 to 1.15 times.
+
 ### What the small models paid for, and what changed
 
 On small models the largest fixed cost was not the equations but the

@@ -694,6 +694,7 @@ impl<'a> Problem<'a> {
         let mut rows: Vec<Vec<(usize, f64)>> = (0..self.rows.len()).map(|_| Vec::with_capacity(2 * BODY_TWIST)).collect();
         let mut motion = vec![Twist::default(); self.n_bodies()];
         let mut buf = Vec::with_capacity(6);
+        let mut lanes = Vec::with_capacity(6);
         let push = |rows: &mut Vec<Vec<(usize, f64)>>, start: usize, col: usize, buf: &[Jet]| {
             for (r, jet) in buf.iter().enumerate() {
                 if jet.d != 0.0 {
@@ -703,38 +704,32 @@ impl<'a> Problem<'a> {
         };
         for group in &self.groups {
             if let EquationOwner::Joint(id) = group.owner {
-                // A joint's two marker frames placed once, and each moved
-                // along the unit motions of its body to first order: the
-                // frames [`Problem::frame`] gives, to the bit, without
-                // reading and rotating the poses twelve times over. Still,
-                // the rows are the residuals.
+                // A joint's two marker frames placed once and differentiated
+                // along every unit motion of its bodies in one pass (lanes,
+                // six for each body in `group.slots`): each column what the
+                // frames [`Problem::frame`] gives along that motion, to the
+                // bit, without placing or evaluating the rows twelve times
+                // over. The rows' values are the residuals.
                 let joint = &self.sys.joints[&id];
                 let (s1, p1) = self.placed_frame(params, joint.marker1);
                 let (s2, p2) = self.placed_frame(params, joint.marker2);
-                let rest = Twist::default();
-                let still = |p: &PlacedFrame| p.moving_first_order(rest.linear, rest.angular);
-                let (still1, still2) = (still(&p1), still(&p2));
+                let lane = |s: usize| group.slots.iter().position(|&g| g == s).map(|k| k * BODY_TWIST);
+                lanes.clear();
+                joint_rows(joint.kind, &p1.lanes(lane(s1)), &p2.lanes(lane(s2)), &mut lanes);
                 if let Some(phi) = phi.as_deref_mut() {
-                    buf.clear();
-                    joint_rows(joint.kind, &still1, &still2, &mut buf);
-                    for (r, jet) in buf.iter().enumerate() {
-                        phi[group.start + r] = jet.v;
+                    for (r, row) in lanes.iter().enumerate() {
+                        phi[group.start + r] = row.v;
                     }
                 }
-                for &slot in &group.slots {
+                for (k, &slot) in group.slots.iter().enumerate() {
                     let Some(base) = self.col_of[slot] else { continue };
                     for dir in 0..BODY_TWIST {
-                        let unit = Twist::unit(dir);
-                        let at = |s: usize, p: &PlacedFrame, still: &FrameJet| {
-                            if s == slot {
-                                p.moving_first_order(unit.linear, unit.angular)
-                            } else {
-                                *still
+                        for (r, row) in lanes.iter().enumerate() {
+                            let d = row.d[k * BODY_TWIST + dir];
+                            if d != 0.0 {
+                                rows[group.start + r].push((base + dir, d));
                             }
-                        };
-                        buf.clear();
-                        joint_rows(joint.kind, &at(s1, &p1, &still1), &at(s2, &p2, &still2), &mut buf);
-                        push(&mut rows, group.start, base + dir, &buf);
+                        }
                     }
                 }
                 continue;

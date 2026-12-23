@@ -649,17 +649,22 @@ impl Hht<'_> {
                 correction >= 0.5 * previous && correction <= 16.0 * tolerances.velocity_floor;
             previous = correction;
             if (correction <= target || stalled) && ev.phi <= tolerances.constraint {
-                let fin = step.eval(&a, &lambda)?;
-                if fin.phi > 10.0 * tolerances.constraint {
+                // The converged pose and velocities, and the constraint
+                // residual there: accepting the step needs no Jacobian,
+                // loads or inertias.
+                let (params, v) = step.advance(&a);
+                let mut phi = vec![0.0; problem.rows.len()];
+                problem.constraint_residuals(&params, &mut phi);
+                if inf_norm(&phi) > 10.0 * tolerances.constraint {
                     return Ok(None);
                 }
                 let mut state = from.state.clone();
-                state.params = fin.params;
+                state.params = params;
                 state.angles = problem.track_angles(&state.params);
                 return Ok(Some(Point {
                     time: problem.time,
                     state,
-                    v: fin.v,
+                    v,
                     aux: step.aux(&a),
                     acc: a,
                     lambda,
