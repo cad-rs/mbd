@@ -5,8 +5,9 @@
 //! Hessenberg form and back through the reduction (`invit` / `elmbak` /
 //! `balbak`), a Cholesky factor, and the complex LU solve a repeated
 //! eigenvalue's further mode shapes run on; and the eigenpairs of a real
-//! symmetric matrix by cyclic Jacobi rotations (a modal truncation's
-//! undamped modes, [`crate::Linearization::truncated`]).
+//! symmetric matrix by Householder tridiagonalization and the implicit QL
+//! iteration (a modal truncation's undamped modes,
+//! [`crate::Linearization::truncated`]).
 
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -17,9 +18,9 @@ const MAX_SWEEPS: usize = 60;
 /// a handful settle any matrix).
 const MAX_BALANCE: usize = 100;
 
-/// Jacobi sweeps allowed (each roughly squares the off-diagonal part once
-/// the rotation angles are small; a dozen settle any matrix).
-const MAX_JACOBI_SWEEPS: usize = 50;
+/// QL iterations allowed per eigenvalue (two or three settle one as a
+/// rule: the shift converges cubically).
+const MAX_QL_ITERATIONS: usize = 60;
 
 /// A complex number.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -532,66 +533,177 @@ pub(crate) fn congruence(l: &[Vec<f64>], a: &[Vec<f64>]) -> Vec<Vec<f64>> {
 }
 
 /// The eigenvalues of a symmetric `a` (its lower triangle is read as the
-/// mirror of the upper) and an orthonormal eigenvector of each, by cyclic
-/// Jacobi rotations: `(values, vectors)` with `vectors[k]` belonging to
-/// `values[k]`, in no particular order. A repeated eigenvalue gets as many
-/// orthonormal vectors as its multiplicity. `None` when the sweeps do not
-/// settle (a non-finite entry).
+/// mirror of the upper) and an orthonormal eigenvector of each:
+/// `(values, vectors)` with `vectors[k]` belonging to `values[k]`, in no
+/// particular order. A repeated eigenvalue gets as many orthonormal vectors
+/// as its multiplicity. Householder reduction to tridiagonal form, then the
+/// implicit QL iteration with Wilkinson-like shifts (EISPACK's `tred2` and
+/// `tql2`): `O(n³)` with a small constant, where cyclic Jacobi took sweeps of
+/// `O(n³)` each. `None` when the iteration does not settle (a non-finite
+/// entry).
 pub(crate) fn symmetric_eigen(a: &[Vec<f64>]) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
     let n = a.len();
-    let mut a: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| a[i.min(j)][i.max(j)]).collect()).collect();
-    // Columns of the accumulated rotations, stored as rows: v[k] is column k.
-    let mut v: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect()).collect();
-    let size: f64 = a.iter().flatten().map(|x| x * x).sum();
-    if !size.is_finite() {
+    let mut z: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| a[i.min(j)][i.max(j)]).collect()).collect();
+    if !z.iter().flatten().all(|x| x.is_finite()) {
         return None;
     }
-    for _ in 0..MAX_JACOBI_SWEEPS {
-        let off: f64 = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).map(|(i, j)| a[i][j] * a[i][j]).sum();
-        if off <= (f64::EPSILON * f64::EPSILON) * size {
-            let values = (0..n).map(|i| a[i][i]).collect();
-            return Some((values, v));
+    let mut d = vec![0.0; n];
+    let mut e = vec![0.0; n];
+    tridiagonalize(&mut z, &mut d, &mut e);
+    diagonalize(&mut d, &mut e, &mut z)?;
+    // Column k of z is the eigenvector of d[k].
+    let vectors = (0..n).map(|k| (0..n).map(|i| z[i][k]).collect()).collect();
+    Some((d, vectors))
+}
+
+/// Householder reduction of the symmetric `z` to tridiagonal form: the
+/// diagonal into `d`, the subdiagonal into `e[1..]`, and `z` replaced by the
+/// orthogonal transformation (EISPACK `tred2`). Written with EISPACK's
+/// indices, which read rows and columns of `z` at once.
+#[allow(clippy::needless_range_loop)]
+fn tridiagonalize(z: &mut [Vec<f64>], d: &mut [f64], e: &mut [f64]) {
+    let n = z.len();
+    for i in (1..n).rev() {
+        let l = i - 1;
+        let mut h = 0.0;
+        if l > 0 {
+            let scale: f64 = (0..=l).map(|k| z[i][k].abs()).sum();
+            if scale == 0.0 {
+                e[i] = z[i][l];
+            } else {
+                for k in 0..=l {
+                    z[i][k] /= scale;
+                    h += z[i][k] * z[i][k];
+                }
+                let f = z[i][l];
+                let g = if f >= 0.0 { -h.sqrt() } else { h.sqrt() };
+                e[i] = scale * g;
+                h -= f * g;
+                z[i][l] = f - g;
+                let mut f = 0.0;
+                for j in 0..=l {
+                    z[j][i] = z[i][j] / h;
+                    let mut g = 0.0;
+                    for k in 0..=j {
+                        g += z[j][k] * z[i][k];
+                    }
+                    for k in j + 1..=l {
+                        g += z[k][j] * z[i][k];
+                    }
+                    e[j] = g / h;
+                    f += e[j] * z[i][j];
+                }
+                let hh = f / (h + h);
+                for j in 0..=l {
+                    let f = z[i][j];
+                    let g = e[j] - hh * f;
+                    e[j] = g;
+                    for k in 0..=j {
+                        z[j][k] -= f * e[k] + g * z[i][k];
+                    }
+                }
+            }
+        } else {
+            e[i] = z[i][l];
         }
-        for p in 0..n {
-            for q in p + 1..n {
-                let apq = a[p][q];
-                // A negligible entry beside both diagonal entries is
-                // rounding: set it to zero rather than rotate on it.
-                if apq.abs() <= f64::EPSILON * 1e-2 * (a[p][p].abs().min(a[q][q].abs())) {
-                    a[p][q] = 0.0;
-                    a[q][p] = 0.0;
-                    continue;
-                }
-                if apq == 0.0 {
-                    continue;
-                }
-                // Golub & Van Loan's symmetric 2×2 Schur decomposition:
-                // J = [[c, s], [−s, c]] makes (JᵀAJ)_pq zero.
-                let tau = (a[q][q] - a[p][p]) / (2.0 * apq);
-                let t = tau.signum() / (tau.abs() + (1.0 + tau * tau).sqrt());
-                let c = 1.0 / (1.0 + t * t).sqrt();
-                let s = t * c;
-                for row in a.iter_mut() {
-                    let (x, y) = (row[p], row[q]);
-                    row[p] = c * x - s * y;
-                    row[q] = s * x + c * y;
-                }
-                let (row_p, row_q) = (a[p].clone(), a[q].clone());
-                for k in 0..n {
-                    a[p][k] = c * row_p[k] - s * row_q[k];
-                    a[q][k] = s * row_p[k] + c * row_q[k];
-                }
-                a[p][q] = 0.0;
-                a[q][p] = 0.0;
-                let (col_p, col_q) = (v[p].clone(), v[q].clone());
-                for k in 0..n {
-                    v[p][k] = c * col_p[k] - s * col_q[k];
-                    v[q][k] = s * col_p[k] + c * col_q[k];
+        d[i] = h;
+    }
+    if n > 0 {
+        d[0] = 0.0;
+        e[0] = 0.0;
+    }
+    // Accumulate the transformations.
+    for i in 0..n {
+        if d[i] != 0.0 {
+            for j in 0..i {
+                let g: f64 = (0..i).map(|k| z[i][k] * z[k][j]).sum();
+                for k in 0..i {
+                    z[k][j] -= g * z[k][i];
                 }
             }
         }
+        d[i] = z[i][i];
+        z[i][i] = 1.0;
+        for j in 0..i {
+            z[j][i] = 0.0;
+            z[i][j] = 0.0;
+        }
     }
-    None
+}
+
+/// The implicit QL iteration on the tridiagonal (`d`, `e[1..]`), the
+/// rotations accumulated into `z`: `d` becomes the eigenvalues and column
+/// `k` of `z` the eigenvector of `d[k]` (EISPACK `tql2`). `None` past
+/// [`MAX_QL_ITERATIONS`] on one eigenvalue.
+fn diagonalize(d: &mut [f64], e: &mut [f64], z: &mut [Vec<f64>]) -> Option<()> {
+    let n = d.len();
+    if n == 0 {
+        return Some(());
+    }
+    for i in 1..n {
+        e[i - 1] = e[i];
+    }
+    e[n - 1] = 0.0;
+    for l in 0..n {
+        let mut iterations = 0;
+        loop {
+            // A negligible subdiagonal entry splits the matrix.
+            let mut m = l;
+            while m + 1 < n {
+                let dd = d[m].abs() + d[m + 1].abs();
+                if e[m].abs() <= f64::EPSILON * dd {
+                    break;
+                }
+                m += 1;
+            }
+            if m == l {
+                break;
+            }
+            iterations += 1;
+            if iterations > MAX_QL_ITERATIONS {
+                return None;
+            }
+            let mut g = (d[l + 1] - d[l]) / (2.0 * e[l]);
+            let mut r = g.hypot(1.0);
+            g = d[m] - d[l] + e[l] / (g + r.copysign(g));
+            let (mut s, mut c, mut p) = (1.0, 1.0, 0.0);
+            let mut i = m;
+            let mut deflated = false;
+            while i > l {
+                i -= 1;
+                let f = s * e[i];
+                let b = c * e[i];
+                r = f.hypot(g);
+                e[i + 1] = r;
+                if r == 0.0 {
+                    // Underflow: the matrix splits here; start over.
+                    d[i + 1] -= p;
+                    e[m] = 0.0;
+                    deflated = true;
+                    break;
+                }
+                s = f / r;
+                c = g / r;
+                g = d[i + 1] - p;
+                r = (d[i] - g) * s + 2.0 * c * b;
+                p = s * r;
+                d[i + 1] = g + p;
+                g = c * r - b;
+                for row in z.iter_mut() {
+                    let f = row[i + 1];
+                    row[i + 1] = s * row[i] + c * f;
+                    row[i] = c * row[i] - s * f;
+                }
+            }
+            if deflated {
+                continue;
+            }
+            d[l] -= p;
+            e[l] = g;
+            e[m] = 0.0;
+        }
+    }
+    Some(())
 }
 
 /// A real LU factorization with partial pivoting, and how close to
@@ -875,7 +987,45 @@ mod tests {
     }
 
     #[test]
-    fn symmetric_eigenpairs_by_jacobi() {
+    fn symmetric_eigenpairs_of_a_larger_matrix() {
+        // A random-looking 60 × 60: A·x = λ·x and the vectors orthonormal.
+        let n = 60;
+        let mut seed = 5_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        // Its lower triangle row by row, mirrored.
+        let lower: Vec<f64> = (0..n).flat_map(|i| 0..=i).map(|_| next()).collect();
+        let entry = |i: usize, j: usize| {
+            let (r, c) = (i.max(j), i.min(j));
+            lower[r * (r + 1) / 2 + c]
+        };
+        let a: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| entry(i, j)).collect()).collect();
+        let (values, vectors) = symmetric_eigen(&a).unwrap();
+        let size = values.iter().fold(0.0_f64, |s, v| s.max(v.abs()));
+        for (k, x) in vectors.iter().enumerate() {
+            for i in 0..n {
+                let ax: f64 = (0..n).map(|j| a[i][j] * x[j]).sum();
+                assert!((ax - values[k] * x[i]).abs() < 1e-13 * size, "pair {k}");
+            }
+            for (l, y) in vectors.iter().enumerate() {
+                let dot: f64 = x.iter().zip(y).map(|(p, q)| p * q).sum();
+                let want = if k == l { 1.0 } else { 0.0 };
+                assert!((dot - want).abs() < 1e-13, "vectors {k}, {l}");
+            }
+        }
+        // The small cases: one entry, and a matrix already diagonal.
+        assert_eq!(symmetric_eigen(&[vec![2.5]]).unwrap(), (vec![2.5], vec![vec![1.0]]));
+        let (values, _) = symmetric_eigen(&[vec![3.0, 0.0], vec![0.0, -1.0]]).unwrap();
+        let mut values = values;
+        values.sort_by(f64::total_cmp);
+        assert_eq!(values, vec![-1.0, 3.0]);
+        assert!(symmetric_eigen(&[vec![f64::NAN]]).is_none());
+    }
+
+    #[test]
+    fn symmetric_eigenpairs() {
         // Q·diag(λ)·Qᵀ with a repeated eigenvalue and one at zero.
         let values = [3.0, -1.0, 3.0, 0.0, 7.5];
         let n = values.len();

@@ -41,7 +41,7 @@
 //! with full reorthogonalization. Where a Krylov space closes before its
 //! size (a repeated eigenvalue whose further copies the start vector
 //! misses), the process restarts orthogonal to it. The Ritz pairs of the
-//! small symmetric problem are Jacobi's. The space doubles until every
+//! small symmetric problem come from its tridiagonal QL iteration. The space doubles until every
 //! eigenvalue up to the last kept one has converged.
 
 use crate::eigen::{congruence, symmetric_eigen, RealLu};

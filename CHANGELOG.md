@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### A faster symmetric eigensolver
+
+Modal truncation's small symmetric problems (its Lanczos and residual
+blocks) are solved by Householder tridiagonalization and the implicit QL
+iteration (EISPACK's `tred2` and `tql2`) in place of cyclic Jacobi.
+- **8 to 15 times faster**: 5.3 µs, 52 µs, 0.30 ms and 2.6 ms at sizes 10,
+  30, 60 and 120, against 41 µs, 0.70 ms, 4.6 ms and 33 ms. That is faer's
+  speed up to 60, and 2.4 times its time at 120.
+- **Same accuracy**: on a random 60 × 60, the residuals are within 1e-13 of
+  the largest eigenvalue and the vectors orthonormal to 1e-13.
+- Modal truncation's results move in their last bits. No printed check
+  changes.
+
 ### glam 0.34, gcs 0.7.0
 
 glam 0.34 (from 0.29), together with gcs 0.7.0, which moved to it in the

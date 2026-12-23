@@ -448,15 +448,19 @@ on the bodies and `−` on the constraints.
 - **Francis QR holds its own** where this crate uses it: faster than
   faer up to 100, 1.3 and 2.9 times slower at 200 and 400 (faer blocks
   its reduction).
-- **Cyclic Jacobi is the weak spot**: 6 to 30 times slower than faer's
+- **Cyclic Jacobi was the weak spot**: 6 to 30 times slower than faer's
   tridiagonal method. Modal truncation calls it on its Lanczos and
-  residual blocks.
+  residual blocks. It is now replaced by Householder tridiagonalization
+  and the implicit QL iteration (EISPACK's `tred2` and `tql2`), 8 to 15
+  times faster: 5.3 µs, 52 µs, 0.30 ms and 2.6 ms at 10, 30, 60 and 120.
+  That is faer's speed up to 60 and 2.4 times its time at 120, where faer
+  blocks its reduction.
 - **Not adopted.** faer brings about 66 crates (its gemm family, SIMD
   dispatch, proc macros) and a two-minute first build to a crate that
   depends on four, and every result would move in its last bits. The
   gains it shows are within reach here: the symbolic factorization kept
   with the ordering, a cheaper assembly, and a tridiagonal symmetric
-  eigensolver in place of Jacobi.
+  eigensolver in place of Jacobi (done).
 
 ## One call, as an agent makes it
 
