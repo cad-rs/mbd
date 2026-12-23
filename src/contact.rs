@@ -76,8 +76,11 @@
 //! side across its side one point, a rim on an edge or a rim one point
 //! (`cylinder`). A mesh gives one slot per vertex — two
 //! meshes, both sets — each pressed out of the other geometry under a
-//! pressure law over the vertex's area (`mesh`). A cam profile against a point, a sphere or a plane
-//! gives one slot per segment and one per corner. Each carries force in
+//! pressure law over the vertex's area (`mesh`). A cam profile against a
+//! point, a sphere or a plane gives one slot per segment and one per
+//! corner, and against a cylinder (a roller along the profile's Z) as many
+//! at each of its ends, each end's circle meeting the outline as a ball's
+//! disc does. Each carries force in
 //! its own region, so a tangent join hands the contact on without
 //! counting it twice ([`crate::cam`]). A candidate with no penetration
 //! carries no force.
@@ -138,10 +141,11 @@ pub enum ContactGeometry {
     },
     /// A cylinder along the marker's Z axis, flat at its ends: the disc of
     /// `radius` swept from `−half_length` to `+half_length`. Exact against
-    /// every geometry it touches, which is every one but a cam profile: an
-    /// end is a face of four (four rim points, as a box face's corners), the
-    /// side touches along a line (its two ends) and a rim at a point
-    /// (`cylinder` in the module notes).
+    /// every geometry: an end is a face of four (four rim points, as a box
+    /// face's corners), the side touches along a line (its two ends) and a
+    /// rim at a point; on a cam profile it is a roller, its axis along the
+    /// profile's Z, each end's circle on the outline (`cylinder` in the
+    /// module notes).
     Cylinder {
         marker: MarkerId,
         radius: f64,
@@ -1114,6 +1118,8 @@ enum Degenerate {
     AxesMeet,
     /// Two profiles' planes are not parallel.
     Tilted,
+    /// A roller's axis lies across its cam's plane.
+    Across,
 }
 
 /// Two profiles in parallel planes: the second's outline carried into
@@ -1251,6 +1257,27 @@ fn candidates(first: &Placed, second: &Placed) -> Result<Vec<Candidate>, Degener
                     .collect(),
             )
         }
+        (Placed::Cylinder(c), Placed::Profile { origin, axes, outline }) => {
+            // A roller: each end's circle against the outline, as a ball's
+            // disc, at the end's height along the extrusion. A line contact
+            // through its two ends; a roller tilted off the cam's Z presses
+            // one end deeper (its ends taken as round, true to second order
+            // in the tilt).
+            if c.axes[2].dot(axes[2]).abs() < PARALLEL {
+                return Err(Degenerate::Across);
+            }
+            let mut out = Vec::with_capacity(2 * outline.candidates());
+            for side in [-1.0, 1.0] {
+                let (centre, w) = in_profile(*origin, axes, c.center + side * c.half * c.axes[2]);
+                out.extend(
+                    outline
+                        .against_disc(centre, c.radius)
+                        .iter()
+                        .map(|t| profile_candidate(*origin, axes, w, t, -1.0)),
+                );
+            }
+            Ok(out)
+        }
         (Placed::Profile { origin, axes, outline }, Placed::Plane { p, n }) => {
             let (o, w) = in_profile(*origin, axes, *p);
             let across = DVec2::new(n.dot(axes[0]), n.dot(axes[1]));
@@ -1298,6 +1325,7 @@ fn candidates(first: &Placed, second: &Placed) -> Result<Vec<Candidate>, Degener
             Placed::Box { .. } | Placed::Cylinder(_) | Placed::Convex(_) | Placed::Profile { .. },
             Placed::Swept { .. },
         )
+        | (Placed::Profile { .. }, Placed::Cylinder(_))
         | (Placed::Swept { .. } | Placed::Box { .. } | Placed::Cylinder(_) | Placed::Convex(_), Placed::Mesh(_)) => {
             candidates(second, first).map(flip)
         }
@@ -1332,6 +1360,7 @@ pub(crate) fn supported(
             g,
             ContactGeometry::Point { .. }
                 | ContactGeometry::Sphere { .. }
+                | ContactGeometry::Cylinder { .. }
                 | ContactGeometry::Plane { .. }
                 | ContactGeometry::Profile { .. }
         )
@@ -1341,7 +1370,7 @@ pub(crate) fn supported(
             "two planes are unbounded half-spaces: unless parallel they overlap without bound, so there is no penetration to push back",
         ),
         (Profile, _) | (_, Profile) if !(follower(first) && follower(second)) => Err(
-            "a cam profile touches a point, a sphere, a plane or another profile (knife-edge, roller, flat-faced and profiled followers)",
+            "a cam profile touches a point, a sphere, a cylinder, a plane or another profile (knife-edge, ball and cylinder roller, flat-faced and profiled followers)",
         ),
         (Mesh, _) | (_, Mesh)
             if matches!(first, ContactGeometry::Point { .. }) || matches!(second, ContactGeometry::Point { .. }) =>
@@ -1388,6 +1417,14 @@ fn resolve(
                 id.0
             ),
             "two profiles touch in a planar mechanism: keep their markers' Z axes parallel",
+        ),
+        Degenerate::Across => MbdError::new(
+            codes::DEGENERATE_FORCE,
+            format!(
+                "contact {} ({name}): the cylinder's axis lies across the cam profile's plane, so it is no roller on it",
+                id.0
+            ),
+            "a cylinder meets a cam profile as a roller: keep its axis along the profile marker's Z",
         ),
     })
 }

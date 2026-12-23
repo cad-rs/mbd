@@ -38,6 +38,13 @@
 //!     cylinder's length: its two ends and its deepest point, which carries
 //!     only the penetration beyond them, as a capsule's axis on a box;
 //!   - a rim on an edge, one point.
+//! - **A cam profile** ([`crate::cam`]): a roller, its axis along the
+//!   profile's Z. Each end's circle meets the outline as a ball's disc
+//!   does, at the end's height along the extrusion: a line contact through
+//!   its two ends. A roller tilted off the profile's Z presses one end
+//!   deeper (its ends taken as round, true to second order in the tilt); one
+//!   whose axis lies across the profile's plane (past 60°) is no roller,
+//!   `degenerate_force`.
 //! - **Another cylinder** the same way: the four ends, each side (the least
 //!   overlap over the directions across its axis) and rim against rim (a
 //!   local search over the directions). Two sides crossed meet at one point

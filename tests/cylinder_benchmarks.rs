@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use common::*;
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use glam::{DMat3, DQuat, DVec2, DVec3};
+use glam::{DMat3, DQuat, DVec3};
 use multibody::*;
 
 const R: f64 = 0.05;
@@ -352,8 +352,7 @@ fn a_cylinder_stands_on_a_meshed_floor() {
 }
 
 /// The data gates: a radius or a length that is not positive is
-/// `bad_force_element`; a cylinder against a cam profile has no model. The
-/// document form round-trips.
+/// `bad_force_element`. The document form round-trips.
 #[test]
 fn cylinder_validation_and_document_form() {
     let base = rig(true, DVec3::new(0.0, 0.0, 0.2), DQuat::IDENTITY, DVec3::ZERO);
@@ -367,13 +366,6 @@ fn cylinder_validation_and_document_form() {
         sys.add_force(contact(bad, plane(), impact(1.0e6, 1.0), None)).unwrap();
         assert_eq!(dynamic_ic(&sys, 0.0).unwrap_err().code, codes::BAD_FORCE_ELEMENT);
     }
-    let mut cam = base.clone();
-    let profile = ContactGeometry::Profile {
-        marker: MarkerId(3),
-        segments: vec![ProfileSegment::circle(DVec2::ZERO, 0.2)],
-    };
-    cam.add_force(contact(cylinder(2), profile, impact(1.0e6, 1.0), None)).unwrap();
-    assert_eq!(dynamic_ic(&cam, 0.0).unwrap_err().code, codes::CONTACT_UNSUPPORTED);
     let element = contact(cylinder(2), plane(), Impact::default(), None);
     let text = serde_json::to_string(&element).unwrap();
     assert_eq!(serde_json::from_str::<ForceElement>(&text).unwrap(), element, "{text}");

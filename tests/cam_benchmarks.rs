@@ -141,8 +141,10 @@ fn an_eccentric_cam_lifts_a_flat_face_harmonically() {
 
 /// The same eccentric circle against an in-line roller of radius `r`
 /// lifts its centre to `y = e·sin θ + √((R + r)² − e²·cos²θ)`, and a knife
-/// edge (`r = 0`) to the same with `R` alone. The stiff contact sinks
-/// 0.05 µm under the follower's load, which is all the deviation.
+/// edge (`r = 0`) to the same with `R` alone. The roller is a ball or a
+/// cylinder along the cam's axis (which presses on its two ends, so it
+/// sinks half as far). The stiff contact sinks 0.05 µm under the
+/// follower's load, which is all the deviation.
 #[test]
 fn an_eccentric_cam_drives_a_roller_and_a_knife_edge() {
     let (e, big_r) = (0.01, 0.04);
@@ -151,6 +153,11 @@ fn an_eccentric_cam_drives_a_roller_and_a_knife_edge() {
     let roller = 0.01;
     for (radius, follower) in [
         (roller, (|m| ContactGeometry::Sphere { marker: m, radius: 0.01 }) as fn(MarkerId) -> ContactGeometry),
+        (roller, |m| ContactGeometry::Cylinder {
+            marker: m,
+            radius: 0.01,
+            half_length: 0.005,
+        }),
         (0.0, |m| ContactGeometry::Point { marker: m }),
     ] {
         let reach = big_r + radius;
@@ -343,6 +350,115 @@ fn a_roller_rests_in_a_notch_on_both_flanks() {
         close(load.normal.y, 1.0 / 2.0_f64.sqrt(), 1e-9, "flank normal");
     }
     close(loaded[0].normal.x, -loaded[1].normal.x, 1e-12, "mirrored flanks");
+}
+
+/// The notch of [`a_roller_rests_in_a_notch_on_both_flanks`] under a roller
+/// of radius `r` on marker 5 (turned by `turn` on the follower), body 3 on
+/// a prismatic along Y, at rest.
+fn in_the_notch(follower: ContactGeometry, turn: DQuat, k: f64) -> (System, Vec<ContactLoad>) {
+    let corners = [
+        DVec2::new(-1.0, -1.0),
+        DVec2::new(1.0, -1.0),
+        DVec2::new(1.0, 1.0),
+        DVec2::new(0.0, 0.0),
+        DVec2::new(-1.0, 1.0),
+    ];
+    let notch: Vec<ProfileSegment> = (0..5).map(|i| ProfileSegment::line(corners[i], corners[(i + 1) % 5])).collect();
+    let mut sys = System::new("notch");
+    sys.gravity = down();
+    sys.add_body(ground()).unwrap();
+    sys.add_body(part(3, FOLLOWER, DVec3::ZERO, DVec3::splat(0.001), DVec3::new(0.0, 0.3, 0.0), DQuat::IDENTITY))
+        .unwrap();
+    let along_y = DQuat::from_rotation_x(-FRAC_PI_2);
+    marker(&mut sys, 4, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 5, 3, DVec3::ZERO, turn);
+    marker(&mut sys, 6, 1, DVec3::ZERO, along_y);
+    marker(&mut sys, 7, 3, DVec3::ZERO, along_y);
+    joint(&mut sys, 2, JointKind::Prismatic, 6, 7);
+    sys.add_force(ForceElement::Contact {
+        id: ForceId(10),
+        name: "notch".into(),
+        first: follower,
+        second: ContactGeometry::Profile {
+            marker: MarkerId(4),
+            segments: notch,
+        },
+        impact: linear(k, 0.0),
+        friction: None,
+    })
+    .unwrap();
+    let eq = static_equilibrium(&sys, 0.0, None).unwrap();
+    let loaded = eq.contacts(&sys).unwrap().into_iter().filter(|l| l.normal_force > 0.0).collect();
+    (sys, loaded)
+}
+
+/// A cylinder roller along the cam's axis rests in the notch on both
+/// flanks at both its ends: each of the four carries `mg/(2√2)` along its
+/// flank's normal, at the penetration that gives.
+#[test]
+fn a_cylinder_roller_rests_in_a_notch_at_both_ends() {
+    let (k, half) = (1.0e6, 0.05);
+    let roller = ContactGeometry::Cylinder {
+        marker: MarkerId(5),
+        radius: 0.2,
+        half_length: half,
+    };
+    let (_, loaded) = in_the_notch(roller, DQuat::IDENTITY, k);
+    assert_eq!(loaded.len(), 4, "{loaded:?}");
+    let each = FOLLOWER * G / (2.0 * 2.0_f64.sqrt());
+    for load in &loaded {
+        close(load.normal_force, each, 1e-9, "flank load");
+        close(load.depth, each / k, 1e-9, "flank penetration");
+        close(load.normal.y, 1.0 / 2.0_f64.sqrt(), 1e-9, "flank normal");
+        close(load.point.z.abs(), half, 1e-12, "at an end");
+    }
+}
+
+/// A roller turned by ψ about X (misaligned on its follower) presses its
+/// lower end deeper: across the flat floor of a wide profile, its two ends
+/// carry `mg/2 ± k·h·sin ψ`, which still sum to the weight.
+#[test]
+fn a_misaligned_roller_loads_one_end_more() {
+    let (k, half, psi) = (1.0e6, 0.05, 1.0e-5_f64);
+    let mut sys = System::new("floor");
+    sys.gravity = down();
+    sys.add_body(ground()).unwrap();
+    sys.add_body(part(3, FOLLOWER, DVec3::ZERO, DVec3::splat(0.001), DVec3::new(0.0, 0.2, 0.0), DQuat::IDENTITY))
+        .unwrap();
+    let along_y = DQuat::from_rotation_x(-FRAC_PI_2);
+    marker(&mut sys, 4, 1, DVec3::ZERO, DQuat::IDENTITY);
+    marker(&mut sys, 5, 3, DVec3::ZERO, DQuat::from_rotation_x(psi));
+    marker(&mut sys, 6, 1, DVec3::ZERO, along_y);
+    marker(&mut sys, 7, 3, DVec3::ZERO, along_y);
+    joint(&mut sys, 2, JointKind::Prismatic, 6, 7);
+    let floor = [DVec2::new(-1.0, -1.0), DVec2::new(1.0, -1.0), DVec2::new(1.0, 0.0), DVec2::new(-1.0, 0.0)];
+    sys.add_force(ForceElement::Contact {
+        id: ForceId(10),
+        name: "floor".into(),
+        first: ContactGeometry::Cylinder {
+            marker: MarkerId(5),
+            radius: 0.2,
+            half_length: half,
+        },
+        second: ContactGeometry::Profile {
+            marker: MarkerId(4),
+            segments: (0..4).map(|i| ProfileSegment::line(floor[i], floor[(i + 1) % 4])).collect(),
+        },
+        impact: linear(k, 0.0),
+        friction: None,
+    })
+    .unwrap();
+    let eq = static_equilibrium(&sys, 0.0, None).unwrap();
+    let mut loaded: Vec<ContactLoad> = eq.contacts(&sys).unwrap().into_iter().filter(|l| l.normal_force > 0.0).collect();
+    loaded.sort_by(|a, b| a.point.z.total_cmp(&b.point.z));
+    assert_eq!(loaded.len(), 2, "{loaded:?}");
+    let weight = FOLLOWER * G;
+    let lean = k * half * psi.sin();
+    close(loaded[0].normal_force, 0.5 * weight - lean, 1e-9, "the raised end");
+    close(loaded[1].normal_force, 0.5 * weight + lean, 1e-9, "the lowered end");
+    let mut across = sys.clone();
+    across.markers.get_mut(&MarkerId(5)).unwrap().rotation = DQuat::from_rotation_x(FRAC_PI_2);
+    assert_eq!(dynamic_ic(&across, 0.0).unwrap_err().code, codes::DEGENERATE_FORCE, "a roller across the cam's plane");
 }
 
 /// A profile that does not close is a bad element; a profile against a box

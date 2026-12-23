@@ -495,10 +495,18 @@ table to a plane, and any other part to a mesh or its convex hull. Reading mesh 
     face) as two segments. They cost more than a circle's 0.1 µs a contact
     evaluation: a four-piece spline about 2–4 µs, its samples worked out
     once when the profile is first met.
-  - A profile touches a point (a knife edge), a sphere (a roller, centred
-    in the cam's plane), a plane (a flat-faced follower, its normal taken
+  - A profile touches a point (a knife edge), a sphere (a ball roller,
+    centred in the cam's plane), a cylinder (a roller, its axis along the
+    profile marker's Z), a plane (a flat-faced follower, its normal taken
     in the cam's plane) or another profile (below). A profile against a
-    capsule, a cylinder or a box is `contact_unsupported`. An outline that does not close, a
+    capsule or a box is `contact_unsupported`.
+  - A cylinder roller meets the outline at both its ends, each end's
+    circle as a ball's disc, the full law at each (a line contact, as a
+    cylinder lying on a plane): under the same load it sinks half as far
+    as a ball. A roller misaligned on its follower, its axis a little off
+    the profile's Z, presses one end deeper, `k·h·sin ψ` more than the
+    other for a linear law; one across the profile's plane (more than 60°
+    off) is `degenerate_force`. An outline that does not close, a
     segment that is not one of those curves, a closed curve among others,
     or a spline whose knots do not fit its control points, is
     `bad_force_element`.

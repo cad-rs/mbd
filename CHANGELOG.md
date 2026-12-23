@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Cylinder rollers on cams
+
+A cam profile now touches a cylinder: a roller follower, its axis along
+the profile marker's Z, as a cam's roller is.
+- **Each end's circle** meets the outline as a ball roller's disc does, at
+  the end's height along the extrusion: a line contact through the
+  roller's two ends, the full law at each, as a cylinder lying on a plane.
+  On the eccentric cam it lifts as the ball does, sinking half as far
+  (2.7e-8 m against 5.4e-8 m from the closed-form lift); in a notch it
+  rests on both flanks at both ends, `mg/(2√2)` each.
+- **A misaligned roller**, its axis a little off the profile's Z, presses
+  one end deeper: `mg/2 ± k·h·sin ψ` at its two ends on a flat (Tier A,
+  to 1e-9). Its ends are taken as round, true to second order in the tilt.
+- A roller whose axis lies across the profile's plane (more than 60° off
+  its Z) is `degenerate_force` when the contact is evaluated, as two
+  profiles' planes that are not parallel are.
+- The pairing gate admits it: `contact_unsupported` remains for a capsule
+  or a box against a profile.
+
 ### Cylinders exact against boxes, polyhedra and cylinders
 
 A cylinder against a box, a convex polyhedron or another cylinder was a
