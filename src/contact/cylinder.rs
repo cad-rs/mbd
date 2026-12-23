@@ -2,14 +2,17 @@
 //! swept along the marker's Z from `−half` to `+half`, flat at its ends.
 //!
 //! **Exact** against a plane, a point, a sphere, a capsule and a mesh:
-//! - on a plane, each end's rim offers three points, the deepest and two a
-//!   third of a turn either side of it. A cylinder standing on an end rests
-//!   on that end's three; one lying on its side rests on the deepest point
-//!   of each rim, a line contact through its two ends (as a capsule rests on
+//! - on a plane, each end's rim offers four points (its square): the
+//!   deepest and one each quarter turn on. An end is a face of four, as a
+//!   box's is: a cylinder standing on an end rests on that end's four, the
+//!   full law at each; one lying on its side rests on the deepest point of
+//!   each rim, a line contact through its two ends (as a capsule rests on
 //!   its end spheres), and rolls on them exactly. Upright, the deepest
-//!   direction is undefined and the marker's X stands for it: three points
-//!   a third of a turn apart give the same force and the same restoring
-//!   couple whichever way they face, for a linear law exactly;
+//!   direction is undefined and the marker's X stands for it: four points a
+//!   quarter turn apart give the same force and the same restoring couple
+//!   (`2·k·r²` for a linear law) whichever way they face. No layout of
+//!   points on the rim gives more couple for its force: a footprint's
+//!   points at its edge are its stiffest against tilting;
 //! - a point or a sphere meets its nearest point (from inside, out through
 //!   the nearest face); a capsule its two ends and its axis's deepest point,
 //!   as against a box; a mesh's vertices are pressed out of it.
@@ -75,24 +78,30 @@ impl Cylinder {
         (distance, q, gap / distance)
     }
 
-    /// Against a plane through `p` with outward normal `n`: three points on
-    /// each end's rim (the module notes), the lower end's first.
-    pub(super) fn against_plane(&self, p: DVec3, n: DVec3) -> Vec<Candidate> {
+    /// Each end's square against a surface whose normal `n` points toward
+    /// the cylinder: the rim point deepest along `−n`, then one each quarter
+    /// turn on; the end at `−half` first. Upright (`n` along the axis) the
+    /// marker's X stands for the deepest direction.
+    pub(super) fn squares(&self, n: DVec3) -> [[DVec3; 4]; 2] {
         let [ex, _, ez] = self.axes;
-        // The direction across the ends that goes deepest.
         let down = -(n - n.dot(ez) * ez);
         let first = if down.length() > UPRIGHT { down.normalize() } else { ex };
         let second = ez.cross(first);
-        let mut out = Vec::with_capacity(6);
-        for side in [-1.0, 1.0] {
+        let (u, v) = (self.radius * first, self.radius * second);
+        [-1.0, 1.0].map(|side| {
             let end = self.center + side * self.half * ez;
-            for k in 0..3 {
-                let (s, c) = (TAU * k as f64 / 3.0).sin_cos();
-                let rim = end + self.radius * (c * first + s * second);
-                out.push(sphere_plane(rim, 0.0, p, n));
-            }
-        }
-        out
+            [end + u, end + v, end - u, end - v]
+        })
+    }
+
+    /// Against a plane through `p` with outward normal `n`: each end's
+    /// square (the module notes), the end at `−half` first.
+    pub(super) fn against_plane(&self, p: DVec3, n: DVec3) -> Vec<Candidate> {
+        self.squares(n)
+            .iter()
+            .flatten()
+            .map(|rim| sphere_plane(*rim, 0.0, p, n))
+            .collect()
     }
 
     /// The prism of [`FACETS`] sides it is taken as against a box, a convex
@@ -147,7 +156,7 @@ mod tests {
     }
 
     /// Lying on a plane: the deepest rim point of each end, at the same
-    /// depth; standing: the lower end's three, a third of a turn apart.
+    /// depth; standing: the lower end's four, a quarter turn apart.
     #[test]
     fn a_plane_meets_the_rims() {
         let lying = Cylinder {
@@ -157,8 +166,8 @@ mod tests {
             half: 1.0,
         };
         let points = lying.against_plane(DVec3::ZERO, DVec3::Z);
-        assert_eq!(points.len(), 6);
-        for c in [&points[0], &points[3]] {
+        assert_eq!(points.len(), 8);
+        for c in [&points[0], &points[4]] {
             assert!((c.depth - 1e-3).abs() < 1e-15 && (c.point.z + 5e-4).abs() < 1e-12, "{:?}", c.point);
         }
         assert!(points.iter().filter(|c| c.depth > 0.0).count() == 2);
@@ -168,8 +177,8 @@ mod tests {
         };
         let points = standing.against_plane(DVec3::ZERO, DVec3::Z);
         let touching: Vec<&Candidate> = points.iter().filter(|c| c.depth > 0.0).collect();
-        assert_eq!(touching.len(), 3);
-        let centroid = touching.iter().fold(DVec3::ZERO, |s, c| s + c.point) / 3.0;
+        assert_eq!(touching.len(), 4);
+        let centroid = touching.iter().fold(DVec3::ZERO, |s, c| s + c.point) / 4.0;
         assert!(centroid.truncate().length() < 1e-15, "{centroid}");
     }
 }

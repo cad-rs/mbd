@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### A cylinder's end is a face of four
+
+A cylinder on a plane now has four points on each end's rim, the deepest
+and one each quarter turn on, where it had three a third of a turn apart
+(MuJoCo's layout).
+- **An end is a face of four**, as a box's: standing, a cylinder rests
+  on four points at the full law each and sinks `mg/(4k)`, as a box on its
+  four corners (it sank `mg/(3k)`).
+- **Its couple against tilting is `2·k·r²`** for a linear law (it was
+  `1.5·k·r²`), the same whichever way the four face, and the most any
+  layout of points on the rim gives for the same vertical stiffness.
+  `tests/cylinder_benchmarks.rs` checks the couple of a tilted cylinder
+  in closed form.
+- Lying and rolling are unchanged: the deepest point of each rim.
+- `cylinder_slide` (Tier C) moves by 1e-5: the friction moment lifts the
+  back point, so the cylinder slides on the front and the two side points,
+  and at its `μ·h/r = 0.6` that tilts it exactly as far as three points
+  did. Its MuJoCo and Chrono references are regenerated, the scene
+  holding the new rest penetration and per-point damping.
+
 ## 0.21.0 (2026-12-23)
 
 glam 0.34 and gcs 0.7.0, cylinder contact, a faster factorization and

@@ -197,7 +197,7 @@ predicted ratio 1.067 — and are not compared.
 | `house_on_slab` — the same on an octagonal convex slab, two polyhedra face to face | slide distance; time to 90 % of it | 3.3e-4; 7.8e-4 | 3e-3 |
 | `sphere_wedge_edge` — glances off a 60° convex wedge's edge at 1 m/s, no gravity | speed after; deflection | 2.7e-4; 2.1e-4 | 1e-3 |
 | `cylinder_roll` — a solid cylinder lying across its path, launched at 1 m/s without spin, μ = 0.3: it slides, then rolls on its two rims | rolling speed; distance at 0.3 s | 2.9e-4; 2.3e-4 | 1e-3 |
-| `cylinder_slide` — a cylinder standing on an end slides to rest from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 5.0e-3; 1.1e-2 | 2.5e-2 |
+| `cylinder_slide` — a cylinder standing on an end slides to rest from 1 m/s, μ = 0.3 | slide distance; time to 90 % of it | 9.1e-3; 1.8e-2 | 3e-2 |
 | `hertz_impact` — a ball meets a plane at 1 m/s, undamped Hertz `e = 3/2` (linearized for MuJoCo) | restitution; peak penetration | 7.5e-5; 2.2e-5 | 5e-4 |
 
 The deviations are the models', not integration error: this crate runs
@@ -232,9 +232,9 @@ Three MuJoCo behaviours to know when reading these cases:
   mapping) the hops reached 1–6 mm and the timing of the capsule's slide
   was off by 6e-3; the mapping now lets the friction dimensions share the
   normal's parameters. A cylinder standing on an end (MuJoCo rests it on
-  three rim points a third of a turn apart, as this crate does) is off
-  the ground for 54 % of its slide against the box's 47 %, and slides
-  0.45 % farther than `v₀²/(2μg)`, the box 0.03 %. That was not traced
+  three rim points a third of a turn apart, this crate on four) is off
+  the ground for 51 % of its slide against the box's 47 %, and slides
+  0.87 % farther than `v₀²/(2μg)`, the box 0.03 %. That was not traced
   further, so `cylinder_slide` has the loosest tolerance here.
 - MuJoCo's **convex collider keeps at most four points of a face**, and
   not symmetrically. A box written as a mesh slides exactly as the box
@@ -322,21 +322,24 @@ Three Chrono details the runner works around:
 | `house_on_slab` (two convex hulls) | slide distance; time to 90 % of it | 1.0e-4; 4.4e-4 | 1.5e-3 |
 | `sphere_wedge_edge` (a convex hull) | speed after; deflection | 1.9e-5; 2.2e-5 | 2e-4 |
 | `cylinder_roll` | rolling speed; distance at 0.3 s | 1.9e-3; 7.7e-4 | 5e-3 |
-| `cylinder_slide` | slide distance; time to 90 % of it | 4.6e-4; 7.3e-4 | 2e-3 |
+| `cylinder_slide` | slide distance; time to 90 % of it | 5.6e-4; 8.9e-4 | 2e-3 |
 | `prism_slide` (a hexagonal prism's hull, Chrono only) | slide distance; time to 90 % of it | 1.3e-4; 5.2e-4 | 1.5e-3 |
 | `meshed_block_slide` (a closed triangle mesh, Chrono only) | slide distance; time to 90 % of it | 1.4e-5; 1.1e-4 | 5e-4 |
 
 **Cylinders** are Chrono's `ChCollisionShapeCylinder`, which lies along
 its shape frame's Z as this crate's does (the capsule does not), at the
 1e-6 margin. Both cylinder cases deviate more than the box's:
-- `cylinder_slide` (4.6e-4, the box 5e-5) for a reason of this crate's.
-  The cylinder stands on three rim points, so under the friction moment
-  it tilts 20 times as far as the box on four corners or a 64-sided prism
-  on all of them (7.8e-4 rad on average), and its centre of mass, 0.1 m
-  up, settles back by `0.1 · 7.8e-4 = 7.8e-5` m when it stops and stands
-  up again: the whole difference. The mean normal and friction forces
-  while it slides are the box's to 2e-6, and its base slides
-  `v₀²/(2μg)`.
+- `cylinder_slide` (5.6e-4, the box 5e-5) mostly for a reason of this
+  crate's. The cylinder stands on four rim points, but the friction
+  moment (`μ·h/r = 0.6`) lifts the back one, and on the other three it
+  tilts 21 times as far as the box (7.8e-4 rad on average; Chrono's
+  tilts 2.2e-4). Its centre of mass, 0.1 m up, settles back by
+  `0.1 · 7.8e-4 = 7.8e-5` m when it stops and stands up again, and its
+  base slides `v₀²/(2μg)`. Chrono's, its own smaller settling taken out,
+  slides 2e-4 beyond that. The tilt is the geometry's: the couple of a
+  standing cylinder's rim points against tilting is the most a round
+  footprint gives (`2·k·r²` on four points), and this one is twice as
+  tall as it is wide.
 - `cylinder_roll` (1.9e-3) for one of Chrono's: it rolls at 0.667705 m/s,
   faster than the `2/3` of a rigid cylinder, which no lever up to the
   radius gives; at a 1 cm margin it rolls faster still (0.668382). This

@@ -65,10 +65,10 @@
 //! (a slot each), meets a point, a sphere or a capsule as a box does, and
 //! a box or another polyhedron as two boxes do: the separating-axis test
 //! between convex polyhedra, its slots as many as the two widest faces
-//! have corners (`convex`). A cylinder rests on a plane on six slots,
-//! three on each end's rim (the deepest point and a third of a turn
-//! either side: standing, it rests on its lower end's three; lying, on the
-//! deepest point of each rim), meets a point, a sphere or a capsule
+//! have corners (`convex`). A cylinder rests on a plane on eight slots,
+//! four on each end's rim (the deepest point and one each quarter turn on:
+//! standing, it rests on its lower end's four, as a box face on its
+//! corners; lying, on the deepest point of each rim), meets a point, a sphere or a capsule
 //! exactly, as a box does, and a box, a polyhedron or another cylinder as
 //! a prism of 64 sides (`cylinder`). A mesh gives one slot per vertex — two
 //! meshes, both sets — each pressed out of the other geometry under a

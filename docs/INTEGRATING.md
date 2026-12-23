@@ -362,10 +362,11 @@ table to a plane, and any other part to a mesh or its convex hull. Reading mesh 
 - **A cylinder** (`Cylinder { marker, radius, half_length }`) lies along
   the marker's Z, flat at its ends.
   - **Exact** against a plane, a point, a sphere, a capsule and a mesh.
-    On a plane it has six contact points, three on each end's rim: the
-    deepest and two a third of a turn either side of it. Standing on an
-    end it rests on that end's three, at the penetration a third of the
-    weight gives; lying on its side, on the deepest point of each rim (a
+    On a plane it has eight contact points, four on each end's rim: the
+    deepest and one each quarter turn on. An end is a face of four, as a
+    box's: standing on an end it rests on that end's four, the full law at
+    each, at the penetration a quarter of the weight gives; lying on its
+    side, on the deepest point of each rim (a
     line contact through its two ends, as a capsule rests on its end
     spheres), and it rolls on them at the closed form. A point or a
     sphere meets its nearest face; a capsule its ends and its axis's
@@ -374,9 +375,11 @@ table to a plane, and any other part to a mesh or its convex hull. Reading mesh 
     prism of 64 sides, its corners on the circle, met as two polyhedra
     meet. Rolling over a face it rides over the prism's edges by up to
     0.12 % of the radius.
-  - Three points take less rotational stiffness than a face: under a
-    sideways load a standing cylinder tilts more than a box of the same
-    stiffness on four corners (`tests/tier_c/README.md`, "Cylinders").
+  - A standing cylinder resists tilting by `2·k·r²` (a linear law),
+    which is the most any layout of points on its rim gives for the same
+    vertical stiffness. A narrow, tall one still tilts far more under a
+    sideways load than a wide, low box: the tilt goes as the height over
+    the radius squared (`tests/tier_c/README.md`, "Cylinders").
 - **A mesh** (`Mesh { marker, vertices, triangles }`) is a closed
   triangle mesh, convex or not (a bracket, a U-channel, a groove): each
   triangle three vertex indices, anticlockwise seen from outside, every
@@ -439,7 +442,7 @@ table to a plane, and any other part to a mesh or its convex hull. Reading mesh 
 - **Contact points per pair are fixed**: one for two swept shapes (their
   closest pair), one for a sphere or point against a plane, two for a
   capsule against a plane (its end spheres — a capsule lying flat rests on
-  both), six for a cylinder against a plane (three on each end's rim),
+  both), eight for a cylinder against a plane (four on each end's rim),
   eight for a box against a plane (its corners), one for a sphere or point
   against a box or a cylinder (its closest point), three for a capsule
   against a box or a cylinder (its ends and its axis's deepest point,

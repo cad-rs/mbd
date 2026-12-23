@@ -1082,14 +1082,14 @@ fn cylinder_roll() -> ContactCase {
 }
 
 /// A cylinder standing on an end slides to rest from 1 m/s (μ = 0.3), on
-/// three points of that end's rim.
+/// four points of that end's rim.
 fn cylinder_slide() -> ContactCase {
     let mut sys = System::new("cylinder slide");
     gravity(&mut sys, -DVec3::Z);
     floor(&mut sys);
-    let sag = STANDARD_GRAVITY / (3.0 * CONTACT_K);
+    let sag = STANDARD_GRAVITY / (4.0 * CONTACT_K);
     sliding_cylinder(&mut sys, DVec3::new(0.0, 0.0, CYLINDER.1 - sag), DQuat::IDENTITY);
-    let critical = 2.0 * (CONTACT_K / 3.0).sqrt();
+    let critical = 2.0 * (CONTACT_K / 4.0).sqrt();
     contact(&mut sys, cylinder(2), ContactGeometry::Plane { marker: MarkerId(1) }, 0.5 * critical, Some(0.3), None);
     ContactCase {
         name: "cylinder_slide",
@@ -1109,9 +1109,9 @@ fn cylinder_slide() -> ContactCase {
 // MuJoCo: observed 2.9e-4 and 2.3e-4. Chrono: 1.9e-3 and 7.7e-4 (it rolls
 // faster than a rigid cylinder can).
 const CYLINDER_ROLL: (f64, f64) = (1e-3, 5e-3);
-// MuJoCo: observed 5.0e-3 and 1.1e-2 (it slides 0.45 % beyond v0²/(2μg)).
-// Chrono: 4.6e-4 and 7.3e-4 (this crate's cylinder tilts on three points).
-const CYLINDER_SLIDE: (f64, f64) = (2.5e-2, 2e-3);
+// MuJoCo: observed 9.1e-3 and 1.8e-2 (it slides 0.87 % beyond v0²/(2μg)).
+// Chrono: 5.6e-4 and 8.9e-4 (this crate's cylinder tilts farther).
+const CYLINDER_SLIDE: (f64, f64) = (3e-2, 2e-3);
 
 // The convex cases' tolerances against MuJoCo 4.0.1 and Chrono 10.0.0.
 // MuJoCo: observed 3.2e-4 and 7.7e-4. Chrono: 2.2e-5 and 1.2e-4.

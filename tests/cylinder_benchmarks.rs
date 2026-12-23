@@ -1,6 +1,6 @@
-//! Tier A benchmarks of cylinders in contact: standing on a plane on three
+//! Tier A benchmarks of cylinders in contact: standing on a plane on four
 //! rim points and lying on both rims, each at the penetration its share of
-//! the weight gives; rolling at the closed form after sliding; a ball at a
+//! the weight gives, and the couple of a tilted one; rolling at the closed form after sliding; a ball at a
 //! cylinder's nearest face; a capsule across one; one across another and
 //! lying on a box (as prisms), and standing on a meshed floor, under their
 //! weight; the data gates and the document form.
@@ -75,17 +75,18 @@ fn at_rest(sys: &System) -> (Vec<ContactLoad>, DVec3) {
     (frame.contacts(sys).unwrap(), rest.state.body_pose(BodyId(2)).unwrap().0)
 }
 
-/// Standing on an end, a cylinder rests on three points of that end's
-/// rim, a third of the weight each, at the Hertzian penetration a third
-/// gives; lying on its side, on the deepest point of each rim, half each.
+/// Standing on an end, a cylinder rests on four points of that end's rim,
+/// a quarter of the weight each, at the Hertzian penetration a quarter
+/// gives (an end is a face of four, as a box's); lying on its side, on the
+/// deepest point of each rim, half each.
 #[test]
-fn a_cylinder_stands_on_three_rim_points_and_lies_on_two() {
+fn a_cylinder_stands_on_four_rim_points_and_lies_on_two() {
     let (k, e) = (1.0e7, 1.5);
-    for (rotation, height, points) in [(DQuat::IDENTITY, H, 3), (lying(), R, 2)] {
+    for (rotation, height, points) in [(DQuat::IDENTITY, H, 4), (lying(), R, 2)] {
         let mut sys = rig(true, DVec3::new(0.0, 0.0, height), rotation, DVec3::ZERO);
         sys.add_force(contact(cylinder(2), plane(), impact(k, e), None)).unwrap();
         let (loads, at) = at_rest(&sys);
-        assert_eq!(loads.len(), 6, "three points on each rim");
+        assert_eq!(loads.len(), 8, "four points on each rim");
         let carrying: Vec<&ContactLoad> = loads.iter().filter(|l| l.normal_force > 0.0).collect();
         assert_eq!(carrying.len(), points);
         let share = M * G / points as f64;
@@ -97,6 +98,28 @@ fn a_cylinder_stands_on_three_rim_points_and_lies_on_two() {
         }
         close(at.z, height - depth, 1.0e-6, "the height it rests at");
     }
+}
+
+/// Standing tilted by θ about Y and pressed `δ₀` into a plane at its
+/// centre line (a linear law), the four points of the lower rim (the
+/// deepest along the tilt, then each quarter turn) carry `4·k·δ₀`, and
+/// the couple about the centre is `−k·(2·r²·sinθ·cosθ − 4·h·δ₀·sinθ)`
+/// about Y: the rim's `2·k·r²` against tilting, less the lever the force
+/// gains as the base swings under the centre.
+#[test]
+fn a_tilted_cylinder_has_the_couple_of_four_rim_points() {
+    let (k, theta, d0): (f64, f64, f64) = (1.0e6, 0.01, 1.0e-3);
+    let at = DVec3::new(0.0, 0.0, H * theta.cos() - d0);
+    let mut sys = rig(false, at, DQuat::from_rotation_y(theta), DVec3::ZERO);
+    sys.add_force(contact(cylinder(2), plane(), impact(k, 1.0), None)).unwrap();
+    let loads = dynamic_ic(&sys, 0.0).unwrap().contacts(&sys).unwrap();
+    assert_eq!(loads.iter().filter(|l| l.normal_force > 0.0).count(), 4);
+    let force: f64 = loads.iter().map(|l| l.normal_force).sum();
+    let couple: DVec3 = loads.iter().map(|l| l.torque).sum();
+    close(force, 4.0 * k * d0, 1.0e-9, "the force");
+    let expected = -k * (2.0 * R * R * theta.sin() * theta.cos() - 4.0 * H * d0 * theta.sin());
+    close(couple.y, expected, 1.0e-9, "the couple about Y");
+    close(couple.x, 0.0, 1.0e-12, "none about X");
 }
 
 /// A solid cylinder lying on the ground, launched across its axis at
