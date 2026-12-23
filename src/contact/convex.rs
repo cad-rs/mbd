@@ -482,6 +482,30 @@ impl Posed {
         &self.vertices
     }
 
+    /// How many faces it has.
+    pub(super) fn face_count(&self) -> usize {
+        self.normals.len()
+    }
+
+    /// Face `f`: its outward unit normal, its plane's offset (`n·x` on
+    /// it), its corners (indices into [`Self::vertices`], anticlockwise
+    /// seen from outside) and its area.
+    pub(super) fn face(&self, f: usize) -> (DVec3, f64, &[usize], f64) {
+        let face = &self.hull.faces[f];
+        (self.normals[f], self.offsets[f], &face.corners, face.area)
+    }
+
+    /// Its edges: the two corners' indices and the two faces' that meet
+    /// there.
+    pub(super) fn edges(&self) -> impl Iterator<Item = ([usize; 2], [usize; 2])> + '_ {
+        self.hull.edges.iter().map(|e| (e.ends, e.faces))
+    }
+
+    /// The most corners a face has.
+    pub(super) fn widest(&self) -> usize {
+        self.hull.widest
+    }
+
     /// How many candidates it gives against a box or another convex
     /// polyhedron: the clipped face has at most as many corners as the two
     /// faces together.
@@ -519,7 +543,7 @@ impl Posed {
     /// The signed distance from `x` to the surface (negative inside), the
     /// surface point nearest `x`, and the unit normal from it toward `x`;
     /// from inside, through the face nearest `x`.
-    fn surface(&self, x: DVec3) -> (f64, DVec3, DVec3) {
+    pub(super) fn surface(&self, x: DVec3) -> (f64, DVec3, DVec3) {
         let (mut face, mut height) = (0, f64::NEG_INFINITY);
         for (f, (n, d)) in self.normals.iter().zip(&self.offsets).enumerate() {
             let h = n.dot(x) - d;
@@ -700,7 +724,7 @@ fn edge_query(a: &Posed, b: &Posed) -> Option<(f64, usize, usize)> {
 
 /// The part of the polygon on the side `x·normal ≤ offset`
 /// (Sutherland–Hodgman).
-fn clip(polygon: &[DVec3], normal: DVec3, offset: f64) -> Vec<DVec3> {
+pub(super) fn clip(polygon: &[DVec3], normal: DVec3, offset: f64) -> Vec<DVec3> {
     let mut out = Vec::with_capacity(polygon.len() + 1);
     for (k, &p) in polygon.iter().enumerate() {
         let q = polygon[(k + 1) % polygon.len()];

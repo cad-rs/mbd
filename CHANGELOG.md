@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Cylinders exact against boxes, polyhedra and cylinders
+
+A cylinder against a box, a convex polyhedron or another cylinder was a
+prism of 64 sides. It is now the cylinder itself, by the separating-axis
+test on its own reach (its support function), and the contact points
+follow the conventions of the plane.
+- **The axes**: the polyhedron's faces and the cylinder's ends; its side,
+  from the polyhedron's corners and edges seen along the axis; each of the
+  polyhedron's edges against a rim, the least overlap over the edge's arc
+  of normals. Against another cylinder: the four ends, each side (the least
+  over the directions across its axis), and rim against rim, a search over
+  all directions (run only where two rims are within reach of each other).
+  Over 2000 random poses each, the least axis is the least overlap over all
+  directions (a brute-force search), and each axis's overlap is the one
+  along its own normal.
+- **The points**: an end on a face is its square clipped to the face, the
+  area shares of box against box (a whole end 4); the side on a face is
+  its line clipped to the face, two ends at the full law; an edge or a
+  side across the side, its ends and deepest point as a capsule's axis on
+  a box; a rim on an edge or a rim, one point.
+- **What the prism got wrong**:
+  - standing on a box it rested on 64 corners at the full law each, 16
+    times as stiff as on a plane; lying, on the four corners of one side,
+    twice as stiff as on a plane;
+  - two cylinders crossed met edge to edge at one turn and side to side at
+    another, where two thin side faces share a sliver of area: a tenth as
+    stiff for cylinders twice as long as they are wide, so a roller's spin
+    changed its contact tenfold;
+  - rolling over a face rode over the edges by 0.12 % of the radius.
+- **Now**: on a face larger than it, a cylinder standing, tilted, lying or
+  rolling rests exactly as on the face's plane (Tier A, to 1e-9); crossed
+  cylinders meet at one point whatever their turns; a disc on a disc rests
+  on the narrower one's four rim points.
+- **Cost**: about a microsecond an evaluation against a box, 5 µs against
+  another cylinder, about 40 µs while two rims are within reach.
+
 ### A cylinder's end is a face of four
 
 A cylinder on a plane now has four points on each end's rim, the deepest

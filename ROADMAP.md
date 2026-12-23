@@ -474,8 +474,10 @@ Kernel-neutral penalty contact between primitives, as
   vertex carries its area facing the contact. A cylinder (added after
   M5-3): exact against a plane (four points on each end's rim, so an
   end is a face of four as a box's, and it lies and rolls on both rims), a point, a sphere, a
-  capsule and a mesh; a prism of 64 sides against a box, a polyhedron or
-  another cylinder. Only two planes have no model,
+  capsule and a mesh; against a box, a polyhedron or another cylinder
+  exact too, by the separating-axis test on its own shape (an end clipped
+  to a face, its side's line clipped to a face, one point for an edge or
+  a side across it, a rim on an edge or a rim). Only two planes have no model,
   by design: two unbounded half-spaces overlap without bound unless
   parallel (MuJoCo has no plane-plane pair either); the refusal names a
   box as the flat part with an extent.

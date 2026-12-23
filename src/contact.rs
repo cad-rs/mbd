@@ -68,9 +68,13 @@
 //! have corners (`convex`). A cylinder rests on a plane on eight slots,
 //! four on each end's rim (the deepest point and one each quarter turn on:
 //! standing, it rests on its lower end's four, as a box face on its
-//! corners; lying, on the deepest point of each rim), meets a point, a sphere or a capsule
-//! exactly, as a box does, and a box, a polyhedron or another cylinder as
-//! a prism of 64 sides (`cylinder`). A mesh gives one slot per vertex — two
+//! corners; lying, on the deepest point of each rim), meets a point, a
+//! sphere or a capsule as a box does, and a box, a polyhedron or another
+//! cylinder by the separating-axis test on its own reach, no facets: an end
+//! on a face is its square clipped to the face, its side on a face the
+//! side's line clipped to the face (its two ends), an edge or another
+//! side across its side one point, a rim on an edge or a rim one point
+//! (`cylinder`). A mesh gives one slot per vertex — two
 //! meshes, both sets — each pressed out of the other geometry under a
 //! pressure law over the vertex's area (`mesh`). A cam profile against a point, a sphere or a plane
 //! gives one slot per segment and one per corner. Each carries force in
@@ -133,12 +137,11 @@ pub enum ContactGeometry {
         half_length: f64,
     },
     /// A cylinder along the marker's Z axis, flat at its ends: the disc of
-    /// `radius` swept from `−half_length` to `+half_length`. Exact against a
-    /// plane (it stands on an end's rim or lies on both rims, and rolls on
-    /// them), a point, a sphere, a capsule and a mesh; against a box, a
-    /// convex polyhedron or another cylinder it is taken as a prism of 64
-    /// sides (`cylinder` in the module notes). It touches every geometry but
-    /// a cam profile.
+    /// `radius` swept from `−half_length` to `+half_length`. Exact against
+    /// every geometry it touches, which is every one but a cam profile: an
+    /// end is a face of four (four rim points, as a box face's corners), the
+    /// side touches along a line (its two ends) and a rim at a point
+    /// (`cylinder` in the module notes).
     Cylinder {
         marker: MarkerId,
         radius: f64,
@@ -1220,22 +1223,21 @@ fn candidates(first: &Placed, second: &Placed) -> Result<Vec<Candidate>, Degener
             let (distance, _, normal) = c.surface(v);
             (-distance, normal)
         })),
-        // A cylinder: exact on a plane and against swept shapes, as a prism
-        // against the solids.
+        // A cylinder (`cylinder`): its own reach against every geometry.
         (Placed::Cylinder(c), Placed::Plane { p, n }) => Ok(c.against_plane(*p, *n)),
         (Placed::Swept { a, b, radius }, Placed::Cylinder(c)) => Ok(if a == b {
             vec![convex::sphere_against(*a, *radius, c.surface(*a))]
         } else {
             convex::capsule_against(*a, *b, *radius, |x| c.surface(x))
         }),
-        (Placed::Cylinder(c), Placed::Cylinder(d)) => Ok(convex::polytopes(&c.prism(), &d.prism())),
-        (Placed::Cylinder(c), Placed::Convex(d)) => Ok(convex::polytopes(&c.prism(), d)),
-        (Placed::Convex(d), Placed::Cylinder(c)) => Ok(convex::polytopes(d, &c.prism())),
+        (Placed::Cylinder(c), Placed::Cylinder(d)) => Ok(c.against_cylinder(d)),
+        (Placed::Cylinder(c), Placed::Convex(d)) => Ok(c.against_polytope(d)),
+        (Placed::Convex(d), Placed::Cylinder(c)) => Ok(flip(c.against_polytope(d))),
         (Placed::Cylinder(c), Placed::Box { center, axes, half }) => {
-            Ok(convex::polytopes(&c.prism(), &Posed::cuboid(*center, axes, *half)))
+            Ok(c.against_polytope(&Posed::cuboid(*center, axes, *half)))
         }
         (Placed::Box { center, axes, half }, Placed::Cylinder(c)) => {
-            Ok(convex::polytopes(&Posed::cuboid(*center, axes, *half), &c.prism()))
+            Ok(flip(c.against_polytope(&Posed::cuboid(*center, axes, *half))))
         }
         (Placed::Swept { a, radius, .. }, Placed::Profile { origin, axes, outline }) => {
             // A sphere or a point (the pairing gate admits no capsule):

@@ -371,10 +371,23 @@ table to a plane, and any other part to a mesh or its convex hull. Reading mesh 
     spheres), and it rolls on them at the closed form. A point or a
     sphere meets its nearest face; a capsule its ends and its axis's
     deepest point, as against a box.
-  - **Faceted** against a box, a convex polyhedron or another cylinder: a
-    prism of 64 sides, its corners on the circle, met as two polyhedra
-    meet. Rolling over a face it rides over the prism's edges by up to
-    0.12 % of the radius.
+  - **Exact** against a box, a convex polyhedron or another cylinder too,
+    by the separating-axis test on the cylinder's own shape (no facets):
+    - on a face larger than it, it rests and rolls exactly as on the
+      face's plane;
+    - on a smaller face or across its edge, its end is clipped to the face,
+      each point carrying its share of the clipped area (a whole end 4, as
+      a box on a box); its side's line is clipped to the face, its two
+      ends at the full law (a cylinder lying across a beam rests on the
+      beam's two edges, a box on a roller on the line's two ends);
+    - a box's edge or corner pressed into its side, or another cylinder
+      crossing it, meets it at one point; parallel cylinders along the
+      line their lengths share; a rim on an edge or on a rim at one point;
+    - a disc on a disc rests on the narrower one's four rim points.
+  - A cylinder against a box costs about a microsecond an evaluation, as a
+    convex polyhedron does. Against another cylinder 5 µs, and about
+    40 µs while two rims are within reach of each other (rim against rim
+    is found by a search over directions).
   - A standing cylinder resists tilting by `2·k·r²` (a linear law),
     which is the most any layout of points on its rim gives for the same
     vertical stiffness. A narrow, tall one still tilts far more under a

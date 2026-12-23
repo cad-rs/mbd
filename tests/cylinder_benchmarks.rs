@@ -1,15 +1,18 @@
 //! Tier A benchmarks of cylinders in contact: standing on a plane on four
 //! rim points and lying on both rims, each at the penetration its share of
 //! the weight gives, and the couple of a tilted one; rolling at the closed form after sliding; a ball at a
-//! cylinder's nearest face; a capsule across one; one across another and
-//! lying on a box (as prisms), and standing on a meshed floor, under their
-//! weight; the data gates and the document form.
+//! cylinder's nearest face; a capsule across one; one across another
+//! whatever their turns; standing, lying and rolling on a box as on its
+//! plane; standing on a meshed floor; the data gates and the document
+//! form.
 
 mod common;
 
 use std::collections::BTreeMap;
 
 use common::*;
+use std::f64::consts::{FRAC_PI_2, PI};
+
 use glam::{DMat3, DQuat, DVec2, DVec3};
 use multibody::*;
 
@@ -66,7 +69,7 @@ fn cylinder(marker: u64) -> ContactGeometry {
 
 /// Lying: the cylinder's axis (its marker's Z) along world Y.
 fn lying() -> DQuat {
-    DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2)
+    DQuat::from_rotation_x(FRAC_PI_2)
 }
 
 fn at_rest(sys: &System) -> (Vec<ContactLoad>, DVec3) {
@@ -130,9 +133,25 @@ fn a_tilted_cylinder_has_the_couple_of_four_rim_points() {
 /// the closed form holds to the integrator's tolerance.
 #[test]
 fn a_cylinder_rolls_at_the_closed_form() {
+    rolls_at_the_closed_form(plane(), DVec3::ZERO);
+}
+
+/// The same on a box's top: it rolls there exactly as on the plane, with
+/// no bumps (as a prism of 64 sides it rode over the edges by 0.12 % of
+/// its radius).
+#[test]
+fn a_cylinder_rolls_on_a_box_at_the_closed_form() {
+    let block = ContactGeometry::Box {
+        marker: MarkerId(3),
+        half_extents: DVec3::new(1.0, 1.0, 0.05),
+    };
+    rolls_at_the_closed_form(block, DVec3::new(0.0, 0.0, -0.05));
+}
+
+fn rolls_at_the_closed_form(ground: ContactGeometry, fixed: DVec3) {
     let k = 1.0e6;
     let delta = M * G / (2.0 * k);
-    let mut sys = rig(true, DVec3::new(0.0, 0.0, R - delta), lying(), DVec3::ZERO);
+    let mut sys = rig(true, DVec3::new(0.0, 0.0, R - delta), lying(), fixed);
     let body = sys.bodies.get_mut(&BodyId(2)).unwrap();
     let across = M * (3.0 * R * R + 4.0 * H * H) / 12.0;
     body.inertia_com = DMat3::from_diagonal(DVec3::new(across, across, 0.5 * M * R * R));
@@ -149,7 +168,7 @@ fn a_cylinder_rolls_at_the_closed_form() {
         damping: 2.0 * (2.0 * k * M).sqrt(),
         ..impact(k, 1.0)
     };
-    sys.add_force(contact(cylinder(2), plane(), damped, Some(friction))).unwrap();
+    sys.add_force(contact(cylinder(2), ground, damped, Some(friction))).unwrap();
     let settings = HhtSettings {
         error_tol: Some(1.0e-8),
         ..HhtSettings::default()
@@ -201,7 +220,7 @@ fn a_capsule_rests_across_a_cylinder() {
     let depth = M * G / k;
     // The fixed cylinder's axis along X (marker 3 turned), its top at z = 0.
     let mut sys = rig(true, DVec3::new(0.0, 0.0, rc - depth), lying(), DVec3::new(0.0, 0.0, -R));
-    sys.markers.get_mut(&MarkerId(3)).unwrap().rotation = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    sys.markers.get_mut(&MarkerId(3)).unwrap().rotation = DQuat::from_rotation_y(FRAC_PI_2);
     let rod = ContactGeometry::Capsule {
         marker: MarkerId(2),
         radius: rc,
@@ -215,22 +234,62 @@ fn a_capsule_rests_across_a_cylinder() {
     close(loads[2].point.y, 0.0, 1.0e-12, "at the crossing");
 }
 
-/// A cylinder lying across another (both prisms of 64 sides, a corner of
-/// each at the bottom and the top, so their edges cross where the circles
-/// do) meets it at one point, the crossing, straight up.
+/// A cylinder lying across another meets it at one point, the crossing,
+/// straight up, at the depth the two radii give: whatever either's turn
+/// about its own axis (as prisms of 64 sides they met edge to edge at one
+/// turn and side to side, a tenth as stiff, at another).
 #[test]
 fn a_cylinder_lies_across_another() {
     let k = 1.0e6;
     let depth = M * G / k;
-    let mut sys = rig(true, DVec3::new(0.0, 0.0, R - depth), lying(), DVec3::new(0.0, 0.0, -R));
-    sys.markers.get_mut(&MarkerId(3)).unwrap().rotation = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
-    sys.add_force(contact(cylinder(2), cylinder(3), impact(k, 1.0), None)).unwrap();
-    let loads = dynamic_ic(&sys, 0.0).unwrap().contacts(&sys).unwrap();
-    let carrying: Vec<&ContactLoad> = loads.iter().filter(|l| l.normal_force > 0.0).collect();
-    assert_eq!(carrying.len(), 1, "one crossing");
-    close(carrying[0].normal_force, M * G, 1.0e-9, "the weight");
-    close_v(carrying[0].normal, DVec3::Z, 1.0e-12, "up");
-    close_v(carrying[0].point.truncate().extend(0.0), DVec3::ZERO, 1.0e-12, "at the crossing");
+    for (mine, theirs) in [(0.0, 0.0), (0.5 * PI / 64.0, 0.0), (0.3, 1.2), (2.0, -0.4)] {
+        let turned = lying() * DQuat::from_rotation_z(mine);
+        let mut sys = rig(true, DVec3::new(0.0, 0.0, R - depth), turned, DVec3::new(0.0, 0.0, -R));
+        sys.markers.get_mut(&MarkerId(3)).unwrap().rotation = DQuat::from_rotation_y(FRAC_PI_2) * DQuat::from_rotation_z(theirs);
+        sys.add_force(contact(cylinder(2), cylinder(3), impact(k, 1.0), None)).unwrap();
+        let loads = dynamic_ic(&sys, 0.0).unwrap().contacts(&sys).unwrap();
+        let carrying: Vec<&ContactLoad> = loads.iter().filter(|l| l.normal_force > 0.0).collect();
+        assert_eq!(carrying.len(), 1, "one crossing");
+        close(carrying[0].normal_force, M * G, 1.0e-9, "the weight");
+        close_v(carrying[0].normal, DVec3::Z, 1.0e-12, "up");
+        close_v(carrying[0].point.truncate().extend(0.0), DVec3::ZERO, 1.0e-12, "at the crossing");
+    }
+}
+
+/// On a box's top, larger than it, a cylinder standing, tilted or lying
+/// rests as on the top's plane: the same points, the same rest. (As a prism
+/// of 64 sides it stood on 64 corners and lay on four.)
+#[test]
+fn a_cylinder_on_a_box_rests_as_on_its_plane() {
+    let block = ContactGeometry::Box {
+        marker: MarkerId(3),
+        half_extents: DVec3::new(0.3, 0.3, 0.05),
+    };
+    for (rotation, height) in [(DQuat::IDENTITY, H), (lying(), R), (DQuat::from_rotation_x(0.3), H * 0.3_f64.cos() + R * 0.3_f64.sin())] {
+        let rest = |second: ContactGeometry, fixed: DVec3| {
+            let mut sys = rig(true, DVec3::new(0.01, -0.02, height), rotation, fixed);
+            sys.add_force(contact(cylinder(2), second, impact(1.0e7, 1.5), None)).unwrap();
+            let rest = static_equilibrium(&sys, 0.0, None).unwrap();
+            let loads = forward_dynamics(&sys, 0.0, &rest.state, &BTreeMap::new()).unwrap().contacts(&sys).unwrap();
+            let mut carrying: Vec<(f64, DVec3)> = loads.iter().filter(|l| l.normal_force > 0.0).map(|l| (l.normal_force, l.point)).collect();
+            let key = |p: DVec3| ((p.x * 1.0e7).round() as i64, (p.y * 1.0e7).round() as i64);
+            carrying.sort_by_key(|(_, p)| key(*p));
+            (rest.state.body_pose(BodyId(2)).unwrap(), carrying)
+        };
+        let (on_plane, plane_points) = rest(plane(), DVec3::ZERO);
+        let (on_box, box_points) = rest(block.clone(), DVec3::new(0.0, 0.0, -0.05));
+        // Without friction it may rest anywhere across: the static solve
+        // leaves it where its path ends, to 1e-10.
+        close(on_box.0.z, on_plane.0.z, 1.0e-12, "the height it rests at");
+        close_v(on_box.0, on_plane.0, 1.0e-8, "where it rests");
+        assert_eq!(box_points.len(), plane_points.len());
+        for ((fb, pb), (fp, pp)) in box_points.iter().zip(&plane_points) {
+            close(*fb, *fp, 1.0e-9, "each point's force");
+            // Upright, the square faces the way of a tilt of 1e-9 or so,
+            // which rounding turns a little: the points to 1e-8.
+            close_v(*pb, *pp, 1.0e-8, "each point");
+        }
+    }
 }
 
 /// A plate from `z = −thickness` to `z = 0`, its top cut into the lattice
@@ -273,17 +332,10 @@ fn plate(xs: &[f64], ys: &[f64], thickness: f64) -> (Vec<DVec3>, Vec<[usize; 3]>
     (vertices, triangles)
 }
 
-/// A cylinder lying on a box (taken as a prism of 64 sides) and standing on
-/// a meshed floor (a pressure over the vertices under its end) carries its
-/// weight straight up.
+/// A cylinder standing on a meshed floor (a pressure over the vertices
+/// under its end) carries its weight straight up.
 #[test]
-fn a_cylinder_rests_on_a_box_and_on_a_meshed_floor() {
-    let block = ContactGeometry::Box {
-        marker: MarkerId(3),
-        half_extents: DVec3::new(0.3, 0.3, 0.05),
-    };
-    let mut on_box = rig(true, DVec3::new(0.0, 0.0, R - 1.0e-5), lying(), DVec3::new(0.0, 0.0, -0.05));
-    on_box.add_force(contact(cylinder(2), block, impact(1.0e6, 1.0), None)).unwrap();
+fn a_cylinder_stands_on_a_meshed_floor() {
     // A floor 0.2 m square, a 5 mm lattice, its top at z = 0.
     let lattice: Vec<f64> = (0..=40).map(|i| -0.1 + 0.2 * i as f64 / 40.0).collect();
     let (vertices, triangles) = plate(&lattice, &lattice, 0.02);
@@ -294,11 +346,9 @@ fn a_cylinder_rests_on_a_box_and_on_a_meshed_floor() {
     };
     let mut on_mesh = rig(true, DVec3::new(0.0, 0.0, H - 1.0e-5), DQuat::IDENTITY, DVec3::ZERO);
     on_mesh.add_force(contact(cylinder(2), floor, impact(1.0e9, 1.0), None)).unwrap();
-    for sys in [on_box, on_mesh] {
-        let (loads, _) = at_rest(&sys);
-        let force: DVec3 = loads.iter().map(|l| l.normal_force * l.normal).sum();
-        close_v(force, DVec3::new(0.0, 0.0, M * G), 1.0e-9, "the weight, straight up");
-    }
+    let (loads, _) = at_rest(&on_mesh);
+    let force: DVec3 = loads.iter().map(|l| l.normal_force * l.normal).sum();
+    close_v(force, DVec3::new(0.0, 0.0, M * G), 1.0e-9, "the weight, straight up");
 }
 
 /// The data gates: a radius or a length that is not positive is
