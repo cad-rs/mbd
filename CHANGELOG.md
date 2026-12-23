@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.21.0 (2026-12-23)
+
+glam 0.34 and gcs 0.7.0, cylinder contact, a faster factorization and
+eigensolver.
+- **glam 0.34, breaking for Rust users.** The API's vectors, quaternions
+  and matrices are glam 0.34's (from 0.29), with gcs 0.7.0 on the same
+  glam. A crate that passes them in or reads them out moves to glam 0.34
+  with this one; `docs/INTEGRATING.md` shows the conversion from and to
+  nalgebra.
+- **Cylinder contact.** `ContactGeometry::Cylinder` is exact against a
+  plane, a point, a sphere, a capsule and a mesh, and a prism of 64 sides
+  against a box, a convex polyhedron or another cylinder. Tier A closed
+  forms; Tier C against MuJoCo and Chrono.
+- **Faster.** The saddle factorization keeps its symbolic analysis: the
+  factor is 2.5 to 5 times faster and Dormand–Prince 1.2 to 1.5 times,
+  with bit-identical results. Modal truncation's small eigenproblems are
+  8 to 15 times faster, its results moved in their last bits.
+- **gcs 0.7.0 moves some results**: kinematics and statics in their last
+  bits, integrated runs within their tolerances, the Geneva drive drawn as
+  a NURBS onto the circle's own peak. The Octave plant references are
+  regenerated.
+- Documents written by 0.20 read unchanged. For Rust, `ContactGeometry`
+  has one more variant, so an exhaustive `match` on it needs an arm for
+  it.
 
 ### Cylinder contact
 

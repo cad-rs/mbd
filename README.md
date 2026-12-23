@@ -48,7 +48,7 @@ with `package = "multibody"`).
 
 ```toml
 [dependencies]
-multibody = { git = "https://github.com/cad-rs/mbd", tag = "v0.20.0" }
+multibody = { git = "https://github.com/cad-rs/mbd", tag = "v0.21.0" }
 ```
 
 ```rust
