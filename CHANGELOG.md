@@ -2,21 +2,29 @@
 
 ## Unreleased
 
-### glam 0.34
+### glam 0.34, gcs 0.7.0
 
-glam 0.34 (from 0.29), together with gcs, which moves to it in the same
-step (cad-rs/gcs#9). Until gcs tags a release with it, this crate depends
-on that pull request's commit.
+glam 0.34 (from 0.29), together with gcs 0.7.0, which moved to it in the
+same step (cad-rs/gcs#9).
 - **For Rust users**, the vectors, quaternions and matrices in the API
   are glam 0.34's. A crate that passes them in or reads them out moves to
   glam 0.34 with this one. `docs/INTEGRATING.md` shows the conversion
   from and to nalgebra through arrays.
 - **glam 0.34 changes no result.** Every test's printed figure matches the
   same gcs on glam 0.29, to the last bit.
-- **gcs's changes since 0.6.0 move a few results in their last bits.**
-  The printed checks change by at most 2e-15. The NURBS Geneva wheel's
-  peak rate against Chrono moves from 1.7e-6 to 6.3e-5, which is within
-  its tolerance.
+- **gcs 0.7.0 moves some results**, by its changes since 0.6.0 (its sines
+  and the like from `libm`, its splines evaluated anew):
+  - kinematics and statics in their last bits (the printed checks by at
+    most 2e-15);
+  - integrated runs within their tolerances (`motor_on_arm` against
+    MuJoCo, 3.92e-7 to 3.85e-7 rad);
+  - the Geneva drive drawn as a NURBS now gives the circle's own peak
+    wheel rate, 14.747541. It was 6.5e-5 off it, which had put it
+    nearer Chrono by chance (1.7e-6, now 6.3e-5 as the circle).
+- **The Octave plant references are regenerated** (the cart pendulum, the
+  spatial chain, the gyroscope). The plant's Ridders differences amplify
+  an equilibrium's last bits (3e-11 against the old references); against
+  the new ones the plants agree to 1.5e-13.
 
 ## 0.20.0 (2026-12-23)
 

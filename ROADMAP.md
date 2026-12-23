@@ -620,7 +620,7 @@ determinism tests (same input → same trajectory).
 
   Requested upstream as [cad-rs/gcs#4](https://github.com/cad-rs/gcs/issues/4)
   (2026-12-15) and done there the same day: `gcs::curves::Curve` and
-  `Sketch::curve(id)` in gcs `v0.3.1` (this crate depends on `v0.6.0`). Its
+  `Sketch::curve(id)` in gcs `v0.3.1` (this crate depends on `v0.7.0`). Its
   nearest point and extremes on ellipses, splines and offsets are found
   from 64 samples a piece, then refined: global to that sampling. Cams of
   all of them are in (`src/cam.rs`).
